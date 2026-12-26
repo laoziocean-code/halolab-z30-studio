@@ -42,6 +42,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build_android.ps
 
 产物输出至 `dist/HaloLabZ30Studio/halolab_z30_studio.exe` 与 `dist/HaloLab-Z30-Mobile-v0.2.0-arm64.apk`。
 
-## 开源许可与致谢
+## 开源许可与致谢上游
 
-本仓库源码基于 [MIT License](LICENSE) 发布。依赖与参考项目合规边界详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/license-audit.md](docs/license-audit.md)。
+本仓库源码基于 [MIT License](LICENSE) 独立发布，与固件仓库 **[HaloLab-Z30](https://github.com/laoziocean-code/HaloLab-Z30)** 通过公开协议及文件契约解耦。依赖与参考项目合规边界详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/license-audit.md](docs/license-audit.md)。
+
+衷心感谢所有上游开源项目与创作者：
+- **[WonderLantern/wonder-lantern-z30](https://github.com/WonderLantern/wonder-lantern-z30)** & **[vic2349/Wonder-Lantern](https://github.com/vic2349/Wonder-Lantern)**：固件底座与核心无线协议契约（`0x9FF2~0x9FF6`、`ZYF4`、`0x5047` 姿势表）
+- **[Miku-Z/z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)**：EXPEED 6 Direct-ISP 1 KB 硬件直出编码基础
+- **[andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm)**（CC BY-SA 4.0）、**[YahiaAngelo/Film-Luts](https://github.com/YahiaAngelo/Film-Luts)**（MIT）、**[slaycamera/luts](https://github.com/slaycamera/luts)**（CC BY 4.0）、**[darkyboys/gtg-color-grading](https://github.com/darkyboys/gtg-color-grading)**（CC0）：提供丰富的胶片 LUT 色彩预设资产
+- **[opencv/opencv_zoo](https://github.com/opencv/opencv_zoo)**（YuNet）、**[PINTO0309/OCEC](https://github.com/PINTO0309/OCEC)**、**[microsoft/onnxruntime](https://github.com/microsoft/onnxruntime)**、**[pdeljanov/Symphonia](https://github.com/pdeljanov/Symphonia)**：本地离线 AI 闭眼检测与纯 Rust 音频解码支持
+
+## 免费声明与自愿赞赏
+
+**HaloLab Z30 Studio** 永久免费开源、零账号、零广告、无后端，严禁用于任何商用倒卖。如果这套桌面与手机伴侣工具让你的拍摄和后期更加顺手，欢迎自愿请作者喝一杯蜜雪冰城 🧋（纯粹自愿支持）：
+
+<p align="center">
+  <img src="docs/assets/wechat_pay.png" alt="微信赞赏码" width="240" />
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/alipay.jpg" alt="支付宝赞赏码" width="240" />
+</p>
