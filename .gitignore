@@ -1,0 +1,42 @@
+# Firmware & binaries (never commit stock or full LUT blobs)
+*.bin
+*.BIN
+!fixtures/golden_pose_table.bin
+!app/assets/pose/golden_pose_table.bin
+*.yf4
+*.YF4
+!fixtures/golden_direct_isp_1kb.yf4
+!app/assets/presets/np3/
+!app/assets/presets/np3/*.YF4
+!app/assets/presets_library/np3/
+!app/assets/presets_library/np3/B*.YF4
+*.NEF
+*.nef
+*.WAV
+*.wav
+
+# Dart / Flutter
+.dart_tool/
+.packages
+build/
+dist/
+native/build/
+pubspec.lock
+app/.flutter-plugins*
+app/windows/flutter/ephemeral/
+app/macos/Flutter/ephemeral/
+
+# Rust
+rust/target/
+Cargo.lock
+*.so
+*.dll
+*.dylib
+
+# Python / OS / IDE
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

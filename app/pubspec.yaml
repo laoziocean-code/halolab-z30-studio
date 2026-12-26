@@ -1,0 +1,61 @@
+name: halolab_z30_studio
+description: HaloLab Z30 Studio — Cross-platform companion app for Nikon Z30 (C 1.20).
+publish_to: none
+version: 0.2.0+10
+
+environment:
+  sdk: ^3.4.0
+  flutter: '>=3.22.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  crypto: ^3.0.3
+  ffi: ^2.1.3
+  file_picker: ^8.1.4
+  window_manager: ^0.5.1
+  z30_ptpip:
+    path: ../packages/z30_ptpip
+  z30_sd_card:
+    path: ../packages/z30_sd_card
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - shaders/liquid_glass.frag
+  assets:
+    - assets/brand_icon.png
+    - assets/brand_logos/
+    - assets/presets/presets_catalog.json
+    - assets/presets/sample_preview.jpg
+    - assets/presets/np3/
+    - assets/presets/film/
+    - assets/presets_library/library_manifest.json
+    - assets/presets_library/np3/
+    - assets/presets_library/film/
+    - assets/pose/golden_pose_table.bin
+    - assets/pose/z30_cjk_chars.txt
+    - assets/pose_library/pose_library_manifest.json
+    - assets/pose_library/z30_cjk_chars.txt
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Variable.ttf
+    - family: MiSans
+      fonts:
+        - asset: assets/fonts/MiSans-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/MiSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/MiSans-Semibold.ttf
+          weight: 600
+        - asset: assets/fonts/MiSans-Bold.ttf
+          weight: 700
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono.ttf

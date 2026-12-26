@@ -1,0 +1,47 @@
+{
+  "crc32_check_123456789": "0xCBF43926",
+  "sample_cube": {
+    "bytes": 132702,
+    "crc32": "0xF978EAE8",
+    "sha256": "591A40B4A50F0DC25AD1F89706430546BC3C08522F3215825066D701C1AEAC0A"
+  },
+  "golden_direct_isp_1kb": {
+    "bytes": 1024,
+    "crc32": "0x0A26E285",
+    "sha256": "BA38704DE9458EFAB38819C3FEEE30B9F8BDFE326EC577568FC09AF067D74010",
+    "header_u32_0_3": [
+      877025626,
+      1,
+      512,
+      0
+    ],
+    "mipu_magic": "0x3130504D",
+    "hsl_magic": "0x31305348",
+    "compiler_stats_keys": [
+      "bytes",
+      "header_sha256",
+      "hs01",
+      "mipu",
+      "output",
+      "rg01",
+      "source",
+      "source_size"
+    ]
+  },
+  "golden_pose_table": {
+    "bytes": 32072,
+    "crc32": "0x483E9DA7",
+    "sha256": "236AD53D62F14F6904E7B47710DC561270D77E50EE4673740503E6E990F756F0",
+    "magic": "0x5047",
+    "count": 30,
+    "first_offset": 64,
+    "last_offset": 31020,
+    "total_segments": 3986
+  },
+  "sample_nef_preview_meta": {
+    "model": "NIKON Z 30",
+    "rating": 4,
+    "pick_state": "pick",
+    "xmp_expected_rating_tag": "xmp:Rating=\"4\""
+  }
+}

@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.bin binary
+*.yf4 binary
+*.cube text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.rs text eol=lf
+*.dart text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    name: Rust core tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path rust/Cargo.toml --all-targets
+
+  dart:
+    name: Dart package tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - run: dart pub get
+        working-directory: packages/z30_ptpip
+      - run: dart analyze
+        working-directory: packages/z30_ptpip
+      - run: dart test
+        working-directory: packages/z30_ptpip
+      - run: dart pub get
+        working-directory: packages/z30_sd_card
+      - run: dart analyze
+        working-directory: packages/z30_sd_card
+      - run: dart test
+        working-directory: packages/z30_sd_card
+
+  validate-manifests:
+    name: Validate fixtures & JSON catalog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -c "
+          import json, pathlib
+          schema = json.loads(pathlib.Path('manifests/schema/catalog.schema.json').read_text(encoding='utf-8'))
+          catalog = json.loads(pathlib.Path('manifests/sample-catalog.json').read_text(encoding='utf-8'))
+          vectors = json.loads(pathlib.Path('fixtures/golden_vectors.json').read_text(encoding='utf-8'))
+          assert schema['properties']['schema_version']['const'] == catalog['schema_version']
+          assert vectors['crc32_check_123456789'] == '0xCBF43926'
+          assert vectors['golden_direct_isp_1kb']['bytes'] == 1024
+          assert vectors['golden_pose_table']['magic'] == '0x5047'
+          print('OK')
+          "

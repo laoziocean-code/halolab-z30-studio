@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/z30_checksum",
+    "crates/z30_lut_yf4",
+    "crates/z30_np3",
+    "crates/z30_pose",
+    "crates/z30_raw_cull",
+    "crates/z30_audio",
+    "crates/z30_core_api",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.2.0"

@@ -1,0 +1,8 @@
+[package]
+name = "z30_lut_yf4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+z30_checksum = { path = "../z30_checksum" }

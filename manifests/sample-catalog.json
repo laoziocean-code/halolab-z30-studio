@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-24T17:40:00+08:00",
+  "_comment": "M0 本地占位清单。待 M1 发布后将占位 SHA-256 与 URL 替换为 laoziocean-code/HaloLab-Z30 真实 Release 产物。",
+  "firmware_releases": [
+    {
+      "id": "halolab-v16-pose30",
+      "name": "HaloLab Z30 v4.0 (基线参考)",
+      "version": "v4.0-v16-pose30",
+      "camera_model": "Nikon Z30",
+      "stock_fw_version": "C 1.20",
+      "required_resident_id": "0x6926a9df",
+      "wl_patch_url": "https://github.com/laoziocean-code/HaloLab-Z30/releases",
+      "wl_patch_sha256": "A48C1C7A2B9904B2AA88B6823F1C5DB55D49A0CB0FA5D1F1BACC1965451ACB11",
+      "wl_patch_bytes": 1447680,
+      "supports_ptp_ext": false,
+      "supports_pose_override": false,
+      "notes": "当前 v4.0 安装包基线 SHA-256；M1 补丁合入后将新增 supports_ptp_ext / supports_pose_override。"
+    }
+  ],
+  "recipes": [
+    {
+      "id": "source-shouryan01-nikon-recipes",
+      "title": "Nikon Recipes 社区配方库（外部源链接）",
+      "kind": "np3",
+      "author": "shouryan01",
+      "brand_watermark": "Cloud",
+      "source_url": "https://github.com/shouryan01/Nikon-Recipes",
+      "license": "check-upstream",
+      "tags": ["np3", "film", "community"]
+    },
+    {
+      "id": "source-yunmin311-np3-recipes",
+      "title": "Nikon NP3 Recipes 胶片配方库（外部源链接）",
+      "kind": "np3",
+      "author": "yunmin311",
+      "brand_watermark": "Fuji",
+      "source_url": "https://github.com/yunmin311/nikon-np3-recipes",
+      "license": "check-upstream",
+      "tags": ["np3", "analog", "community"]
+    }
+  ],
+  "pose_packs": [
+    {
+      "id": "halolab-default-pose30",
+      "title": "HaloLab 默认 30 套女生人像姿势框（6 分类 × 5）",
+      "pose_count": 30,
+      "format": "pose_bin_v1",
+      "source_url": "https://github.com/laoziocean-code/HaloLab-Z30",
+      "license": "LicenseRef-Wonder-Lantern-Community",
+      "notes": "仅提供源仓链接，本地测试请使用 fixtures/golden_pose_table.bin。"
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    name: Build Android arm64 APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK 27
+        run: sdkmanager "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Cross-compile libz30_core_api.so (arm64-v8a)
+        env:
+          NDK_BIN: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin
+        run: |
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          cargo build --manifest-path rust/Cargo.toml -p z30_core_api --release --target aarch64-linux-android
+          mkdir -p app/android/app/src/main/jniLibs/arm64-v8a
+          cp rust/target/aarch64-linux-android/release/libz30_core_api.so app/android/app/src/main/jniLibs/arm64-v8a/
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build Android arm64 APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: halolab-z30-mobile-arm64-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    name: Build Windows Portable Bundle
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Run tests and build Windows bundle
+        shell: pwsh
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --all-targets
+          cargo build --manifest-path rust/Cargo.toml -p z30_core_api --release
+          Push-Location app
+          flutter pub get
+          flutter build windows --release
+          Pop-Location
+          Copy-Item rust/target/release/z30_core_api.dll app/build/windows/x64/runner/Release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: halolab-z30-studio-win-x64
+          path: app/build/windows/x64/runner/Release/

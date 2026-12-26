@@ -1,0 +1,154 @@
+{
+  "np3": [
+    {
+      "id": "filmic",
+      "title": "Filmic",
+      "slot_hint": "B01",
+      "asset": "assets/presets/np3/B01.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "vitality-film",
+      "title": "Vitality Film",
+      "slot_hint": "B02",
+      "asset": "assets/presets/np3/B02.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "japanesque-film",
+      "title": "Japanesque Film",
+      "slot_hint": "B03",
+      "asset": "assets/presets/np3/B03.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "negative-cyan",
+      "title": "Negative Cyan 01a",
+      "slot_hint": "B04",
+      "asset": "assets/presets/np3/B04.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "vibrant-2383",
+      "title": "Vibrant 2383",
+      "slot_hint": "B05",
+      "asset": "assets/presets/np3/B05.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "vintage-portrait",
+      "title": "Vintage Portrait",
+      "slot_hint": "B06",
+      "asset": "assets/presets/np3/B06.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "vintage-flash",
+      "title": "Vintage Flash",
+      "slot_hint": "B07",
+      "asset": "assets/presets/np3/B07.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "teal-orange",
+      "title": "Teal&Orange 01b",
+      "slot_hint": "B08",
+      "asset": "assets/presets/np3/B08.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "movie-green-orange",
+      "title": "Movie Green Orange",
+      "slot_hint": "B09",
+      "asset": "assets/presets/np3/B09.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "cinematic-night-red",
+      "title": "Cinematic Night-Red",
+      "slot_hint": "B10",
+      "asset": "assets/presets/np3/B10.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "hidamari",
+      "title": "Hidamari Color",
+      "slot_hint": "B11",
+      "asset": "assets/presets/np3/B11.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "air-green",
+      "title": "Air Green",
+      "slot_hint": "B12",
+      "asset": "assets/presets/np3/B12.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "pale-tale",
+      "title": "Pale Tale",
+      "slot_hint": "B13",
+      "asset": "assets/presets/np3/B13.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "cafe-cat",
+      "title": "Cafe Cat",
+      "slot_hint": "B14",
+      "asset": "assets/presets/np3/B14.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "golden-brown",
+      "title": "Golden Brown",
+      "slot_hint": "B15",
+      "asset": "assets/presets/np3/B15.YF4",
+      "kind": "np3_1kb"
+    },
+    {
+      "id": "faded-blue",
+      "title": "Faded Blue Film",
+      "slot_hint": "B16",
+      "asset": "assets/presets/np3/B16.YF4",
+      "kind": "np3_1kb"
+    }
+  ],
+  "film": [
+    {
+      "id": "provia_100f",
+      "title": "Fujifilm Provia 100F",
+      "asset": "assets/presets/film/provia_100f.cube",
+      "kind": "film_cube"
+    },
+    {
+      "id": "velvia_100",
+      "title": "Fujifilm Velvia 100",
+      "asset": "assets/presets/film/velvia_100.cube",
+      "kind": "film_cube"
+    },
+    {
+      "id": "fuji_c200",
+      "title": "Fujifilm C200",
+      "asset": "assets/presets/film/fuji_c200.cube",
+      "kind": "film_cube"
+    },
+    {
+      "id": "ektar_100",
+      "title": "Kodak Ektar 100",
+      "asset": "assets/presets/film/ektar_100.cube",
+      "kind": "film_cube"
+    },
+    {
+      "id": "portra_800",
+      "title": "Kodak Portra 800",
+      "asset": "assets/presets/film/portra_800.cube",
+      "kind": "film_cube"
+    },
+    {
+      "id": "provia_print",
+      "title": "Provia 100F Print",
+      "asset": "assets/presets/film/provia_print.cube",
+      "kind": "film_cube"
+    }
+  ]
+}

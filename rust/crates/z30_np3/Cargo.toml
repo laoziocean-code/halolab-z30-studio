@@ -1,0 +1,8 @@
+[package]
+name = "z30_np3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+z30_lut_yf4 = { path = "../z30_lut_yf4" }

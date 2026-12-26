@@ -1,0 +1,16 @@
+[package]
+name = "z30_core_api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+z30_checksum = { path = "../z30_checksum" }
+z30_lut_yf4 = { path = "../z30_lut_yf4" }
+z30_np3 = { path = "../z30_np3" }
+z30_pose = { path = "../z30_pose" }
+z30_raw_cull = { path = "../z30_raw_cull" }
+z30_audio = { path = "../z30_audio" }

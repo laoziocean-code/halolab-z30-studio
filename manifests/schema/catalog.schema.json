@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/laoziocean-code/halolab-z30-studio/main/manifests/schema/catalog.schema.json",
+  "title": "HaloLab Z30 Studio Catalog",
+  "type": "object",
+  "required": ["schema_version", "updated_at", "firmware_releases", "recipes", "pose_packs"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "firmware_releases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "version", "camera_model", "stock_fw_version", "required_resident_id", "wl_patch_url", "wl_patch_sha256", "wl_patch_bytes"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "camera_model": { "type": "string", "const": "Nikon Z30" },
+          "stock_fw_version": { "type": "string", "const": "C 1.20" },
+          "required_resident_id": { "type": "string", "pattern": "^0x[0-9a-fA-F]+$" },
+          "wl_patch_url": { "type": "string", "format": "uri" },
+          "wl_patch_sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+          "wl_patch_bytes": { "type": "integer", "minimum": 1 },
+          "supports_ptp_ext": { "type": "boolean" },
+          "supports_pose_override": { "type": "boolean" },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "recipes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "kind", "source_url", "license"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "kind": { "type": "string", "enum": ["np3", "cube", "direct_isp_yf4"] },
+          "author": { "type": "string" },
+          "brand_watermark": { "type": "string" },
+          "source_url": { "type": "string", "format": "uri" },
+          "sha256": { "type": "string" },
+          "license": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "pose_packs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "pose_count", "format", "source_url", "license"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "pose_count": { "type": "integer", "minimum": 1, "maximum": 60 },
+          "format": { "type": "string", "enum": ["pose_bin_v1", "svg_pack"] },
+          "source_url": { "type": "string", "format": "uri" },
+          "sha256": { "type": "string" },
+          "license": { "type": "string" }
+        }
+      }
+    }
+  }
+}
