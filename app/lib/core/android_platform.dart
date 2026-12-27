@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+import 'live_photo.dart';
+
 /// Native Android platform bridge (`com.halolab.z30/platform`) for camera hotspot Wi-Fi
 /// socket binding, zero-dependency WAV playback, and MediaStore gallery export.
 class AndroidPlatformBridge {
@@ -195,10 +197,11 @@ class AndroidPlatformBridge {
                 : lower.endsWith('.mov')
                     ? 'video/quicktime'
                     : 'application/octet-stream';
+    final outBytes = mime == 'image/jpeg' ? LivePhotoParser.normalizeForGallery(bytes) : bytes;
     try {
       return await _ch.invokeMethod<String>('saveMediaToGallery', {
         'filename': filename,
-        'bytes': bytes,
+        'bytes': outBytes,
         'mimeType': mime,
       });
     } catch (_) {

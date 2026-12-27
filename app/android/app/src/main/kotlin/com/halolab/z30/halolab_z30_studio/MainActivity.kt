@@ -34,6 +34,8 @@ import io.flutter.plugin.platform.PlatformViewFactory
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
@@ -503,7 +505,7 @@ class MainActivity : FlutterActivity() {
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("MediaStore insert failed")
             resolver.openOutputStream(uri)?.use { out ->
-                src.inputStream().use { inp -> inp.copyTo(out, 64 * 1024) }
+                writeNormalizedMotionPhoto(src, out)
                 out.flush()
             } ?: throw IllegalStateException("Cannot open output stream")
             values.clear()
@@ -515,9 +517,167 @@ class MainActivity : FlutterActivity() {
         val dir = File(baseDir, "HaloLabZ30")
         dir.mkdirs()
         val outFile = File(dir, filename)
-        src.copyTo(outFile, overwrite = true)
+        outFile.outputStream().use { out -> writeNormalizedMotionPhoto(src, out) }
         MediaScannerConnection.scanFile(applicationContext, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
         return outFile.absolutePath
+    }
+
+    /**
+     * Streams a Motion Photo JPEG straight into MediaStore, losslessly stripping legacy
+     * Samsung `MotionPhoto_Data` (24B) / `SEFT` (32B) wrappers and rewriting double-quoted
+     * XMP after EXIF so strict apps (e.g. Douyin) recognize and play it.
+     */
+    private fun writeNormalizedMotionPhoto(src: File, out: OutputStream) {
+        val totalLen = src.length()
+        if (totalLen < 1024L) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+        val headLen = minOf(totalLen, 131072L).toInt()
+        val head = ByteArray(headLen)
+        val tail = ByteArray(minOf(totalLen, 32L).toInt())
+        RandomAccessFile(src, "r").use { raf ->
+            raf.readFully(head)
+            raf.seek(totalLen - tail.size)
+            raf.readFully(tail)
+        }
+        if ((head[0].toInt() and 0xFF) != 0xFF || (head[1].toInt() and 0xFF) != 0xD8) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+        val headText = String(head, Charsets.ISO_8859_1)
+        val itemLenMatch = Regex("""Item:Mime=["']video/mp4["'][^>]*Item:Length=["'](\d+)["']""").find(headText)
+            ?: Regex("""Item:Length=["'](\d+)["'][^>]*Item:Mime=["']video/mp4["']""").find(headText)
+            ?: Regex("""MicroVideoOffset=["'](\d+)["']""").find(headText)
+        val mp4Offset = itemLenMatch?.groupValues?.get(1)?.toLongOrNull()
+        if (mp4Offset == null || mp4Offset <= 32L || mp4Offset >= totalLen) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+        val mp4Start = totalLen - mp4Offset
+        val isSeftTail = tail.size == 32 &&
+            tail[0] == 'S'.code.toByte() && tail[1] == 'E'.code.toByte() && tail[2] == 'F'.code.toByte() && tail[3] == 'H'.code.toByte() &&
+            tail[28] == 'S'.code.toByte() && tail[29] == 'E'.code.toByte() && tail[30] == 'F'.code.toByte() && tail[31] == 'T'.code.toByte()
+        val mp4End = if (isSeftTail) totalLen - 32L else totalLen
+        val mp4Len = mp4End - mp4Start
+        if (mp4Start < 32L || mp4Len <= 32L) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+        // Validate `ftyp` at mp4Start and check for Samsung 24B prefix.
+        val probe = ByteArray(32)
+        RandomAccessFile(src, "r").use { raf ->
+            raf.seek(mp4Start - 24L)
+            raf.readFully(probe)
+        }
+        val hasFtyp = probe[28] == 'f'.code.toByte() && probe[29] == 't'.code.toByte() &&
+            probe[30] == 'y'.code.toByte() && probe[31] == 'p'.code.toByte()
+        if (!hasFtyp) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+        val hasPrefix = probe[0] == 0.toByte() && probe[1] == 0.toByte() && probe[2] == 0x30.toByte() && probe[3] == 0x0A.toByte() &&
+            String(probe, 8, 16, Charsets.ISO_8859_1) == "MotionPhoto_Data"
+        val eoiEnd = if (hasPrefix) mp4Start - 24L else mp4Start
+        val eoiBytes = ByteArray(2)
+        RandomAccessFile(src, "r").use { raf ->
+            raf.seek(eoiEnd - 2L)
+            raf.readFully(eoiBytes)
+        }
+        if ((eoiBytes[0].toInt() and 0xFF) != 0xFF || (eoiBytes[1].toInt() and 0xFF) != 0xD9) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+
+        // Parse JPEG header segments inside head buffer.
+        var pos = 2
+        var exifSeg: ByteArray? = null
+        val otherSegs = mutableListOf<ByteArray>()
+        var exifPos = -1
+        var xmpPos = -1
+        var oldXmp: String? = null
+        var sosPos = -1
+        val xmpHdr = "http://ns.adobe.com/xap/1.0/\u0000"
+        while (pos + 4 <= head.size && pos < eoiEnd) {
+            if ((head[pos].toInt() and 0xFF) != 0xFF) {
+                src.inputStream().use { it.copyTo(out, 64 * 1024) }
+                return
+            }
+            val mk = head[pos + 1].toInt() and 0xFF
+            if (mk == 0xDA) {
+                sosPos = pos
+                break
+            }
+            val segLen = (((head[pos + 2].toInt() and 0xFF) shl 8) or (head[pos + 3].toInt() and 0xFF)) + 2
+            if (segLen < 4 || pos + segLen > head.size || pos + segLen > eoiEnd) {
+                src.inputStream().use { it.copyTo(out, 64 * 1024) }
+                return
+            }
+            val seg = head.copyOfRange(pos, pos + segLen)
+            if (mk == 0xE1 && segLen >= 10 && String(seg, 4, 6, Charsets.ISO_8859_1) == "Exif\u0000\u0000") {
+                if (exifSeg == null) {
+                    exifSeg = seg
+                    exifPos = pos
+                } else {
+                    otherSegs.add(seg)
+                }
+            } else if (mk == 0xE1 && segLen >= 33 && String(seg, 4, xmpHdr.length, Charsets.ISO_8859_1) == xmpHdr) {
+                xmpPos = pos
+                oldXmp = String(seg, 4 + xmpHdr.length, segLen - 4 - xmpHdr.length, Charsets.UTF_8)
+            } else {
+                otherSegs.add(seg)
+            }
+            pos += segLen
+        }
+        if (sosPos < 0) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+        val cleanTail = !isSeftTail && !hasPrefix
+        val cleanOrder = xmpPos >= 0 && (exifPos < 0 || exifPos < xmpPos)
+        val cleanXmp = oldXmp != null &&
+            !oldXmp.contains("'") &&
+            oldXmp.contains("Item:Mime=\"video/mp4\"") &&
+            oldXmp.contains("Item:Length=\"$mp4Len\"") &&
+            oldXmp.contains("Item:Padding=\"0\"") &&
+            (!oldXmp.contains("OpCamera:VideoLength=") || oldXmp.contains("OpCamera:VideoLength=\"$mp4Len\""))
+        if (cleanTail && cleanOrder && cleanXmp) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+
+        val tsUs = Regex("""PresentationTimestampUs=["'](\d+)["']""").find(oldXmp ?: "")?.groupValues?.get(1) ?: "0"
+        val xml = """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" xmlns:OpCamera="http://ns.oplus.com/photos/1.0/camera/" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/" GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1" GCamera:MotionPhotoPresentationTimestampUs="$tsUs" OpCamera:MotionPhotoPrimaryPresentationTimestampUs="$tsUs" OpCamera:MotionPhotoOwner="oplus" OpCamera:OLivePhotoVersion="2" OpCamera:VideoLength="$mp4Len"><Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg" Item:Length="0" Item:Padding="0"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Semantic="MotionPhoto" Item:Mime="video/mp4" Item:Length="$mp4Len" Item:Padding="0"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>"""
+        val xmpPayload = (xmpHdr.toByteArray(Charsets.ISO_8859_1)) + xml.toByteArray(Charsets.UTF_8)
+        val xmpSegLen = xmpPayload.size + 2
+        if (xmpSegLen > 0xFFFF) {
+            src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            return
+        }
+
+        out.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
+        if (exifSeg != null) out.write(exifSeg)
+        out.write(byteArrayOf(0xFF.toByte(), 0xE1.toByte(), ((xmpSegLen ushr 8) and 0xFF).toByte(), (xmpSegLen and 0xFF).toByte()))
+        out.write(xmpPayload)
+        for (seg in otherSegs) out.write(seg)
+
+        RandomAccessFile(src, "r").use { raf ->
+            val buf = ByteArray(64 * 1024)
+            copyRange(raf, sosPos.toLong(), eoiEnd - sosPos.toLong(), out, buf)
+            copyRange(raf, mp4Start, mp4Len, out, buf)
+        }
+    }
+
+    private fun copyRange(raf: RandomAccessFile, offset: Long, length: Long, out: OutputStream, buf: ByteArray) {
+        raf.seek(offset)
+        var rem = length
+        while (rem > 0L) {
+            val want = minOf(rem, buf.size.toLong()).toInt()
+            val got = raf.read(buf, 0, want)
+            if (got <= 0) break
+            out.write(buf, 0, got)
+            rem -= got.toLong()
+        }
     }
 }
 
