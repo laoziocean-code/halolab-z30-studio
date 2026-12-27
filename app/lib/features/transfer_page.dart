@@ -590,7 +590,7 @@ class _TransferPageState extends State<TransferPage> {
             '你已取消勾选「保留 SD 卡原素材」。\n\n'
             '程序将对 ${chosen.length} 个选中文件先执行拷贝，并逐个校验字节数与 CRC-32 完全一致后，'
             '再删除 SD 卡上的本地原件（Wi-Fi 传输文件不会删除）。确定继续？',
-            style: const TextStyle(fontSize: 13, height: 1.5, color: HaloColors.inkSecondary),
+            style: TextStyle(fontSize: 13, height: 1.5, color: HaloColors.inkSecondary),
           ),
           actions: [
             GlassButton(label: '取消', compact: true, onPressed: () => Navigator.pop(ctx, false)),
@@ -717,7 +717,7 @@ class _TransferPageState extends State<TransferPage> {
         width: width,
         height: height,
         color: HaloColors.wellDark,
-        child: const Center(child: Icon(Icons.videocam_outlined, color: HaloColors.warn, size: 22)),
+        child: Center(child: Icon(Icons.videocam_outlined, color: HaloColors.warn, size: 22)),
       );
     }
     if (it.thumb == null) {
@@ -821,7 +821,7 @@ class _TransferPageState extends State<TransferPage> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  const Divider(height: 1, color: HaloColors.hairline),
+                  Divider(height: 1, color: HaloColors.hairline),
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -833,7 +833,7 @@ class _TransferPageState extends State<TransferPage> {
                             value: keepOriginals,
                             activeColor: HaloColors.teal,
                             checkColor: const Color(0xFF061615),
-                            side: const BorderSide(color: HaloColors.hairlineStrong, width: 1.2),
+                            side: BorderSide(color: HaloColors.hairlineStrong, width: 1.2),
                             onChanged: (v) => widget.state.setKeepSdOriginals(v ?? true),
                           ),
                         ),
@@ -853,7 +853,7 @@ class _TransferPageState extends State<TransferPage> {
                           ),
                         ),
                       ] else
-                        const Expanded(
+                        Expanded(
                           child: Text(
                             '保存到：系统相册 Pictures/HaloLabZ30',
                             style: TextStyle(fontSize: 11.5, color: HaloColors.tealBright),
@@ -895,7 +895,7 @@ class _TransferPageState extends State<TransferPage> {
                 padding: const EdgeInsets.all(10),
                 interactive: false,
                 child: list.isEmpty
-                    ? const Center(
+                    ? Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -976,11 +976,11 @@ class _TransferPageState extends State<TransferPage> {
                                                 it.name,
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(fontSize: 11, color: HaloColors.ink),
+                                                style: TextStyle(fontSize: 11, color: HaloColors.ink),
                                               ),
                                             ),
                                             const SizedBox(width: 4),
-                                            Text('${mb}M', style: const TextStyle(fontSize: 10, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted)),
+                                            Text('${mb}M', style: TextStyle(fontSize: 10, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted)),
                                           ],
                                         ),
                                       ),
@@ -992,7 +992,7 @@ class _TransferPageState extends State<TransferPage> {
                           )
                         : ListView.separated(
                             itemCount: list.length,
-                            separatorBuilder: (_, __) => const Divider(height: 1, indent: 12, endIndent: 12, color: HaloColors.hairline),
+                            separatorBuilder: (_, __) => Divider(height: 1, indent: 12, endIndent: 12, color: HaloColors.hairline),
                             itemBuilder: (_, i) {
                               final it = list[i];
                               final mb = (it.bytes / (1024 * 1024)).toStringAsFixed(2);
@@ -1027,7 +1027,7 @@ class _TransferPageState extends State<TransferPage> {
                                         child: Text(
                                           '$mb MiB',
                                           textAlign: TextAlign.right,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 12,
                                             fontFamily: 'JetBrainsMono',
                                             color: HaloColors.inkSecondary,

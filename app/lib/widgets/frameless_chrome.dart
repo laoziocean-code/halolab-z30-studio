@@ -18,7 +18,7 @@ class FramelessTitleStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       height: 44,
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: HaloColors.canvas,
         border: Border(
           bottom: BorderSide(color: HaloColors.hairline, width: 1),
@@ -100,7 +100,7 @@ class _WinCtrlBtnState extends State<_WinCtrlBtn> {
         ? (widget.isClose ? Colors.white : HaloColors.ink)
         : HaloColors.inkMuted;
     final bg = _hovered
-        ? (widget.isClose ? HaloColors.danger : const Color(0xFF22242A))
+        ? (widget.isClose ? HaloColors.danger : HaloColors.surfaceHover)
         : Colors.transparent;
 
     return Tooltip(

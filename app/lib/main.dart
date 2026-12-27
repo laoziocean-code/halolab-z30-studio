@@ -32,7 +32,7 @@ Future<void> main() async {
       size: Size(1280, 800),
       minimumSize: Size(980, 640),
       center: true,
-      backgroundColor: HaloColors.canvas,
+      backgroundColor: Color(0xFF0F1012),
       skipTaskbar: false,
       titleBarStyle: TitleBarStyle.hidden,
       title: 'HaloLab Z30 Studio',
@@ -53,22 +53,59 @@ class HaloLabStudioApp extends StatefulWidget {
   State<HaloLabStudioApp> createState() => _HaloLabStudioAppState();
 }
 
-class _HaloLabStudioAppState extends State<HaloLabStudioApp> {
+class _HaloLabStudioAppState extends State<HaloLabStudioApp>
+    with WidgetsBindingObserver {
   final StudioState _state = StudioState();
+  Brightness _sysBrightness = PlatformDispatcher.instance.platformBrightness;
+  bool? _lastIsLight;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    final b = PlatformDispatcher.instance.platformBrightness;
+    if (b != _sysBrightness) {
+      setState(() => _sysBrightness = b);
+    }
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _state.dispose();
     super.dispose();
   }
 
+  void _forceRepaintAll(Element el) {
+    el.markNeedsBuild();
+    el.visitChildren(_forceRepaintAll);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'HaloLab Z30 Studio',
-      debugShowCheckedModeBanner: false,
-      theme: buildHaloAppleTheme(),
-      home: _StudioShellPage(state: _state),
+    return ListenableBuilder(
+      listenable: _state,
+      builder: (ctx, _) {
+        final isLight = _state.resolvedIsLight(_sysBrightness);
+        HaloColors.isLight = isLight;
+        if (_lastIsLight != null && _lastIsLight != isLight) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            (context as Element).visitChildren(_forceRepaintAll);
+          });
+        }
+        _lastIsLight = isLight;
+        return MaterialApp(
+          title: 'HaloLab Z30 Studio',
+          debugShowCheckedModeBanner: false,
+          theme: buildHaloAppleTheme(isLight: isLight),
+          home: _StudioShellPage(state: _state),
+        );
+      },
     );
   }
 }
@@ -430,7 +467,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
               // Seamless full-height 220px Linear/Raycast sidebar
               Container(
                 width: 220,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   color: HaloColors.sidebar,
                   border: Border(
                     right: BorderSide(color: HaloColors.hairline, width: 1),
@@ -456,7 +493,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                               ),
                             ),
                             const SizedBox(width: 10),
-                            const Expanded(
+                            Expanded(
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -494,7 +531,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Padding(
+                            Padding(
                               padding: EdgeInsets.only(left: 10, bottom: 6),
                               child: Text(
                                 '工作台',
@@ -520,7 +557,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                       child: DecoratedBox(
                                         decoration: BoxDecoration(
                                           borderRadius: BorderRadius.circular(8),
-                                          color: const Color(0xFF212329),
+                                          color: HaloColors.navActive,
                                           border: Border.all(
                                             color: HaloColors.hairlineStrong,
                                             width: 1,
@@ -556,7 +593,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                   Positioned(
                                     top: _slotTop(2) + _itemH + 14,
                                     left: 10,
-                                    child: const Text(
+                                    child: Text(
                                       '工坊',
                                       style: TextStyle(
                                         fontSize: 11,
@@ -572,7 +609,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                         ),
                       ),
                     ),
-                    const Divider(height: 1, color: HaloColors.hairline),
+                    Divider(height: 1, color: HaloColors.hairline),
                     _SidebarFooter(
                       state: s,
                       logOpen: _logDrawerOpen,
@@ -592,20 +629,20 @@ class _StudioShellPageState extends State<_StudioShellPage>
                         children: [
                           Text(
                             activeSpec.group,
-                            style: const TextStyle(fontSize: 12, color: HaloColors.inkMuted),
+                            style: TextStyle(fontSize: 12, color: HaloColors.inkMuted),
                           ),
-                          const Padding(
+                          Padding(
                             padding: EdgeInsets.symmetric(horizontal: 6),
                             child: Text('/', style: TextStyle(fontSize: 12, color: HaloColors.hairlineStrong)),
                           ),
                           Text(
                             activeSpec.label,
-                            style: const TextStyle(fontSize: 12, color: HaloColors.ink, fontWeight: FontWeight.w500),
+                            style: TextStyle(fontSize: 12, color: HaloColors.ink, fontWeight: FontWeight.w500),
                           ),
                         ],
                       ),
                       trailing: s.systemProxyActive
-                          ? const Tooltip(
+                          ? Tooltip(
                               message: '检测到本地代理环境变量，连相机热点超时请确认绕过私网 IP',
                               child: GlassBadge(
                                 label: '代理活跃',
@@ -632,7 +669,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                       curve: HaloMotion.silky,
                       child: _logDrawerOpen
                           ? Container(
-                              decoration: const BoxDecoration(
+                              decoration: BoxDecoration(
                                 color: HaloColors.sidebar,
                                 border: Border(
                                   top: BorderSide(color: HaloColors.hairline, width: 1),
@@ -644,9 +681,9 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                 children: [
                                   Row(
                                     children: [
-                                      const Icon(Icons.terminal_rounded, size: 14, color: HaloColors.tealBright),
+                                      Icon(Icons.terminal_rounded, size: 14, color: HaloColors.tealBright),
                                       const SizedBox(width: 6),
-                                      const Text(
+                                      Text(
                                         '运行日志',
                                         style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink),
                                       ),
@@ -655,7 +692,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                       const Spacer(),
                                       SpringPress(
                                         onTap: () => setState(() => _logDrawerOpen = false),
-                                        child: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: HaloColors.inkMuted),
+                                        child: Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: HaloColors.inkMuted),
                                       ),
                                     ],
                                   ),
@@ -670,14 +707,14 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                       border: Border.all(color: HaloColors.hairline),
                                     ),
                                     child: s.logs.isEmpty
-                                        ? const Center(
+                                        ? Center(
                                             child: Text('暂无日志', style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted)),
                                           )
                                         : ListView.builder(
                                             itemCount: s.logs.length,
                                             itemBuilder: (_, i) => Text(
                                               s.logs[i],
-                                              style: const TextStyle(
+                                              style: TextStyle(
                                                 fontFamily: 'JetBrainsMono',
                                                 fontSize: 11.2,
                                                 height: 1.5,
@@ -734,7 +771,7 @@ class _SidebarNavRowState extends State<_SidebarNavRow> {
           padding: const EdgeInsets.only(left: 12, right: 10),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(8),
-            color: !active && _hovered ? const Color(0xFF1B1D22) : Colors.transparent,
+            color: !active && _hovered ? HaloColors.navHover : Colors.transparent,
           ),
           child: Row(
             children: [
@@ -814,18 +851,72 @@ class _SidebarFooter extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: HaloColors.ink)),
+                        Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: HaloColors.ink)),
                         Text(
                           sub,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 10.5, color: HaloColors.inkMuted),
+                          style: TextStyle(fontSize: 10.5, color: HaloColors.inkMuted),
                         ),
                       ],
                     ),
                   ),
                 ],
               ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(2.5),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: HaloColors.surfaceSunken,
+              border: Border.all(color: HaloColors.hairline),
+            ),
+            child: Row(
+              children: [
+                for (final (pref, icon) in const [
+                  (HaloThemePref.light, Icons.light_mode_outlined),
+                  (HaloThemePref.dark, Icons.dark_mode_outlined),
+                  (HaloThemePref.system, Icons.brightness_auto_outlined),
+                ])
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => state.setThemePref(pref),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        padding: const EdgeInsets.symmetric(vertical: 4.5),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          color: state.themePref == pref ? HaloColors.navActive : Colors.transparent,
+                          border: state.themePref == pref
+                              ? Border.all(color: HaloColors.hairlineStrong, width: 0.8)
+                              : null,
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              icon,
+                              size: 12,
+                              color: state.themePref == pref ? HaloColors.tealBright : HaloColors.inkMuted,
+                            ),
+                            const SizedBox(width: 3.5),
+                            Text(
+                              pref.label,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: state.themePref == pref ? FontWeight.w600 : FontWeight.w400,
+                                color: state.themePref == pref ? HaloColors.ink : HaloColors.inkMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 8),
@@ -836,21 +927,21 @@ class _SidebarFooter extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(7),
-                color: logOpen ? const Color(0xFF1F2127) : Colors.transparent,
+                color: logOpen ? HaloColors.navActive : Colors.transparent,
                 border: Border.all(color: HaloColors.hairline),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.terminal_rounded, size: 13.5, color: HaloColors.inkMuted),
+                  Icon(Icons.terminal_rounded, size: 13.5, color: HaloColors.inkMuted),
                   const SizedBox(width: 6),
                   Text(
                     logOpen ? '收起日志' : '运行日志',
-                    style: const TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary),
+                    style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary),
                   ),
                   const Spacer(),
                   Text(
                     '${state.logs.length}',
-                    style: const TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted),
+                    style: TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted),
                   ),
                   const SizedBox(width: 2),
                   Icon(

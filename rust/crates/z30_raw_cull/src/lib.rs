@@ -3,8 +3,15 @@
 //! - Adobe XMP sidecar generation for Lightroom / Capture One / Darktable
 //! - Zero-dependency perceptual dHash deduplication & Laplacian sharpness metrics
 
+pub mod exif;
+pub mod md5;
 pub mod quality;
-pub use quality::{analyze_quality_rgba, compute_dhash_rgba, hamming_distance, ImageQualityMetrics};
+pub use exif::{parse_exif_metadata, ExifMetadata};
+pub use md5::{md5_digest, md5_hex};
+pub use quality::{
+    analyze_quality_rgba, compute_dhash_rgba, compute_phash_rgba, hamming_distance,
+    region_sharpness_rgba, ImageQualityMetrics,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickFlag {

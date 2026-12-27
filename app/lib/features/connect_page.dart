@@ -372,7 +372,7 @@ class _ConnectPageState extends State<ConnectPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Padding(
+                Padding(
                   padding: EdgeInsets.fromLTRB(18, 13, 18, 11),
                   child: Row(
                     children: [
@@ -388,7 +388,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     ],
                   ),
                 ),
-                const Divider(height: 1, color: HaloColors.hairline),
+                Divider(height: 1, color: HaloColors.hairline),
                 _InspectorRow(
                   icon: Icons.memory_rounded,
                   label: '核心计算引擎',
@@ -398,7 +398,7 @@ class _ConnectPageState extends State<ConnectPage> {
                       : 'Pure Dart',
                   color: s.nativeCore != null ? HaloColors.ok : HaloColors.warn,
                 ),
-                const Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
+                Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
                 _InspectorRow(
                   icon: Icons.verified_user_outlined,
                   label: 'Loader 兼容版本',
@@ -406,7 +406,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   value: s.cameraCaps?['resident_id']?.toString() ?? '0x6926a9df',
                   color: HaloColors.ink,
                 ),
-                const Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
+                Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
                 _InspectorRow(
                   icon: Icons.wifi_rounded,
                   label: 'Wi-Fi 协议通道',
@@ -414,7 +414,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   value: s.isWifiConnected ? '${s.cameraHost}:15740' : 'PTP/IP · 15740',
                   color: s.isWifiConnected ? HaloColors.ok : HaloColors.inkSecondary,
                 ),
-                const Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
+                Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
                 _InspectorRow(
                   icon: Icons.extension_outlined,
                   label: '自定义指令集',
@@ -422,7 +422,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   value: '0x9F80 – 0x9F84',
                   color: HaloColors.tealBright,
                 ),
-                const Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
+                Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
                 _InspectorRow(
                   icon: Icons.router_outlined,
                   label: '系统代理状态',
@@ -430,7 +430,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   value: s.systemProxyActive ? '已开启（直连豁免）' : '未开启',
                   color: s.systemProxyActive ? HaloColors.warn : HaloColors.ok,
                 ),
-                const Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
+                Divider(height: 1, indent: 18, endIndent: 18, color: HaloColors.hairline),
                 _InspectorRow(
                   icon: Icons.list_alt_rounded,
                   label: '本地清单缓存',
@@ -461,7 +461,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 active: s.isWifiConnected,
               ),
               const SizedBox(width: 12),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -480,22 +480,22 @@ class _ConnectPageState extends State<ConnectPage> {
             ],
           ),
           const SizedBox(height: 18),
-          const Text(
+          Text(
             '相机热点 IPv4 地址',
             style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: HaloColors.inkSecondary),
           ),
           const SizedBox(height: 6),
           TextField(
             controller: _ipCtrl,
-            style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 13, color: HaloColors.ink),
-            decoration: const InputDecoration(
+            style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 13, color: HaloColors.ink),
+            decoration: InputDecoration(
               hintText: '192.168.1.1 或 172.16.0.1',
               prefixIcon: Icon(Icons.link_rounded, size: 16, color: HaloColors.inkMuted),
             ),
           ),
           if (_error != null) ...[
             const SizedBox(height: 8),
-            Text(_error!, style: const TextStyle(color: HaloColors.danger, fontSize: 11.5)),
+            Text(_error!, style: TextStyle(color: HaloColors.danger, fontSize: 11.5)),
           ],
           if (s.cameraCaps != null) ...[
             const SizedBox(height: 12),
@@ -510,7 +510,7 @@ class _ConnectPageState extends State<ConnectPage> {
               child: Text(
                 'Tag: ${s.cameraCaps!['tag'] ?? '-'}  ·  '
                 '姿势框覆盖: ${s.cameraCaps!['pose_override']}（生效: ${s.cameraCaps!['pose_active']}）',
-                style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11, color: HaloColors.inkSecondary),
+                style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11, color: HaloColors.inkSecondary),
               ),
             ),
           ],
@@ -1103,7 +1103,7 @@ class _ConnectPageState extends State<ConnectPage> {
             children: [
               const _MiniIconBox(icon: Icons.smartphone_rounded, active: true),
               const SizedBox(width: 12),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1114,11 +1114,11 @@ class _ConnectPageState extends State<ConnectPage> {
                   ],
                 ),
               ),
-              const GlassBadge(label: 'Android', color: HaloColors.tealBright, dot: true),
+              GlassBadge(label: 'Android', color: HaloColors.tealBright, dot: true),
             ],
           ),
           const SizedBox(height: 14),
-          const Text(
+          Text(
             '1. 在 Nikon Z30 菜单打开「网络菜单 → 连接至智能设备 → Wi-Fi 连接」开启相机热点。\n'
             '2. 手机系统设置连上 Nikon_Z30_xxxx 热点；若系统提示“当前 WLAN 无互联网”，务必点「保持连接」。\n'
             '3. 回到本页点击「连接相机」（默认 192.168.1.1），App 会自动绑定 Wi-Fi 通道，随后即可秒传原图到系统相册、秒换云创、姿势框与快门声。',
@@ -1144,7 +1144,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 active: s.activeCard != null,
               ),
               const SizedBox(width: 12),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1172,7 +1172,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 color: HaloColors.surfaceSunken,
                 border: Border.all(color: HaloColors.hairline),
               ),
-              child: const Row(
+              child: Row(
                 children: [
                   Icon(Icons.info_outline_rounded, size: 15, color: HaloColors.inkMuted),
                   SizedBox(width: 8),
@@ -1206,11 +1206,11 @@ class _ConnectPageState extends State<ConnectPage> {
             const SizedBox(height: 8),
             Text(
               s.selectedCardRoot!,
-              style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11.5, color: HaloColors.tealBright),
+              style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11.5, color: HaloColors.tealBright),
             ),
           ] else ...[
             const SizedBox(height: 10),
-            const Text(
+            Text(
               '支持 FAT32 / exFAT · 写入采用临时文件校验并原子替换',
               style: TextStyle(fontSize: 11, color: HaloColors.inkMuted),
             ),
@@ -1252,7 +1252,7 @@ class _MiniIconBox extends StatelessWidget {
       height: 34,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(8),
-        color: active ? HaloColors.tealSoftBg : const Color(0xFF1F2127),
+        color: active ? HaloColors.tealSoftBg : HaloColors.surfaceSunken,
         border: Border.all(
           color: active ? HaloColors.teal.withValues(alpha: 0.45) : HaloColors.hairlineStrong,
         ),
@@ -1287,14 +1287,14 @@ class _InspectorRow extends StatelessWidget {
           const SizedBox(width: 12),
           SizedBox(
             width: 132,
-            child: Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: HaloColors.ink)),
+            child: Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: HaloColors.ink)),
           ),
           Expanded(
             child: Text(
               desc,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, color: HaloColors.inkMuted),
+              style: TextStyle(fontSize: 12, color: HaloColors.inkMuted),
             ),
           ),
           const SizedBox(width: 16),

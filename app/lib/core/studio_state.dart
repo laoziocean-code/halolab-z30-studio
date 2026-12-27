@@ -6,10 +6,13 @@ import 'package:flutter/foundation.dart';
 import 'package:z30_ptpip/z30_ptpip.dart';
 import 'package:z30_sd_card/z30_sd_card.dart';
 
+import 'ai_color_recipe.dart';
+import 'ai_color_service.dart';
 import 'android_platform.dart';
 import 'native_core.dart';
 import 'onnx_eye.dart';
 import 'pose_codec.dart';
+import 'theme.dart';
 
 /// Shared persistent application state for HaloLab Z30 Studio.
 class StudioState extends ChangeNotifier {
@@ -61,6 +64,22 @@ class StudioState extends ChangeNotifier {
   String? lastPreviewImagePath;
   bool keepSdOriginals = true;
   bool mobileLightMode = false;
+  HaloThemePref themePref = HaloThemePref.system;
+
+  bool resolvedIsLight(Brightness systemBrightness) => switch (themePref) {
+        HaloThemePref.light => true,
+        HaloThemePref.dark => false,
+        HaloThemePref.system => systemBrightness == Brightness.light,
+      };
+
+  void setThemePref(HaloThemePref pref) {
+    if (themePref == pref) return;
+    themePref = pref;
+    if (pref == HaloThemePref.light) mobileLightMode = true;
+    if (pref == HaloThemePref.dark) mobileLightMode = false;
+    _saveSettings();
+    notifyListeners();
+  }
   /// Max items to inspect during Wi-Fi transfer scan (50 / 100 / 200 / 0=all).
   int transferScanLimit = 100;
   /// When true, mobile shell hides top header and bottom floating pill bar for true full-screen Live View.
@@ -130,6 +149,27 @@ class StudioState extends ChangeNotifier {
   void requestTabJump(int tabIndex) {
     _pendingTabJump = tabIndex;
     notifyListeners();
+  }
+
+  /// Transient AI color recipe passed from Darkroom Culling to Color Studio.
+  AiColorRecipe? _pendingCullRecipe;
+  AiColorRecipe? consumePendingCullRecipe() {
+    final r = _pendingCullRecipe;
+    _pendingCullRecipe = null;
+    return r;
+  }
+
+  void sendRecipeToColorStudio(AiColorRecipe recipe) {
+    try {
+      final existing = AiColorService.loadMyRecipes()
+          .where((r) => r.source != '未生成' && r.id != recipe.id)
+          .toList();
+      existing.insert(0, recipe);
+      AiColorService.saveMyRecipes(existing);
+    } catch (_) {}
+    _pendingCullRecipe = recipe;
+    log('已将暗房 AI 修图建议「${recipe.name}」发送至模拟相机');
+    requestTabJump(4);
   }
 
   /// Transient floating toast banner for mobile feedback.
@@ -250,6 +290,9 @@ class StudioState extends ChangeNotifier {
       if (m['mobileLightMode'] is bool) {
         mobileLightMode = m['mobileLightMode'] as bool;
       }
+      if (m['themePref'] is String) {
+        themePref = HaloThemePref.fromKey(m['themePref'] as String);
+      }
       if (m['transferScanLimit'] is int) {
         const valid = {0, 50, 100, 200};
         final v = m['transferScanLimit'] as int;
@@ -270,6 +313,7 @@ class StudioState extends ChangeNotifier {
         'lastPreviewImagePath': lastPreviewImagePath,
         'keepSdOriginals': keepSdOriginals,
         'mobileLightMode': mobileLightMode,
+        'themePref': themePref.name,
         'transferScanLimit': transferScanLimit,
       }));
     } catch (_) {}

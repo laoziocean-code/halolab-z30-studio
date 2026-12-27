@@ -150,7 +150,7 @@ class _FirmwarePageState extends State<FirmwarePage> {
             subtitle: '本地 CRC-32 / SHA-256 校验，原子写入 SD 卡或 Wi-Fi 热更新 WL.PATCH。',
             trailing: (s.activeCard?.hasPendingLoaderBin ?? false)
                 ? GlassButton(label: '删除残留 BIN', icon: Icons.delete_outline_rounded, danger: true, onPressed: _deleteBin)
-                : const GlassBadge(label: '无残留 BIN', color: HaloColors.ok, dot: true),
+                : GlassBadge(label: '无残留 BIN', color: HaloColors.ok, dot: true),
           ),
         ),
         const SizedBox(height: 22),
@@ -178,7 +178,7 @@ class _FirmwarePageState extends State<FirmwarePage> {
                   ClipRRect(borderRadius: BorderRadius.circular(999), child: LinearProgressIndicator(value: _progress > 0 ? _progress : null, minHeight: 5)),
                 ],
                 const SizedBox(height: 12),
-                Text(_status, style: const TextStyle(fontSize: 12.5, color: HaloColors.inkSecondary)),
+                Text(_status, style: TextStyle(fontSize: 12.5, color: HaloColors.inkSecondary)),
                 if (_filePath != null) ...[
                   const SizedBox(height: 16),
                   Container(
@@ -198,7 +198,7 @@ class _FirmwarePageState extends State<FirmwarePage> {
                           ],
                         ),
                         const SizedBox(height: 8),
-                        Text('SHA-256: $_sha256\n$_filePath', style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11.2, height: 1.55, color: HaloColors.inkSecondary)),
+                        Text('SHA-256: $_sha256\n$_filePath', style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11.2, height: 1.55, color: HaloColors.inkSecondary)),
                       ],
                     ),
                   ),
@@ -217,15 +217,15 @@ class _FirmwarePageState extends State<FirmwarePage> {
               children: [
                 const Text('GitHub 版本清单', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 12),
-                const Text('清单 JSON URL', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: HaloColors.inkSecondary)),
+                Text('清单 JSON URL', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: HaloColors.inkSecondary)),
                 const SizedBox(height: 7),
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: _catalogUrlCtrl,
-                        style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12, color: HaloColors.ink),
-                        decoration: const InputDecoration(
+                        style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12, color: HaloColors.ink),
+                        decoration: InputDecoration(
                           contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                           prefixIcon: Icon(Icons.public_rounded, size: 16, color: HaloColors.inkMuted),
                         ),
@@ -246,7 +246,7 @@ class _FirmwarePageState extends State<FirmwarePage> {
                       children: [
                         Row(
                           children: [
-                            const Icon(Icons.verified_outlined, size: 17, color: HaloColors.teal),
+                            Icon(Icons.verified_outlined, size: 17, color: HaloColors.teal),
                             const SizedBox(width: 8),
                             Expanded(child: Text('${item['name']}  (${item['version']})', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600))),
                             GlassBadge(label: '0x9F8x: ${item['supports_ptp_ext'] == true ? '支持' : '否'}', color: item['supports_ptp_ext'] == true ? HaloColors.ok : HaloColors.inkMuted),
@@ -256,7 +256,7 @@ class _FirmwarePageState extends State<FirmwarePage> {
                         ),
                         const SizedBox(height: 5),
                         Text('Loader ${item['required_resident_id']}  ·  SHA-256 ${item['wl_patch_sha256']}',
-                            style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11, color: HaloColors.inkSecondary)),
+                            style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11, color: HaloColors.inkSecondary)),
                       ],
                     ),
                   ),

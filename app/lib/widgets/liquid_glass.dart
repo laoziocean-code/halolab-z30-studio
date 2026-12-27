@@ -33,7 +33,8 @@ class HaloAmbientBackdrop extends StatelessWidget {
                     center: const Alignment(0.65, -0.85),
                     radius: 1.35,
                     colors: [
-                      const Color(0xFF1A2226).withValues(alpha: 0.42),
+                      (HaloColors.isLight ? Color(0xFFD6F0EE) : Color(0xFF1A2226))
+                          .withValues(alpha: HaloColors.isLight ? 0.35 : 0.42),
                       HaloColors.canvas.withValues(alpha: 0.0),
                     ],
                   ),
@@ -89,18 +90,26 @@ class _LiquidGlassPanelState extends State<LiquidGlassPanel> {
       decoration: BoxDecoration(
         borderRadius: br,
         color: widget.frosted
-            ? const Color(0xCC181A1F)
+            ? (HaloColors.isLight ? Color(0xDDF8F9FB) : Color(0xCC181A1F))
             : HaloColors.surface,
         border: Border.all(color: borderColor, width: 1.0),
         boxShadow: widget.frosted
             ? [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.45),
+                  color: Colors.black.withValues(alpha: HaloColors.isLight ? 0.10 : 0.45),
                   blurRadius: 24,
                   offset: const Offset(0, 8),
                 ),
               ]
-            : const [],
+            : (HaloColors.isLight
+                ? [
+                    BoxShadow(
+                      color: const Color(0xFF0F172A).withValues(alpha: 0.03),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : const []),
       ),
       child: widget.child,
     );
@@ -277,7 +286,7 @@ class _GlassButtonState extends State<GlassButton> {
     final fg = !enabled
         ? HaloColors.inkMuted
         : widget.primary
-            ? const Color(0xFF061615)
+            ? HaloColors.onPrimary
             : widget.danger
                 ? HaloColors.danger
                 : HaloColors.ink;
@@ -289,17 +298,21 @@ class _GlassButtonState extends State<GlassButton> {
     final Color bg;
     final Color border;
     if (!enabled) {
-      bg = const Color(0xFF141519);
+      bg = HaloColors.surfaceSunken;
       border = HaloColors.hairline;
     } else if (widget.primary) {
-      bg = _hovered ? const Color(0xFF43E2D6) : HaloColors.tealBright;
-      border = _hovered ? const Color(0xFF6CF0E6) : const Color(0xFF33CBC0);
+      bg = HaloColors.isLight
+          ? (_hovered ? const Color(0xFF0F766E) : const Color(0xFF0D9488))
+          : (_hovered ? Color(0xFF43E2D6) : HaloColors.tealBright);
+      border = HaloColors.isLight
+          ? (_hovered ? const Color(0xFF115E59) : const Color(0xFF0F766E))
+          : (_hovered ? const Color(0xFF6CF0E6) : const Color(0xFF33CBC0));
     } else if (widget.danger) {
-      bg = HaloColors.danger.withValues(alpha: _hovered ? 0.18 : 0.10);
+      bg = HaloColors.danger.withValues(alpha: _hovered ? 0.16 : 0.08);
       border = HaloColors.danger.withValues(alpha: 0.34);
     } else {
-      bg = _hovered ? const Color(0xFF262830) : const Color(0xFF1E2026);
-      border = _hovered ? const Color(0xFF3D414B) : HaloColors.hairlineStrong;
+      bg = _hovered ? HaloColors.surfaceHover : HaloColors.surface;
+      border = HaloColors.hairlineStrong;
     }
 
     return SpringPress(
@@ -377,7 +390,7 @@ class GlassCapsule extends StatelessWidget {
         padding: padding,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(7),
-          color: selected ? c.withValues(alpha: 0.14) : const Color(0xFF1A1C21),
+          color: selected ? c.withValues(alpha: 0.14) : HaloColors.surfaceSunken,
           border: Border.all(
             color: selected ? c.withValues(alpha: 0.48) : HaloColors.hairline,
           ),
@@ -409,17 +422,18 @@ class GlassBadge extends StatelessWidget {
   const GlassBadge({
     super.key,
     required this.label,
-    this.color = HaloColors.inkSecondary,
+    this.color,
     this.dot = false,
   });
 
   final String label;
-  final Color color;
+  final Color? color;
   final bool dot;
 
   @override
   Widget build(BuildContext context) {
-    final c = color == HaloColors.inkMuted ? HaloColors.inkSecondary : color;
+    final baseColor = color ?? HaloColors.inkSecondary;
+    final c = baseColor == HaloColors.inkMuted ? HaloColors.inkSecondary : baseColor;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
       decoration: BoxDecoration(
@@ -470,7 +484,7 @@ class HaloPageHeader extends StatelessWidget {
       children: [
         Text(
           eyebrow,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 10.5,
             fontFamily: 'JetBrainsMono',
             fontWeight: FontWeight.w500,
@@ -481,7 +495,7 @@ class HaloPageHeader extends StatelessWidget {
         const SizedBox(height: 5),
         Text(
           title,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 22,
             fontWeight: FontWeight.w600,
             letterSpacing: -0.3,
@@ -493,7 +507,7 @@ class HaloPageHeader extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             subtitle!,
-            style: const TextStyle(fontSize: 12.5, color: HaloColors.inkSecondary),
+            style: TextStyle(fontSize: 12.5, color: HaloColors.inkSecondary),
           ),
         ],
       ],

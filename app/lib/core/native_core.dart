@@ -272,9 +272,59 @@ typedef _AnalyzeQualityDart = int Function(
   ffi.Pointer<ffi.Float>,
 );
 
+typedef _AnalyzeQualityV2Native = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint64>,
+  ffi.Pointer<ffi.Uint64>,
+  ffi.Pointer<ffi.Float>,
+);
+typedef _AnalyzeQualityV2Dart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint64>,
+  ffi.Pointer<ffi.Uint64>,
+  ffi.Pointer<ffi.Float>,
+);
+
+typedef _RegionSharpnessNative = ffi.Float Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Size,
+  ffi.Float,
+  ffi.Float,
+  ffi.Float,
+  ffi.Float,
+);
+typedef _RegionSharpnessDart = double Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  double,
+  double,
+  double,
+  double,
+);
+
+typedef _BytesOutNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+);
+typedef _BytesOutDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+);
+
 class QualityResult {
   const QualityResult({
     required this.dhash,
+    this.phash = 0,
     required this.sharpness,
     required this.highlightClipPct,
     required this.shadowClipPct,
@@ -282,6 +332,7 @@ class QualityResult {
   });
 
   final int dhash;
+  final int phash;
   final double sharpness;
   final double highlightClipPct;
   final double shadowClipPct;
@@ -304,6 +355,18 @@ class Z30NativeCore {
     } catch (_) {}
     try {
       _analyzeQuality = lib.lookupFunction<_AnalyzeQualityNative, _AnalyzeQualityDart>('z30_analyze_quality_rgba');
+    } catch (_) {}
+    try {
+      _analyzeQualityV2 = lib.lookupFunction<_AnalyzeQualityV2Native, _AnalyzeQualityV2Dart>('z30_analyze_quality_v2_rgba');
+    } catch (_) {}
+    try {
+      _regionSharpness = lib.lookupFunction<_RegionSharpnessNative, _RegionSharpnessDart>('z30_region_sharpness_rgba');
+    } catch (_) {}
+    try {
+      _extractExifJson = lib.lookupFunction<_BytesOutNative, _BytesOutDart>('z30_extract_exif_json');
+    } catch (_) {}
+    try {
+      _md5Hex = lib.lookupFunction<_BytesOutNative, _BytesOutDart>('z30_md5_hex');
     } catch (_) {}
     try {
       _cubeToDltpV5 = lib.lookupFunction<_CubeToYf4Native, _CubeToYf4Dart>('z30_cube_to_dltp_v5_yf4');
@@ -352,6 +415,10 @@ class Z30NativeCore {
   _ApplyCubeRgbaDart? _applyCubeRgba;
   _ApplyYf4RgbaDart? _applyYf4Rgba;
   _AnalyzeQualityDart? _analyzeQuality;
+  _AnalyzeQualityV2Dart? _analyzeQualityV2;
+  _RegionSharpnessDart? _regionSharpness;
+  _BytesOutDart? _extractExifJson;
+  _BytesOutDart? _md5Hex;
   _CubeToYf4Dart? _cubeToDltpV5;
   _CubeToYf4Dart? _cubeToLinearV1;
   _Np3ToYf4Dart? _np3ToYf4;
@@ -645,6 +712,31 @@ class Z30NativeCore {
   }
 
   QualityResult? analyzeQualityRgba(Uint8List rgba, int width, int height) {
+    final fnV2 = _analyzeQualityV2;
+    if (fnV2 != null) {
+      final pPtr = calloc<ffi.Uint8>(rgba.length);
+      final dhashPtr = calloc<ffi.Uint64>(1);
+      final phashPtr = calloc<ffi.Uint64>(1);
+      final metricsPtr = calloc<ffi.Float>(4);
+      try {
+        pPtr.asTypedList(rgba.length).setAll(0, rgba);
+        if (fnV2(pPtr, width, height, dhashPtr, phashPtr, metricsPtr) != 1) return null;
+        final m = metricsPtr.asTypedList(4);
+        return QualityResult(
+          dhash: dhashPtr.value,
+          phash: phashPtr.value,
+          sharpness: m[0],
+          highlightClipPct: m[1],
+          shadowClipPct: m[2],
+          meanLuma: m[3],
+        );
+      } finally {
+        calloc.free(pPtr);
+        calloc.free(dhashPtr);
+        calloc.free(phashPtr);
+        calloc.free(metricsPtr);
+      }
+    }
     final fn = _analyzeQuality;
     if (fn == null) return null;
     final pPtr = calloc<ffi.Uint8>(rgba.length);
@@ -656,6 +748,7 @@ class Z30NativeCore {
       final m = metricsPtr.asTypedList(4);
       return QualityResult(
         dhash: dhashPtr.value,
+        phash: dhashPtr.value,
         sharpness: m[0],
         highlightClipPct: m[1],
         shadowClipPct: m[2],
@@ -665,6 +758,64 @@ class Z30NativeCore {
       calloc.free(pPtr);
       calloc.free(dhashPtr);
       calloc.free(metricsPtr);
+    }
+  }
+
+  double? regionSharpnessRgba(
+    Uint8List rgba,
+    int width,
+    int height, {
+    required double cx,
+    required double cy,
+    double halfW = 0.14,
+    double halfH = 0.14,
+  }) {
+    final fn = _regionSharpness;
+    if (fn == null || rgba.isEmpty) return null;
+    final pPtr = calloc<ffi.Uint8>(rgba.length);
+    try {
+      pPtr.asTypedList(rgba.length).setAll(0, rgba);
+      return fn(pPtr, width, height, cx, cy, halfW, halfH);
+    } finally {
+      calloc.free(pPtr);
+    }
+  }
+
+  Map<String, dynamic>? extractExifJson(Uint8List fileBytes) {
+    final fn = _extractExifJson;
+    if (fn == null || fileBytes.isEmpty) return null;
+    final inPtr = calloc<ffi.Uint8>(fileBytes.length);
+    const cap = 4096;
+    final outPtr = calloc<ffi.Uint8>(cap);
+    try {
+      inPtr.asTypedList(fileBytes.length).setAll(0, fileBytes);
+      final n = fn(inPtr, fileBytes.length, outPtr, cap);
+      if (n <= 0) return null;
+      final text = utf8.decode(outPtr.asTypedList(n), allowMalformed: true);
+      return jsonDecode(text) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    } finally {
+      calloc.free(inPtr);
+      calloc.free(outPtr);
+    }
+  }
+
+  String? md5Hex(Uint8List bytes) {
+    final fn = _md5Hex;
+    if (fn == null) return null;
+    final inPtr = calloc<ffi.Uint8>(bytes.isEmpty ? 1 : bytes.length);
+    final outPtr = calloc<ffi.Uint8>(32);
+    try {
+      if (bytes.isNotEmpty) inPtr.asTypedList(bytes.length).setAll(0, bytes);
+      final n = fn(inPtr, bytes.length, outPtr, 32);
+      if (n != 32) return null;
+      return ascii.decode(outPtr.asTypedList(32));
+    } catch (_) {
+      return null;
+    } finally {
+      calloc.free(inPtr);
+      calloc.free(outPtr);
     }
   }
 

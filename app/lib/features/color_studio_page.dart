@@ -264,7 +264,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('机内仅支持英文/数字/符号（ASCII，最多 16 字符）。', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
+              Text('机内仅支持英文/数字/符号（ASCII，最多 16 字符）。', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
               const SizedBox(height: 10),
               TextField(
                 controller: ctrl,
@@ -1081,14 +1081,14 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                   backgroundColor: HaloColors.surface,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
-                    side: const BorderSide(color: HaloColors.hairlineStrong),
+                    side: BorderSide(color: HaloColors.hairlineStrong),
                   ),
-                  title: const Text('大尺寸 LUT 无线推送提示', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                  title: Text('大尺寸 LUT 无线推送提示', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: HaloColors.ink)),
                   content: Text(
                     '当前生成的完整 3D LUT 体积为 $mb MiB。\n\n'
                     '通过 Z30 机内 Wi-Fi 传输大文件耗时较长且容易受信号干扰，建议优先使用「写入 SD 卡」（读卡器几秒完成），或切为「1KB Direct-ISP」秒推。\n\n'
                     '仍要通过 Wi-Fi 0x9F81 继续推送吗？',
-                    style: const TextStyle(fontSize: 12.5, height: 1.5, color: HaloColors.inkSecondary),
+                    style: TextStyle(fontSize: 12.5, height: 1.5, color: HaloColors.inkSecondary),
                   ),
                   actions: [
                     GlassButton(label: '改用读卡器', compact: true, onPressed: () => Navigator.of(ctx).pop(false)),
@@ -1235,10 +1235,10 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
         backgroundColor: HaloColors.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: HaloColors.hairlineStrong),
+          side: BorderSide(color: HaloColors.hairlineStrong),
         ),
-        title: const Text('社区 .NP3 云创配方源', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: HaloColors.ink)),
-        content: const SizedBox(
+        title: Text('社区 .NP3 云创配方源', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+        content: SizedBox(
           width: 480,
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1457,6 +1457,14 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
 
   @override
   Widget build(BuildContext context) {
+    final incomingRecipe = widget.state.consumePendingCullRecipe();
+    if (incomingRecipe != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _reloadAiRecipes();
+        _applyAiRecipePreview(incomingRecipe);
+      });
+    }
     final card = widget.state.activeCard;
     final slots = card == null ? const [] : (_isCloud ? card.listNp3Slots() : card.listLutSlots());
     final modeTotal = _modeLibrary.length;
@@ -1544,7 +1552,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                             _pendingName ?? (_isCloud ? '未选择云创预设' : '未选择胶片 LUT'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: HaloColors.ink),
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: HaloColors.ink),
                           ),
                         ),
                         if (canSaveLutAsCloud) ...[
@@ -1602,12 +1610,12 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                             child: TextField(
                               controller: _searchCtrl,
                               onChanged: (v) => setState(() => _query = v.trim()),
-                              style: const TextStyle(fontSize: 12.5, color: HaloColors.ink),
+                              style: TextStyle(fontSize: 12.5, color: HaloColors.ink),
                               decoration: InputDecoration(
                                 hintText: _isCloud
                                     ? '搜索云创配方（如 Filmic、Teal…）'
                                     : '搜索胶片 LUT（如 Portra、Velvia…）',
-                                prefixIcon: const Icon(Icons.search_rounded, size: 16, color: HaloColors.inkMuted),
+                                prefixIcon: Icon(Icons.search_rounded, size: 16, color: HaloColors.inkMuted),
                                 contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
                               ),
                             ),
@@ -1644,7 +1652,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                           ? Center(
                               child: Text(
                                 _isCloud ? '未匹配到云创预设，换个关键词或导入 .YF4 / .NP3' : '未匹配到胶片 LUT，换个关键词或导入 .cube',
-                                style: const TextStyle(fontSize: 12, color: HaloColors.inkMuted),
+                                style: TextStyle(fontSize: 12, color: HaloColors.inkMuted),
                               ),
                             )
                           : GridView.builder(
@@ -1699,7 +1707,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                                                       color: HaloColors.wellDark,
                                                       alignment: Alignment.center,
                                                       child: p.isRawNp3
-                                                          ? const Icon(Icons.pending_outlined, size: 18, color: HaloColors.warn)
+                                                          ? Icon(Icons.pending_outlined, size: 18, color: HaloColors.warn)
                                                           : null,
                                                     ),
                                               Positioned(
@@ -1790,7 +1798,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                       _isCloud
                           ? '云创目标槽位：$prefix${_cloudSlot.toString().padLeft(2, '0')}.YF4'
                           : 'LUT 目标槽位：$prefix${_lutSlot.toString().padLeft(2, '0')}.YF4',
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: HaloColors.ink),
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: HaloColors.ink),
                     ),
                     if (!Platform.isAndroid)
                       GlassButton(
@@ -1890,7 +1898,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                                 ),
                               ],
                             ),
-                            Text(sizeText, style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 10, color: HaloColors.inkMuted)),
+                            Text(sizeText, style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 10, color: HaloColors.inkMuted)),
                           ],
                         ),
                       ),
@@ -2673,9 +2681,9 @@ class _SourceInfoRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(name, style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.tealBright)),
+          Text(name, style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.tealBright)),
           const SizedBox(height: 2),
-          Text(desc, style: const TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
+          Text(desc, style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
         ],
       ),
     );

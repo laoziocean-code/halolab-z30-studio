@@ -20,6 +20,7 @@ const OrtApi* g_ort = nullptr;
 OrtEnv* g_env = nullptr;
 OrtSession* g_yunet = nullptr;
 OrtSession* g_ocec = nullptr;
+OrtSession* g_nima = nullptr;
 OrtMemoryInfo* g_mem = nullptr;
 std::mutex g_mutex;
 
@@ -188,6 +189,120 @@ __declspec(dllexport) int z30_onnx_init(const wchar_t* yunet_path, const wchar_t
 __declspec(dllexport) int z30_onnx_is_ready() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return (g_yunet && g_ocec) ? 1 : 0;
+}
+
+// Initializes optional NIMA MobileNet aesthetic scoring model (NHWC [1,224,224,3] -> [1,10] softmax).
+__declspec(dllexport) int z30_onnx_init_aesthetic(const wchar_t* nima_path) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!nima_path) return -1;
+    if (!g_ort) {
+        const OrtApiBase* base = OrtGetApiBase();
+        if (!base) return -2;
+        g_ort = base->GetApi(ORT_API_VERSION);
+        if (!g_ort) return -3;
+    }
+    if (!g_env) {
+        if (!check_status(g_ort->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "halolab_z30", &g_env))) {
+            return -4;
+        }
+    }
+    if (!g_mem) {
+        if (!check_status(g_ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &g_mem))) {
+            return -5;
+        }
+    }
+    OrtSessionOptions* opts = nullptr;
+    if (!check_status(g_ort->CreateSessionOptions(&opts))) return -6;
+    g_ort->SetIntraOpNumThreads(opts, 2);
+    g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_BASIC);
+    if (g_nima) { g_ort->ReleaseSession(g_nima); g_nima = nullptr; }
+    bool ok = check_status(g_ort->CreateSession(g_env, nima_path, opts, &g_nima));
+    g_ort->ReleaseSessionOptions(opts);
+    if (!ok) {
+        g_nima = nullptr;
+        return -7;
+    }
+    return 1;
+}
+
+__declspec(dllexport) int z30_onnx_aesthetic_ready() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_nima ? 1 : 0;
+}
+
+// Scores an RGBA8888 image using NIMA MobileNet (AVA 1..10 distribution).
+// Writes weighted mean (1.0..10.0) to out_mean and standard deviation to out_std.
+// Returns 1 on success or negative error code.
+__declspec(dllexport) int z30_onnx_score_aesthetic_rgba(
+    const uint8_t* rgba,
+    int width,
+    int height,
+    float* out_mean,
+    float* out_std
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_nima || !rgba || width < 4 || height < 4 || !out_mean || !out_std) return -1;
+
+    constexpr int S = 224;
+    // NHWC float32 normalized to [-1, 1] per MobileNet-NIMA convention.
+    std::vector<float> input(S * S * 3);
+    for (int y = 0; y < S; ++y) {
+        float sy = (y + 0.5f) / S * height - 0.5f;
+        for (int x = 0; x < S; ++x) {
+            float sx = (x + 0.5f) / S * width - 0.5f;
+            float rgb[3];
+            sample_rgba(rgba, width, height, sx, sy, rgb);
+            int idx = (y * S + x) * 3;
+            input[idx + 0] = (rgb[0] / 127.5f) - 1.0f;
+            input[idx + 1] = (rgb[1] / 127.5f) - 1.0f;
+            input[idx + 2] = (rgb[2] / 127.5f) - 1.0f;
+        }
+    }
+
+    int64_t in_shape[4] = {1, S, S, 3};
+    OrtValue* in_tensor = nullptr;
+    if (!check_status(g_ort->CreateTensorWithDataAsOrtValue(
+            g_mem, input.data(), input.size() * sizeof(float), in_shape, 4,
+            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_tensor))) {
+        return -2;
+    }
+
+    const char* in_names[] = {"input"};
+    const char* out_names[] = {"dense"};
+    OrtValue* out_tensor = nullptr;
+    bool ok = check_status(g_ort->Run(
+        g_nima, nullptr, in_names, &in_tensor, 1, out_names, 1, &out_tensor));
+    g_ort->ReleaseValue(in_tensor);
+    if (!ok || !out_tensor) {
+        if (out_tensor) g_ort->ReleaseValue(out_tensor);
+        return -3;
+    }
+
+    float* probs = nullptr;
+    if (!check_status(g_ort->GetTensorMutableData(out_tensor, reinterpret_cast<void**>(&probs))) || !probs) {
+        g_ort->ReleaseValue(out_tensor);
+        return -4;
+    }
+    double sum_p = 0.0;
+    double mean = 0.0;
+    for (int i = 0; i < 10; ++i) {
+        double p = std::max(0.0f, probs[i]);
+        sum_p += p;
+        mean += p * (i + 1);
+    }
+    if (sum_p > 1e-6) mean /= sum_p;
+    double var = 0.0;
+    for (int i = 0; i < 10; ++i) {
+        double p = std::max(0.0f, probs[i]);
+        double d = (i + 1) - mean;
+        var += p * d * d;
+    }
+    if (sum_p > 1e-6) var /= sum_p;
+    g_ort->ReleaseValue(out_tensor);
+
+    *out_mean = static_cast<float>(clampf(static_cast<float>(mean), 1.0f, 10.0f));
+    *out_std = static_cast<float>(std::sqrt(std::max(0.0, var)));
+    return 1;
 }
 
 // Analyzes an RGBA8888 image using YuNet (640x640 letterbox) + OCEC-S (40x24 RGB eye crops).

@@ -439,14 +439,14 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
         backgroundColor: HaloColors.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: HaloColors.hairlineStrong),
+          side: BorderSide(color: HaloColors.hairlineStrong),
         ),
-        title: Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+        title: Text(title, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
         content: TextField(
           controller: ctrl,
           autofocus: true,
           maxLength: 12,
-          style: const TextStyle(fontSize: 13, color: HaloColors.ink),
+          style: TextStyle(fontSize: 13, color: HaloColors.ink),
           decoration: const InputDecoration(hintText: '最多 12 字（同步到 Z30/POSE_NAMES.TXT）'),
           onSubmitted: (v) => Navigator.of(ctx).pop(v),
         ),
@@ -505,9 +505,9 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
             backgroundColor: HaloColors.surface,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
-              side: const BorderSide(color: HaloColors.hairlineStrong),
+              side: BorderSide(color: HaloColors.hairlineStrong),
             ),
-            title: Text('入母库（${segs.length} 条线段）', style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+            title: Text('入母库（${segs.length} 条线段）', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
             content: SizedBox(
               width: 340,
               child: Column(
@@ -780,8 +780,8 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                                 child: TextField(
                                   controller: _searchCtrl,
                                   onChanged: (v) => setState(() => _query = v.trim()),
-                                  style: const TextStyle(fontSize: 12, color: HaloColors.ink),
-                                  decoration: const InputDecoration(
+                                  style: TextStyle(fontSize: 12, color: HaloColors.ink),
+                                  decoration: InputDecoration(
                                     hintText: '搜索母库姿势名/分类…',
                                     prefixIcon: Icon(Icons.search_rounded, size: 15, color: HaloColors.inkMuted),
                                     contentPadding: EdgeInsets.symmetric(horizontal: 10),
@@ -838,7 +838,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                             child: Row(
                               children: [
                                 Expanded(
-                                  child: Text(activePackObj.desc, style: const TextStyle(fontSize: 11, color: HaloColors.inkSecondary)),
+                                  child: Text(activePackObj.desc, style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary)),
                                 ),
                                 if (activePackObj.slotIds.isNotEmpty)
                                   GlassButton(
@@ -861,7 +861,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                                           ? '暂无自定义姿势，点击顶部「线稿入母库」导入白底黑线图。'
                                           : '该主题包模板正在打样规划中，你可以先点「线稿入母库」导入自己的参考线稿。',
                                       textAlign: TextAlign.center,
-                                      style: const TextStyle(fontSize: 12, color: HaloColors.inkMuted, height: 1.5),
+                                      style: TextStyle(fontSize: 12, color: HaloColors.inkMuted, height: 1.5),
                                     ),
                                   ),
                                 )
@@ -929,7 +929,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                                   '选中：${activeMaster.name}（${activeMaster.segs.length} 段）',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary),
+                                  style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary),
                                 ),
                               ),
                               GlassButton(
@@ -955,7 +955,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                       children: [
                         Row(
                           children: [
-                            const Text('相机 30 槽装配板（6×5）', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                            Text('相机 30 槽装配板（6×5）', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
                             const Spacer(),
                             GlassBadge(
                               label: missing.isEmpty ? '字库 OK' : '缺 ${missing.length} 字',
@@ -972,7 +972,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                           const SizedBox(height: 4),
                           Text(
                             '以下字符不在 Z30 unified 字库中，机内可能显示空白：${missing.take(8).join('')}',
-                            style: const TextStyle(fontSize: 10.5, color: HaloColors.warn),
+                            style: TextStyle(fontSize: 10.5, color: HaloColors.warn),
                           ),
                         ],
                         const SizedBox(height: 6),
@@ -1004,10 +1004,10 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                                                       _catNames[r],
                                                       maxLines: 1,
                                                       overflow: TextOverflow.ellipsis,
-                                                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: HaloColors.inkSecondary),
+                                                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: HaloColors.inkSecondary),
                                                     ),
                                                   ),
-                                                  const Icon(Icons.edit_outlined, size: 10, color: HaloColors.inkMuted),
+                                                  Icon(Icons.edit_outlined, size: 10, color: HaloColors.inkMuted),
                                                 ],
                                               ),
                                             ),
@@ -1106,9 +1106,9 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(Icons.tune_rounded, size: 14, color: HaloColors.teal),
+                                    Icon(Icons.tune_rounded, size: 14, color: HaloColors.teal),
                                     const SizedBox(width: 6),
-                                    const Text('提取阈值', style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
+                                    Text('提取阈值', style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
                                     SizedBox(
                                       width: narrow ? 105 : 140,
                                       child: Slider(

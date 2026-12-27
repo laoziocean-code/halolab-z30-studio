@@ -430,7 +430,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Row(
+                        Row(
                           children: [
                             Text('内置原创机械快门（MIT）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: HaloColors.ink)),
                             Spacer(),
@@ -496,7 +496,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                                       p.subtitle,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 10.5, color: HaloColors.inkMuted),
+                                      style: TextStyle(fontSize: 10.5, color: HaloColors.inkMuted),
                                     ),
                                   ],
                                 ),
@@ -517,7 +517,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                       children: [
                         Row(
                           children: [
-                            const Text('相机 5 槽位目标', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                            Text('相机 5 槽位目标', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: HaloColors.ink)),
                             const Spacer(),
                             Text(
                               Platform.isAndroid
@@ -558,14 +558,14 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                                 _sourceTitle,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: HaloColors.ink),
+                                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: HaloColors.ink),
                               ),
                               const SizedBox(height: 2),
                               Text(
                                 info == null
                                     ? '尚未载入音频'
                                     : '原音频 ${info.sampleRate} Hz · 总长 ${info.durationMs} ms · 已选 $_startMs ~ $_endMs ms（${selDurMs}ms）',
-                                style: const TextStyle(fontSize: 11.5, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted),
+                                style: TextStyle(fontSize: 11.5, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted),
                               ),
                             ],
                           ),
@@ -644,16 +644,16 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Text(
                           '提示：所选区间 ${selDurMs}ms 超过固件上限 ${maxAllowedMs}ms，导出时将自动截断至 ${maxAllowedMs}ms 并柔和淡出。',
-                          style: const TextStyle(fontSize: 11.5, color: HaloColors.warn),
+                          style: TextStyle(fontSize: 11.5, color: HaloColors.warn),
                         ),
                       ),
-                    const Divider(height: 20, color: HaloColors.hairline),
+                    Divider(height: 20, color: HaloColors.hairline),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        const Text('输出采样率', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
+                        Text('输出采样率', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
                         GlassCapsule(
                           label: '8000 Hz（推荐）',
                           selected: _targetSampleRate == 8000,
@@ -688,7 +688,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                                 value: _normalize,
                                 activeColor: HaloColors.teal,
                                 checkColor: const Color(0xFF061615),
-                                side: const BorderSide(color: HaloColors.hairlineStrong, width: 1.2),
+                                side: BorderSide(color: HaloColors.hairlineStrong, width: 1.2),
                                 onChanged: (v) {
                                   setState(() => _normalize = v ?? true);
                                   _rerenderWav(playAfter: true);
@@ -701,14 +701,14 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                                 setState(() => _normalize = !_normalize);
                                 _rerenderWav(playAfter: true);
                               },
-                              child: const Text('峰值归一化 (-1 dBFS)', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
+                              child: Text('峰值归一化 (-1 dBFS)', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
                             ),
                           ],
                         ),
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text('淡出', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
+                            Text('淡出', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
                             SizedBox(
                               width: 110,
                               child: Slider(
@@ -722,7 +722,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                             ),
                             Text(
                               '${_fadeOutMs}ms',
-                              style: const TextStyle(fontSize: 11.5, fontFamily: 'JetBrainsMono', color: HaloColors.ink),
+                              style: TextStyle(fontSize: 11.5, fontFamily: 'JetBrainsMono', color: HaloColors.ink),
                             ),
                           ],
                         ),
@@ -749,12 +749,12 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                           ),
                           GlassBadge(label: '$_targetSampleRate Hz · 16-bit Mono', color: HaloColors.inkSecondary),
                           GlassBadge(label: '${outMs}ms · ${_renderedWav?.length ?? 0} B', color: HaloColors.ok),
-                          const GlassBadge(label: '44B 标准头合规', color: HaloColors.ok),
+                          GlassBadge(label: '44B 标准头合规', color: HaloColors.ok),
                         ],
                       ),
                     ),
                     const SizedBox(height: 12),
-                    const Text(
+                    Text(
                       '机内启用提示：在 Z30 开启原厂「静音拍摄」，并在「自定义菜单 → 快门声音」选择对应槽位即可在按快门时播放（支持 25%~200% 机内音量调节）。',
                       style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted, height: 1.5),
                     ),
@@ -827,7 +827,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                     ),
                     Text(
                       exists ? '卡内已有 · ${(bytes / 1024).toStringAsFixed(1)} KB' : '槽位空',
-                      style: const TextStyle(fontSize: 10.5, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted),
+                      style: TextStyle(fontSize: 10.5, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted),
                     ),
                   ],
                 ),
@@ -836,7 +836,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   tooltip: '试听 SD 卡现有音效',
-                  icon: const Icon(Icons.play_circle_outline_rounded, size: 18, color: HaloColors.tealBright),
+                  icon: Icon(Icons.play_circle_outline_rounded, size: 18, color: HaloColors.tealBright),
                   onPressed: () => _previewSlotFromCard(slot),
                 ),
             ],

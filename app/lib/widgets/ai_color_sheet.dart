@@ -51,7 +51,7 @@ Future<void> showAiColorSheet({
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (ctx) => Scaffold(
-          backgroundColor: const Color(0xFF0E131B),
+          backgroundColor: HaloColors.surface,
           body: SafeArea(
             child: _AiColorWorkbench(
               nativeCore: nativeCore,
@@ -76,11 +76,11 @@ Future<void> showAiColorSheet({
   return showDialog<void>(
     context: context,
     builder: (ctx) => Dialog(
-      backgroundColor: const Color(0xFF0E131B),
+      backgroundColor: HaloColors.surface,
       insetPadding: const EdgeInsets.all(24),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: HaloColors.hairline),
+        side: BorderSide(color: HaloColors.hairline),
       ),
       child: SizedBox(
         width: 820,
@@ -735,9 +735,9 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
             children: [
-              const Icon(Icons.auto_awesome_rounded, color: HaloColors.teal, size: 19),
+              Icon(Icons.auto_awesome_rounded, color: HaloColors.teal, size: 19),
               const SizedBox(width: 7),
-              const Expanded(
+              Expanded(
                 child: Text(
                   'AI 逆向',
                   style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700, color: HaloColors.ink),
@@ -784,7 +784,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
               IconButton(
                 onPressed: widget.onClose,
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.close_rounded, color: HaloColors.inkMuted, size: 20),
+                icon: Icon(Icons.close_rounded, color: HaloColors.inkMuted, size: 20),
                 tooltip: '关闭',
               ),
             ],
@@ -797,7 +797,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
               _status,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 11.5, color: HaloColors.inkMuted),
+              style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted),
             ),
           ),
           const SizedBox(height: 10),
@@ -840,7 +840,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
           ),
           if (!_showApiOverlay) ...[
             const SizedBox(height: 8),
-            const Divider(height: 1, color: HaloColors.hairline),
+            Divider(height: 1, color: HaloColors.hairline),
             const SizedBox(height: 8),
             // Ultra-clean 3-control bottom bar (More Export menu + Save + explicit Load to slot)
             Padding(
@@ -849,17 +849,17 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
               children: [
                 PopupMenuButton<String>(
                   tooltip: '更多导出',
-                  color: const Color(0xFF171D28),
+                  color: HaloColors.popupBg,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
-                    side: const BorderSide(color: HaloColors.hairline),
+                    side: BorderSide(color: HaloColors.hairline),
                   ),
                   onSelected: (v) {
                     if (v == 'cube') _exportCubeFile();
                     if (v == 'yf4_1k') _exportYf4File(dltpV5: false);
                     if (v == 'yf4_dltp') _exportYf4File(dltpV5: true);
                   },
-                  itemBuilder: (_) => const [
+                  itemBuilder: (_) => [
                     PopupMenuItem(
                       value: 'cube',
                       child: Text('导出通用 .cube (33³ LUT)', style: TextStyle(fontSize: 12.5, color: HaloColors.ink)),
@@ -881,7 +881,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: HaloColors.hairline),
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.more_horiz_rounded, size: 17, color: HaloColors.inkMuted),
@@ -999,7 +999,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                       ),
                     ],
                   )
-                : const Column(
+                : Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Icon(Icons.add_photo_alternate_outlined, size: 32, color: HaloColors.teal),
@@ -1016,7 +1016,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         TextField(
           controller: _nameCtrl,
           onChanged: (_) => _recipe.name = _nameCtrl.text.trim(),
-          style: const TextStyle(fontSize: 13, color: HaloColors.ink),
+          style: TextStyle(fontSize: 13, color: HaloColors.ink),
           decoration: const InputDecoration(
             isDense: true,
             labelText: '配方名称（英文短名，≤16字符）',
@@ -1027,7 +1027,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         const SizedBox(height: 8),
         TextField(
           controller: _hintCtrl,
-          style: const TextStyle(fontSize: 12.5, color: HaloColors.ink),
+          style: TextStyle(fontSize: 12.5, color: HaloColors.ink),
           decoration: const InputDecoration(
             isDense: true,
             hintText: '可选风格词（如：肤色通透、暗部微青、日系低反差）',
@@ -1066,7 +1066,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
             childrenPadding: const EdgeInsets.only(bottom: 8),
             iconColor: HaloColors.inkMuted,
             collapsedIconColor: HaloColors.inkMuted,
-            title: const Text('高级选项（对比底图 / 文件格式）', style: TextStyle(fontSize: 12, color: HaloColors.inkMuted)),
+            title: Text('高级选项（对比底图 / 文件格式）', style: TextStyle(fontSize: 12, color: HaloColors.inkMuted)),
             children: [
               CheckboxListTile(
                 value: _compareWithPreview,
@@ -1074,7 +1074,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 activeColor: HaloColors.teal,
                 onChanged: widget.previewRgba == null ? null : (v) => setState(() => _compareWithPreview = v ?? false),
-                title: const Text('结合当前预览图做增量对比拟合', style: TextStyle(fontSize: 12, color: HaloColors.ink)),
+                title: Text('结合当前预览图做增量对比拟合', style: TextStyle(fontSize: 12, color: HaloColors.ink)),
               ),
               const SizedBox(height: 4),
               Padding(
@@ -1084,7 +1084,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    const Text('装槽格式：', style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted)),
+                    Text('装槽格式：', style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted)),
                     ChoiceChip(
                       label: const Text('1KB 云创', style: TextStyle(fontSize: 11)),
                       selected: !_exportDltpV5,
@@ -1119,7 +1119,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                         '${_recipe.name} · ${_recipe.source}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.teal),
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.teal),
                       ),
                     ),
                     TextButton(
@@ -1128,17 +1128,17 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                       ),
-                      child: const Text('去微调 →', style: TextStyle(fontSize: 11.5, color: HaloColors.ink)),
+                      child: Text('去微调 →', style: TextStyle(fontSize: 11.5, color: HaloColors.ink)),
                     ),
                   ],
                 ),
                 if (_recipe.analysis.isNotEmpty) ...[
                   const SizedBox(height: 3),
-                  Text(_recipe.analysis, style: const TextStyle(fontSize: 12, color: HaloColors.ink, height: 1.42)),
+                  Text(_recipe.analysis, style: TextStyle(fontSize: 12, color: HaloColors.ink, height: 1.42)),
                 ],
                 if (_recipe.recommendedScenes.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  const Text('推荐拍摄场景', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: HaloColors.inkMuted)),
+                  Text('推荐拍摄场景', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: HaloColors.inkMuted)),
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 6,
@@ -1152,7 +1152,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                             borderRadius: BorderRadius.circular(999),
                             border: Border.all(color: HaloColors.teal.withValues(alpha: 0.35)),
                           ),
-                          child: Text(sc, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                          child: Text(sc, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
                         ),
                     ],
                   ),
@@ -1162,12 +1162,12 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.lightbulb_outline_rounded, size: 14, color: HaloColors.teal),
+                      Icon(Icons.lightbulb_outline_rounded, size: 14, color: HaloColors.teal),
                       const SizedBox(width: 5),
                       Expanded(
                         child: Text(
                           _recipe.shootingTips,
-                          style: const TextStyle(fontSize: 11.5, color: HaloColors.inkMuted, height: 1.38),
+                          style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted, height: 1.38),
                         ),
                       ),
                     ],
@@ -1220,13 +1220,13 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                   color: const Color(0xFF070A10),
                   border: Border.symmetric(
                     horizontal: BorderSide(
-                      color: _holdingOrigPreview ? const Color(0xFFF59E0B) : HaloColors.hairline,
+                      color: _holdingOrigPreview ? Color(0xFFF59E0B) : HaloColors.hairline,
                       width: _holdingOrigPreview ? 1.5 : 1.0,
                     ),
                   ),
                 ),
                 child: showImg == null
-                    ? const Center(
+                    ? Center(
                         child: Text('选一张参考图后，微调时可在此实时看效果', style: TextStyle(fontSize: 12, color: HaloColors.inkMuted)),
                       )
                     : Stack(
@@ -1297,7 +1297,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             children: [
         // 1. Basic sliders
-        const Text('基础影调', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+        Text('基础影调', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
         _sliderRow('曝光', _recipe.exposure, -1, 1, (v) {
           _recipe.exposure = v;
           _emitRecipeUpdate(commit: false);
@@ -1322,7 +1322,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         // 2. Curves (Master / R / G / B)
         Row(
           children: [
-            const Text('曲线', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+            Text('曲线', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
             const SizedBox(width: 10),
             for (final item in const [(0, '主'), (1, 'R'), (2, 'G'), (3, 'B')])
               Padding(
@@ -1380,7 +1380,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         ),
         const SizedBox(height: 12),
         // 3. 8-band HSL
-        const Text('8 色相 HSL', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+        Text('8 色相 HSL', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
         const SizedBox(height: 6),
         Wrap(
           spacing: 5,
@@ -1409,7 +1409,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         }),
         const SizedBox(height: 10),
         // 4. 3-way Color Grading
-        const Text('三轮分离色调', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+        Text('三轮分离色调', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
         const SizedBox(height: 6),
         Wrap(
           spacing: 6,
@@ -1448,7 +1448,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
 
   Widget _buildMyRecipesTab() {
     if (_myRecipes.isEmpty) {
-      return const Center(
+      return Center(
         child: Text(
           '还没有保存的配方。\n生成或微调满意后点击下方「存为我的配方」即可持久保存、随时回来修改。',
           textAlign: TextAlign.center,
@@ -1471,12 +1471,12 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(item.name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+                    Text(item.name, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: HaloColors.ink)),
                     Text(
                       '${item.source}${item.analysis.isEmpty ? "" : " · ${item.analysis}"}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11, color: HaloColors.inkMuted),
+                      style: TextStyle(fontSize: 11, color: HaloColors.inkMuted),
                     ),
                   ],
                 ),
@@ -1507,11 +1507,11 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                       },
                 child: Text(
                   widget.targetSlotLabel != null ? '装入 ${widget.targetSlotLabel}' : '装入',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: HaloColors.teal),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: HaloColors.teal),
                 ),
               ),
               IconButton(
-                icon: const Icon(Icons.delete_outline_rounded, size: 18, color: HaloColors.inkMuted),
+                icon: Icon(Icons.delete_outline_rounded, size: 18, color: HaloColors.inkMuted),
                 onPressed: () {
                   setState(() => _myRecipes.removeAt(idx));
                   AiColorService.saveMyRecipes(_myRecipes);
@@ -1528,7 +1528,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
   Widget _buildApiConfigTab() {
     return ListView(
       children: [
-        const Text(
+        Text(
           '免费 / 低门槛视觉模型申请入口（API Key 仅保存在本机）：',
           style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink),
         ),
@@ -1553,20 +1553,20 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                       activeColor: HaloColors.teal,
                       onChanged: (_) => _selectPresetProvider(p),
                     ),
-                    Text(p.label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+                    Text(p.label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: HaloColors.ink)),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: HaloColors.teal.withValues(alpha: 0.16),
                         borderRadius: BorderRadius.circular(999),
                       ),
-                      child: Text(p.badge, style: const TextStyle(fontSize: 10, color: HaloColors.teal)),
+                      child: Text(p.badge, style: TextStyle(fontSize: 10, color: HaloColors.teal)),
                     ),
                   ],
                 ),
                 Padding(
                   padding: const EdgeInsets.only(left: 12),
-                  child: Text(p.note, style: const TextStyle(fontSize: 11, color: HaloColors.inkMuted)),
+                  child: Text(p.note, style: TextStyle(fontSize: 11, color: HaloColors.inkMuted)),
                 ),
                 if (p.signupUrl.isNotEmpty)
                   Padding(
@@ -1606,7 +1606,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         const SizedBox(height: 8),
         TextField(
           controller: _baseUrlCtrl,
-          style: const TextStyle(fontSize: 12.5, color: HaloColors.ink),
+          style: TextStyle(fontSize: 12.5, color: HaloColors.ink),
           decoration: const InputDecoration(
             isDense: true,
             labelText: 'Base URL（OpenAI 兼容端点）',
@@ -1616,7 +1616,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         const SizedBox(height: 8),
         TextField(
           controller: _modelCtrl,
-          style: const TextStyle(fontSize: 12.5, color: HaloColors.ink),
+          style: TextStyle(fontSize: 12.5, color: HaloColors.ink),
           decoration: const InputDecoration(
             isDense: true,
             labelText: '模型名称（例如 glm-4.6v-flash）',
@@ -1627,7 +1627,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         TextField(
           controller: _apiKeyCtrl,
           obscureText: _obscureKey,
-          style: const TextStyle(fontSize: 12.5, color: HaloColors.ink),
+          style: TextStyle(fontSize: 12.5, color: HaloColors.ink),
           decoration: InputDecoration(
             isDense: true,
             labelText: 'API Key（仅存本机）',
@@ -1681,7 +1681,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
       children: [
         SizedBox(
           width: labelW,
-          child: Text(label, style: const TextStyle(fontSize: 11.5, color: HaloColors.inkMuted)),
+          child: Text(label, style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted)),
         ),
         Expanded(
           child: Slider(
@@ -1697,7 +1697,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
           child: Text(
             text,
             textAlign: TextAlign.right,
-            style: const TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.ink),
+            style: TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.ink),
           ),
         ),
       ],

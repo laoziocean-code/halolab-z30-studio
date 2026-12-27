@@ -19,6 +19,10 @@ HaloLab Z30 Studio is licensed under the MIT License (see [LICENSE](LICENSE)).
 - Source: `https://github.com/PINTO0309/OCEC`
 - License: MIT License. Used via local ONNX Runtime for offline open/closed eye state estimation.
 
+### Idealo / NIMA MobileNet Aesthetic (`nima_mobilenet_aesthetic.onnx`, Apache-2.0)
+- Source: `https://github.com/idealo/image-quality-assessment` (ONNX export: `https://huggingface.co/cromsc/nima-mobilenet-aesthetic`)
+- License: Apache License 2.0. Used via local ONNX Runtime for offline aesthetic score pre-screening (AVA 1..10 distribution).
+
 ### Microsoft ONNX Runtime (`onnxruntime.dll`, MIT)
 - Source: `https://github.com/microsoft/onnxruntime`
 - License: MIT License. Dynamically loaded C runtime for offline model inference.

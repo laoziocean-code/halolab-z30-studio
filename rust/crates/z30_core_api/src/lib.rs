@@ -23,8 +23,9 @@ pub use z30_np3::{
 pub use z30_pose::extract::extract_segments_from_gray;
 pub use z30_pose::{encode_pose_table, parse_pose_table, PoseError, PoseTable, Segment};
 pub use z30_raw_cull::{
-    analyze_quality_rgba, compute_dhash_rgba, extract_embedded_jpeg, hamming_distance,
-    CullDecision, ImageQualityMetrics, PickFlag,
+    analyze_quality_rgba, compute_dhash_rgba, compute_phash_rgba, extract_embedded_jpeg,
+    hamming_distance, md5_digest, md5_hex, parse_exif_metadata, region_sharpness_rgba,
+    CullDecision, ExifMetadata, ImageQualityMetrics, PickFlag,
 };
 
 pub fn studio_core_version() -> &'static str {
@@ -299,6 +300,95 @@ pub extern "C" fn z30_apply_yf4_1kb_rgba(
         Ok(()) => 1,
         Err(_) => -2,
     }
+}
+
+/// Computes perceptual dHash + DCT pHash + center-weighted Laplacian sharpness + clipping.
+/// Writes `[sharpness, highlight_clip_pct, shadow_clip_pct, mean_luma]` into `out_metrics[4]`.
+#[no_mangle]
+pub extern "C" fn z30_analyze_quality_v2_rgba(
+    rgba_ptr: *const u8,
+    width: usize,
+    height: usize,
+    out_dhash: *mut u64,
+    out_phash: *mut u64,
+    out_metrics: *mut f32,
+) -> i32 {
+    if rgba_ptr.is_null() || out_dhash.is_null() || out_phash.is_null() || out_metrics.is_null() {
+        return -1;
+    }
+    let px_len = width.saturating_mul(height).saturating_mul(4);
+    let rgba = unsafe { slice::from_raw_parts(rgba_ptr, px_len) };
+    let m = analyze_quality_rgba(rgba, width, height);
+    unsafe {
+        *out_dhash = m.dhash;
+        *out_phash = m.phash;
+        let out = slice::from_raw_parts_mut(out_metrics, 4);
+        out[0] = m.sharpness;
+        out[1] = m.highlight_clip_pct;
+        out[2] = m.shadow_clip_pct;
+        out[3] = m.mean_luma;
+    }
+    1
+}
+
+/// Computes Laplacian variance sharpness around normalized `(cx, cy)` with half-size `(hw, hh)`.
+#[no_mangle]
+pub extern "C" fn z30_region_sharpness_rgba(
+    rgba_ptr: *const u8,
+    width: usize,
+    height: usize,
+    cx: f32,
+    cy: f32,
+    hw: f32,
+    hh: f32,
+) -> f32 {
+    if rgba_ptr.is_null() || width < 5 || height < 5 {
+        return 0.0;
+    }
+    let px_len = width.saturating_mul(height).saturating_mul(4);
+    let rgba = unsafe { slice::from_raw_parts(rgba_ptr, px_len) };
+    region_sharpness_rgba(rgba, width, height, cx, cy, hw, hh)
+}
+
+/// Parses EXIF metadata from JPEG / TIFF / Nikon NEF bytes into UTF-8 JSON.
+/// Returns written bytes or negative error code (`-2` if buffer too small).
+#[no_mangle]
+pub extern "C" fn z30_extract_exif_json(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if in_ptr.is_null() || out_buf.is_null() || out_cap == 0 {
+        return -1;
+    }
+    let bytes = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+    let json = parse_exif_metadata(bytes).to_json();
+    let src = json.as_bytes();
+    if src.len() > out_cap {
+        return -2;
+    }
+    let dst = unsafe { slice::from_raw_parts_mut(out_buf, src.len()) };
+    dst.copy_from_slice(src);
+    src.len() as i32
+}
+
+/// Computes lowercase hex MD5 (32 bytes) for exact duplicate detection.
+#[no_mangle]
+pub extern "C" fn z30_md5_hex(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if in_ptr.is_null() || out_buf.is_null() || out_cap < 32 {
+        return -1;
+    }
+    let bytes = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+    let hex = md5_hex(bytes);
+    let dst = unsafe { slice::from_raw_parts_mut(out_buf, 32) };
+    dst.copy_from_slice(hex.as_bytes());
+    32
 }
 
 /// Computes perceptual dHash + center-weighted Laplacian sharpness + highlight/shadow clipping.
