@@ -14,7 +14,9 @@ import '../core/studio_state.dart';
 import '../core/theme.dart';
 import '../widgets/ios_liquid_glass.dart';
 import '../widgets/liquid_glass.dart';
+import '../widgets/pose_director_sheet.dart';
 import '../widgets/pose_painter.dart';
+import '../widgets/pose_sketch_editor.dart';
 
 class _MasterPose {
   _MasterPose({
@@ -23,6 +25,7 @@ class _MasterPose {
     required this.pack,
     required this.category,
     required this.segs,
+    this.tip = '',
     this.isCustom = false,
   });
 
@@ -31,6 +34,7 @@ class _MasterPose {
   final String pack;
   final String category;
   final List<PoseSegment> segs;
+  final String tip;
   final bool isCustom;
 
   Map<String, dynamic> toJson() => {
@@ -38,6 +42,7 @@ class _MasterPose {
         'name': name,
         'pack': pack,
         'category': category,
+        'tip': tip,
         'isCustom': isCustom,
         'segs': [
           for (final s in segs) [s.x0, s.y0, s.x1, s.y1],
@@ -49,6 +54,7 @@ class _MasterPose {
         name: m['name'] as String,
         pack: (m['pack'] as String?) ?? 'custom',
         category: (m['category'] as String?) ?? '自定义',
+        tip: (m['tip'] as String?) ?? '',
         isCustom: (m['isCustom'] as bool?) ?? false,
         segs: [
           for (final s in (m['segs'] as List))
@@ -98,6 +104,23 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
   final List<String> _catNames = ['怼脸甜妹', '氛围侧颜', '显腿站姿', '探店坐姿', '街拍动态', '海边旅拍'];
   final List<String> _slotNames = List<String>.from(PoseTableData.defaultPoseNames);
   final List<List<PoseSegment>> _slotSegs = List.generate(30, (_) => const <PoseSegment>[]);
+  final List<String> _slotTips = List<String>.filled(30, '');
+
+  // Live pose rendering style (synced bidirectionally with firmware param_id = 21 / 0x9F8D)
+  static const List<Color> _poseStyleColors = [
+    Color(0xFFF2FEFC), // 0: White
+    Color(0xFFFFD166), // 1: Warm Gold
+    Color(0xFF28E8D8), // 2: Cyan
+    Color(0xFFFF5252), // 3: Night Red
+  ];
+  static const List<String> _poseStyleColorLabels = ['白', '暖金', '青', '红'];
+
+  bool _poseMirror = false;
+  int _poseColorIdx = 0;
+  int _poseScalePct = 100; // 70..130 in 5% steps (13 levels)
+
+  Color get _activePoseColor => _poseStyleColors[_poseColorIdx.clamp(0, 3)];
+  double get _activePoseScale => _poseScalePct / 100.0;
 
   String _activePackFilter = 'all';
   String _query = '';
@@ -128,6 +151,224 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
     if (_master.isEmpty) {
       _loadBundledAssetsFallback();
     }
+    _syncPoseStyleFromCamera();
+  }
+
+  Future<void> _syncPoseStyleFromCamera() async {
+    final c = widget.state.client;
+    if (c == null || !c.isConnected) return;
+    try {
+      final st = await c.getModeLookState();
+      if (st != null && mounted) {
+        setState(() {
+          _poseMirror = st.poseMirror;
+          _poseColorIdx = st.poseColorIdx.clamp(0, 3);
+          _poseScalePct = st.poseScalePct;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _applyPoseStyle({bool? mirror, int? colorIdx, int? scalePct, bool syncCamera = true}) async {
+    setState(() {
+      if (mirror != null) _poseMirror = mirror;
+      if (colorIdx != null) _poseColorIdx = colorIdx.clamp(0, 3);
+      if (scalePct != null) _poseScalePct = ((scalePct / 5).round() * 5).clamp(70, 130);
+    });
+    if (!syncCamera) return;
+    final c = widget.state.client;
+    if (c != null && c.isConnected) {
+      final ok = await c.setPoseStyle(
+        mirror: _poseMirror,
+        colorIdx: _poseColorIdx,
+        scaleIdx: ModeLookState.scaleIdxForPct(_poseScalePct),
+      );
+      if (!ok && mounted) {
+        widget.state.showToast('当前固件未支持实时样式（需 halolab-v25）', isError: true);
+      }
+    }
+  }
+
+  Future<void> _openDirectorMode() async {
+    await Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        opaque: true,
+        pageBuilder: (_, __, ___) => PoseDirectorSheet(
+          slotNames: _slotNames,
+          slotSegs: _slotSegs,
+          slotTips: _slotTips,
+          initialIndex: _selectedSlot,
+          mirror: _poseMirror,
+          color: _activePoseColor,
+          scale: _activePoseScale,
+          client: widget.state.client,
+          onIndexChanged: (idx) {
+            if (!mounted) return;
+            setState(() => _selectedSlot = idx);
+            widget.state.setPoseOverlayIndex(idx);
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSketchEditor() async {
+    final result = await showModalBottomSheet<PoseSketchResult>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => PoseSketchEditor(
+        initialName: _slotNames[_selectedSlot],
+        initialSegs: _slotSegs[_selectedSlot],
+        fontRunes: _fontRunes,
+        nativeCore: widget.state.nativeCore,
+        initialThreshold: _threshold,
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _slotNames[_selectedSlot] = _sanitizeName(result.name);
+      _slotSegs[_selectedSlot] = List<PoseSegment>.from(result.segs);
+      _previewingMaster = false;
+      _dirty = true;
+      _status = '已精修槽位 #${(_selectedSlot + 1).toString().padLeft(2, '0')}「${result.name}」（${result.segs.length} 段）';
+    });
+    _syncOverlayState();
+  }
+
+  Widget _buildPoseStyleChips({required bool mobile}) {
+    final t = mobile ? IosGlassTokens.of(context) : null;
+    Widget chip(String label, bool selected, VoidCallback onTap, {Color? swatch, IconData? icon}) {
+      if (mobile && t != null) {
+        return GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+            decoration: BoxDecoration(
+              color: selected ? t.accent.withValues(alpha: 0.22) : t.glassFillSunken,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: selected ? t.accent : t.borderTop),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 13, color: selected ? t.accent : t.inkSecondary),
+                  const SizedBox(width: 4),
+                ],
+                if (swatch != null) ...[
+                  Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      color: swatch,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.black.withValues(alpha: 0.28), width: 0.6),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 11, fontWeight: selected ? FontWeight.w700 : FontWeight.w500, color: selected ? t.accent : t.inkSecondary),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      return GlassCapsule(
+        label: label,
+        selected: selected,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        onTap: onTap,
+      );
+    }
+
+    final accentColor = mobile && t != null ? t.accent : HaloColors.tealBright;
+    final labelColor = mobile && t != null ? t.inkSecondary : HaloColors.inkSecondary;
+    final boxBg = mobile && t != null ? t.glassFillSunken : HaloColors.surfaceSunken;
+    final boxBorder = mobile && t != null ? t.borderTop : HaloColors.hairline;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Row 1: Mirror + 4 Color swatches (always visible without scrolling)
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            chip('镜像', _poseMirror, () => _applyPoseStyle(mirror: !_poseMirror), icon: Icons.flip_rounded),
+            for (var c = 0; c < 4; c++)
+              chip(_poseStyleColorLabels[c], _poseColorIdx == c, () => _applyPoseStyle(colorIdx: c), swatch: _poseStyleColors[c]),
+          ],
+        ),
+        const SizedBox(height: 8),
+        // Row 2: Dedicated prominent Size Scale slider (70% - 130%, 5% steps) + quick 100% reset
+        Container(
+          padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+          decoration: BoxDecoration(
+            color: boxBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: boxBorder),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.aspect_ratio_rounded, size: 15, color: accentColor),
+              const SizedBox(width: 5),
+              Text('大小', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: labelColor)),
+              const SizedBox(width: 6),
+              Container(
+                width: 44,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                decoration: BoxDecoration(
+                  color: accentColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '$_poseScalePct%',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: accentColor),
+                ),
+              ),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3.5,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                    activeTrackColor: accentColor,
+                    thumbColor: accentColor,
+                    inactiveTrackColor: accentColor.withValues(alpha: 0.20),
+                  ),
+                  child: Slider(
+                    value: _poseScalePct.toDouble(),
+                    min: 70,
+                    max: 130,
+                    divisions: 12,
+                    onChanged: (v) => _applyPoseStyle(scalePct: v.round(), syncCamera: false),
+                    onChangeEnd: (v) => _applyPoseStyle(scalePct: v.round(), syncCamera: true),
+                  ),
+                ),
+              ),
+              if (_poseScalePct != 100)
+                GestureDetector(
+                  onTap: () => _applyPoseStyle(scalePct: 100),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: accentColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text('复位', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: accentColor)),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 
   Future<void> _loadBundledAssetsFallback() async {
@@ -172,6 +413,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
           if (match != null) {
             _slotSegs[i] = List<PoseSegment>.from(match.segs);
             _slotNames[i] = match.name;
+            _slotTips[i] = match.tip;
           }
         }
         _selectedMasterId = _master.firstOrNull?.id;
@@ -402,6 +644,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
         if (mp != null) {
           _slotSegs[i] = List<PoseSegment>.from(mp.segs);
           _slotNames[i] = mp.name;
+          _slotTips[i] = mp.tip;
           filled++;
         }
       }
@@ -421,6 +664,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
     setState(() {
       _slotSegs[_selectedSlot] = List<PoseSegment>.from(mp.segs);
       _slotNames[_selectedSlot] = _sanitizeName(mp.name);
+      _slotTips[_selectedSlot] = mp.tip;
       _previewingMaster = false;
       _dirty = true;
       _status = '已将母库「${mp.name}」填入槽位 $slotLabel（${mp.segs.length} 线段）。';
@@ -1121,7 +1365,9 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                             GlassCapsule(label: '2:3', selected: _vertical, onTap: () => setState(() => _vertical = true)),
                           ],
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
+                        _buildPoseStyleChips(mobile: false),
+                        const SizedBox(height: 6),
                         Expanded(
                           child: Center(
                             child: TweenAnimationBuilder<double>(
@@ -1144,7 +1390,9 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                                       dashed: true,
                                       viewfinder: true,
                                       verticalFraming: _vertical,
-                                      color: const Color(0xFFF2FEFC),
+                                      mirror: _poseMirror,
+                                      scale: _activePoseScale,
+                                      color: _activePoseColor,
                                     ),
                                   ),
                                 ),
@@ -1153,9 +1401,24 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
+                            GlassButton(
+                              label: '导演提词',
+                              icon: Icons.record_voice_over_rounded,
+                              compact: true,
+                              onPressed: _openDirectorMode,
+                            ),
+                            GlassButton(
+                              label: '画板精修',
+                              icon: Icons.draw_rounded,
+                              compact: true,
+                              onPressed: _openSketchEditor,
+                            ),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
                               decoration: BoxDecoration(borderRadius: BorderRadius.circular(999), color: HaloColors.surfaceSunken),
@@ -1381,7 +1644,9 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
+              _buildPoseStyleChips(mobile: true),
+              const SizedBox(height: 8),
               Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 200),
@@ -1405,7 +1670,9 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                             dashed: true,
                             viewfinder: true,
                             verticalFraming: _vertical,
-                            color: const Color(0xFFF2FEFC),
+                            mirror: _poseMirror,
+                            scale: _activePoseScale,
+                            color: _activePoseColor,
                           ),
                         ),
                       ),
@@ -1456,6 +1723,30 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                     size: 38,
                     tooltip: '线稿提取',
                     onTap: _busy ? null : _importLineartToMaster,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: IosGlassButton(
+                      label: '导演提词',
+                      icon: Icons.record_voice_over_rounded,
+                      compact: true,
+                      expanded: true,
+                      onPressed: _openDirectorMode,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: IosGlassButton(
+                      label: '画板精修',
+                      icon: Icons.draw_rounded,
+                      compact: true,
+                      expanded: true,
+                      onPressed: _openSketchEditor,
+                    ),
                   ),
                 ],
               ),

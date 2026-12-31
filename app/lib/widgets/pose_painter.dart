@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import '../core/pose_codec.dart';
 import '../core/theme.dart';
 
-/// Shared Z30-matched dashed/solid pose wireframe painter used by both
-/// PoseStudioPage and the Live View overlay on ConnectPage.
+/// Shared Z30-matched dashed/solid pose wireframe painter used by
+/// PoseStudioPage, PoseDirectorSheet, PoseSketchEditor and ConnectPage Live View.
 class PoseOverlayPainter extends CustomPainter {
   PoseOverlayPainter(
     this.segs, {
@@ -12,6 +12,8 @@ class PoseOverlayPainter extends CustomPainter {
     this.dashed = false,
     this.viewfinder = false,
     this.verticalFraming = false,
+    this.mirror = false,
+    this.scale = 1.0,
     this.color = Colors.white,
   });
 
@@ -20,7 +22,17 @@ class PoseOverlayPainter extends CustomPainter {
   final bool dashed;
   final bool viewfinder;
   final bool verticalFraming;
+  final bool mirror;
+  final double scale;
   final Color color;
+
+  Offset _mapPoint(int x, int y, double ox, double oy, double side) {
+    final nx = mirror ? (1000.0 - x) : x.toDouble();
+    final ny = y.toDouble();
+    final sx = 500.0 + (nx - 500.0) * scale;
+    final sy = 500.0 + (ny - 500.0) * scale;
+    return Offset(ox + sx / 1000.0 * side, oy + sy / 1000.0 * side);
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -72,9 +84,11 @@ class PoseOverlayPainter extends CustomPainter {
 
     if (!dashed) {
       for (final s in segs) {
-        final p0 = Offset(ox + s.x0 / 1000.0 * side, oy + s.y0 / 1000.0 * side);
-        final p1 = Offset(ox + s.x1 / 1000.0 * side, oy + s.y1 / 1000.0 * side);
-        canvas.drawLine(p0, p1, paint);
+        canvas.drawLine(
+          _mapPoint(s.x0, s.y0, ox, oy, side),
+          _mapPoint(s.x1, s.y1, ox, oy, side),
+          paint,
+        );
       }
       return;
     }
@@ -91,8 +105,8 @@ class PoseOverlayPainter extends CustomPainter {
       var phase = 0.0;
       Offset? prevEnd;
       for (final s in segs) {
-        final p0 = Offset(ox + s.x0 / 1000.0 * side, oy + s.y0 / 1000.0 * side);
-        final p1 = Offset(ox + s.x1 / 1000.0 * side, oy + s.y1 / 1000.0 * side);
+        final p0 = _mapPoint(s.x0, s.y0, ox, oy, side);
+        final p1 = _mapPoint(s.x1, s.y1, ox, oy, side);
         if (prevEnd == null || (p0 - prevEnd).distance > 2.0) {
           phase = 0.0;
         }
@@ -131,5 +145,7 @@ class PoseOverlayPainter extends CustomPainter {
       old.dashed != dashed ||
       old.viewfinder != viewfinder ||
       old.verticalFraming != verticalFraming ||
+      old.mirror != mirror ||
+      old.scale != scale ||
       old.color != color;
 }

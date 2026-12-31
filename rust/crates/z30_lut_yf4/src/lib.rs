@@ -108,6 +108,8 @@ pub enum LutError {
     InvalidEntryCount { expected: usize, actual: usize },
     InvalidFloat(String),
     InvalidYf4Header,
+    UnsupportedLut1D,
+    UnsupportedDomain(String),
 }
 
 pub fn parse_yf4_header(bytes: &[u8]) -> Result<Yf4Header, LutError> {
@@ -130,6 +132,8 @@ pub fn parse_yf4_header(bytes: &[u8]) -> Result<Yf4Header, LutError> {
 pub fn parse_cube_text(text: &str) -> Result<CubeLut3D, LutError> {
     let mut title = None;
     let mut size: Option<usize> = None;
+    let mut seen_domain_min = false;
+    let mut seen_domain_max = false;
     let mut data = Vec::new();
 
     for raw in text.lines() {
@@ -141,7 +145,13 @@ pub fn parse_cube_text(text: &str) -> Result<CubeLut3D, LutError> {
             title = Some(rest.trim().trim_matches('"').to_string());
             continue;
         }
+        if line.starts_with("LUT_1D_SIZE") || line.starts_with("LUT_1D_INPUT_RANGE") {
+            return Err(LutError::UnsupportedLut1D);
+        }
         if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
+            if size.is_some() {
+                return Err(LutError::InvalidFloat(line.to_string()));
+            }
             let n = rest
                 .trim()
                 .parse::<usize>()
@@ -152,16 +162,53 @@ pub fn parse_cube_text(text: &str) -> Result<CubeLut3D, LutError> {
             size = Some(n);
             continue;
         }
-        if line.starts_with("DOMAIN_MIN")
-            || line.starts_with("DOMAIN_MAX")
-            || line.starts_with("LUT_1D_SIZE")
-        {
+        if let Some(rest) = line.strip_prefix("DOMAIN_MIN") {
+            if seen_domain_min {
+                return Err(LutError::UnsupportedDomain(line.to_string()));
+            }
+            seen_domain_min = true;
+            let vals: Vec<f32> = rest
+                .split_whitespace()
+                .map(|s| s.parse::<f32>().map_err(|_| LutError::InvalidFloat(line.to_string())))
+                .collect::<Result<_, _>>()?;
+            if vals.len() != 3 || !vals.iter().all(|v| v.is_finite()) {
+                return Err(LutError::InvalidFloat(line.to_string()));
+            }
+            if vals.iter().any(|&v| (v - 0.0).abs() > 1e-6) {
+                return Err(LutError::UnsupportedDomain(format!(
+                    "DOMAIN_MIN {:?} (expected [0, 0, 0])",
+                    vals
+                )));
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("DOMAIN_MAX") {
+            if seen_domain_max {
+                return Err(LutError::UnsupportedDomain(line.to_string()));
+            }
+            seen_domain_max = true;
+            let vals: Vec<f32> = rest
+                .split_whitespace()
+                .map(|s| s.parse::<f32>().map_err(|_| LutError::InvalidFloat(line.to_string())))
+                .collect::<Result<_, _>>()?;
+            if vals.len() != 3 || !vals.iter().all(|v| v.is_finite()) {
+                return Err(LutError::InvalidFloat(line.to_string()));
+            }
+            if vals.iter().any(|&v| (v - 1.0).abs() > 1e-6) {
+                return Err(LutError::UnsupportedDomain(format!(
+                    "DOMAIN_MAX {:?} (expected [1, 1, 1])",
+                    vals
+                )));
+            }
             continue;
         }
         let mut parts = line.split_whitespace();
         let (Some(r), Some(g), Some(b)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(LutError::InvalidFloat(line.to_string()));
         };
+        if parts.next().is_some() {
+            return Err(LutError::InvalidFloat(line.to_string()));
+        }
         let rf = r
             .parse::<f32>()
             .map_err(|_| LutError::InvalidFloat(line.to_string()))?;
@@ -171,6 +218,9 @@ pub fn parse_cube_text(text: &str) -> Result<CubeLut3D, LutError> {
         let bf = b
             .parse::<f32>()
             .map_err(|_| LutError::InvalidFloat(line.to_string()))?;
+        if !rf.is_finite() || !gf.is_finite() || !bf.is_finite() {
+            return Err(LutError::InvalidFloat(line.to_string()));
+        }
         data.push([rf, gf, bf]);
     }
 
@@ -256,5 +306,23 @@ mod tests {
         for i in (0..linear.len()).step_by(16384) {
             assert_eq!(expanded[i], linear[i], "mismatch at index {i}");
         }
+    }
+
+    #[test]
+    fn rejects_unsupported_domain_1d_lut_and_non_finite() {
+        let lut_1d = "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+        assert_eq!(parse_cube_text(lut_1d), Err(LutError::UnsupportedLut1D));
+
+        let bad_min = "LUT_3D_SIZE 2\nDOMAIN_MIN -0.1 0 0\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        assert!(matches!(parse_cube_text(bad_min), Err(LutError::UnsupportedDomain(_))));
+
+        let bad_max = "LUT_3D_SIZE 2\nDOMAIN_MAX 1 1 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        assert!(matches!(parse_cube_text(bad_max), Err(LutError::UnsupportedDomain(_))));
+
+        let ok_dom = "LUT_3D_SIZE 2\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        assert!(parse_cube_text(ok_dom).is_ok());
+
+        let nan_lut = "LUT_3D_SIZE 2\n0 0 0\nNaN 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        assert!(matches!(parse_cube_text(nan_lut), Err(LutError::InvalidFloat(_))));
     }
 }

@@ -113,42 +113,5 @@
       "kind": "np3_1kb"
     }
   ],
-  "film": [
-    {
-      "id": "provia_100f",
-      "title": "Fujifilm Provia 100F",
-      "asset": "assets/presets/film/provia_100f.cube",
-      "kind": "film_cube"
-    },
-    {
-      "id": "velvia_100",
-      "title": "Fujifilm Velvia 100",
-      "asset": "assets/presets/film/velvia_100.cube",
-      "kind": "film_cube"
-    },
-    {
-      "id": "fuji_c200",
-      "title": "Fujifilm C200",
-      "asset": "assets/presets/film/fuji_c200.cube",
-      "kind": "film_cube"
-    },
-    {
-      "id": "ektar_100",
-      "title": "Kodak Ektar 100",
-      "asset": "assets/presets/film/ektar_100.cube",
-      "kind": "film_cube"
-    },
-    {
-      "id": "portra_800",
-      "title": "Kodak Portra 800",
-      "asset": "assets/presets/film/portra_800.cube",
-      "kind": "film_cube"
-    },
-    {
-      "id": "provia_print",
-      "title": "Provia 100F Print",
-      "asset": "assets/presets/film/provia_print.cube",
-      "kind": "film_cube"
-    }
-  ]
+  "film": []
 }

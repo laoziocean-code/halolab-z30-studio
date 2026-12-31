@@ -69,8 +69,140 @@ class Z30CardLayout {
         hasCamNames: hasCamNames,
       );
 
-  List<CardSlotInfo> listNp3Slots() => _listSlots(np3SlotPath, 16);
-  List<CardSlotInfo> listLutSlots() => _listSlots(lutSlotPath, 16);
+  List<CardSlotInfo> listNp3Slots() => _listSlots(np3SlotPath, 32);
+  List<CardSlotInfo> listLutSlots() => _listSlots(lutSlotPath, 32);
+
+  String _slotPathForKind(int kind, int slot) =>
+      kind == 1 ? np3SlotPath(slot) : lutSlotPath(slot);
+
+  /// Atomically deletes a Cloud Color (kind=1) or Photo LUT (kind=2) slot (1..32).
+  Future<bool> deleteSlot({required int kind, required int slot}) async {
+    if ((kind != 1 && kind != 2) || slot < 1 || slot > 32) return false;
+    final f = File(_slotPathForKind(kind, slot));
+    if (await f.exists()) {
+      await f.delete();
+      return true;
+    }
+    return false;
+  }
+
+  /// Atomically swaps/moves two Cloud Color (kind=1) or Photo LUT (kind=2) slots (1..32)
+  /// using a sibling `_SWP.TMP` file, and keeps `Z30/CAM_NAMES.TXT` and `Z30/WL-CAMS.CFG`
+  /// synchronized so camera names and settings stay aligned.
+  Future<bool> swapSlots({
+    required int kind,
+    required int slotA,
+    required int slotB,
+  }) async {
+    if ((kind != 1 && kind != 2) || slotA < 1 || slotA > 32 || slotB < 1 || slotB > 32 || slotA == slotB) {
+      return false;
+    }
+    final pathA = _slotPathForKind(kind, slotA);
+    final pathB = _slotPathForKind(kind, slotB);
+    final fileA = File(pathA);
+    final fileB = File(pathB);
+    final hasA = await fileA.exists();
+    final hasB = await fileB.exists();
+    if (!hasA && !hasB) return false;
+
+    final dir = fileA.parent;
+    final tmpPath = '${dir.path}${Platform.pathSeparator}_SWP.TMP';
+    final tmpFile = File(tmpPath);
+    if (await tmpFile.exists()) {
+      await tmpFile.delete();
+    }
+
+    if (hasA && hasB) {
+      await fileA.rename(tmpPath);
+      try {
+        await fileB.rename(pathA);
+      } catch (_) {
+        await tmpFile.rename(pathA);
+        rethrow;
+      }
+      try {
+        await tmpFile.rename(pathB);
+      } catch (_) {
+        await File(pathA).rename(pathB);
+        await tmpFile.rename(pathA);
+        rethrow;
+      }
+    } else if (hasA) {
+      await fileA.rename(pathB);
+    } else {
+      await fileB.rename(pathA);
+    }
+
+    await _syncCamMetaOnSwap(kind: kind, slotA: slotA, slotB: slotB);
+    return true;
+  }
+
+  Future<void> _syncCamMetaOnSwap({
+    required int kind,
+    required int slotA,
+    required int slotB,
+  }) async {
+    final prefix = kind == 1 ? 'C' : 'F';
+    final keyA = '$prefix${slotA.toString().padLeft(2, '0')}';
+    final keyB = '$prefix${slotB.toString().padLeft(2, '0')}';
+
+    // 1. Sync Z30/CAM_NAMES.TXT if present.
+    final namesFile = File(camNamesPath);
+    if (await namesFile.exists()) {
+      final raw = await namesFile.readAsString();
+      final lines = raw.replaceAll('\r\n', '\n').split('\n');
+      int? idxA, idxB;
+      String? valA, valB;
+      for (var i = 0; i < lines.length; i++) {
+        final line = lines[i].trim();
+        if (line.startsWith('#') || !line.contains('=')) continue;
+        final eq = line.indexOf('=');
+        final k = line.substring(0, eq).trim().toUpperCase();
+        if (k == keyA) {
+          idxA = i;
+          valA = line.substring(eq + 1);
+        } else if (k == keyB) {
+          idxB = i;
+          valB = line.substring(eq + 1);
+        }
+      }
+      if (idxA != null && idxB != null && valA != null && valB != null) {
+        lines[idxA] = '$keyA=$valB';
+        lines[idxB] = '$keyB=$valA';
+        await writeAtomic(camNamesPath, Uint8List.fromList(lines.join('\n').codeUnits));
+      }
+    }
+
+    // 2. Sync Z30/WL-CAMS.CFG v2 (548 B, 137 u32 words, profiles at words[8 + i*2 .. +1]).
+    final cfgFile = File(camsCfgPath);
+    if (await cfgFile.exists()) {
+      final bytes = await cfgFile.readAsBytes();
+      if (bytes.length == 548) {
+        final bd = ByteData.sublistView(bytes);
+        final magic = bd.getUint32(0, Endian.little);
+        final ver = bd.getUint32(4, Endian.little);
+        if (magic == 0x4D434C57 && ver == 2) {
+          final base = kind == 1 ? 0 : 32;
+          final offA = (8 + (base + slotA - 1) * 2) * 4;
+          final offB = (8 + (base + slotB - 1) * 2) * 4;
+          final a0 = bd.getUint32(offA, Endian.little);
+          final a1 = bd.getUint32(offA + 4, Endian.little);
+          final b0 = bd.getUint32(offB, Endian.little);
+          final b1 = bd.getUint32(offB + 4, Endian.little);
+          bd.setUint32(offA, b0, Endian.little);
+          bd.setUint32(offA + 4, b1, Endian.little);
+          bd.setUint32(offB, a0, Endian.little);
+          bd.setUint32(offB + 4, a1, Endian.little);
+          var xor = 0;
+          for (var i = 0; i < 136; i++) {
+            xor = (xor ^ bd.getUint32(i * 4, Endian.little)) & 0xFFFFFFFF;
+          }
+          bd.setUint32(136 * 4, (~xor) & 0xFFFFFFFF, Endian.little);
+          await writeAtomic(camsCfgPath, bytes);
+        }
+      }
+    }
+  }
 
   List<CardSlotInfo> _listSlots(String Function(int) pathOf, int count) {
     final out = <CardSlotInfo>[];

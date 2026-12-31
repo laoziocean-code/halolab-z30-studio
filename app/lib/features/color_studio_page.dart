@@ -106,9 +106,60 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
   int _lutSlot = 1;
   int _mobileEditorTab = 0; // 0: 色彩配方, 1: 光晕与质感, 2: 水印与相框
 
+  static const List<({String label, String asset})> _builtInSamples = [
+    (label: '默认', asset: 'assets/presets/sample_preview.jpg'),
+    (label: '人像', asset: 'assets/presets/samples/sample_02_portrait.jpg'),
+    (label: '夜景', asset: 'assets/presets/samples/sample_03_night.jpg'),
+    (label: '风光', asset: 'assets/presets/samples/sample_04_landscape.jpg'),
+  ];
+
   final List<CameraSimProfile> _simProfiles = CameraSimCodec.createFactoryProfiles();
   List<AiColorRecipe> _aiRecipes = const [];
   String? _activeAiRecipeId;
+  String? _activeSampleAsset = 'assets/presets/sample_preview.jpg';
+  final Map<String, String> _writtenSlotByPresetId = {}; // presetId -> 'C03' / 'F12'
+
+  File get _writtenSlotsFile {
+    if (Platform.isAndroid) {
+      final base = AndroidPlatformBridge.cachedAppFilesDir ?? Directory.systemTemp.path;
+      return File('$base${Platform.pathSeparator}camera_sims_written.json');
+    }
+    final appData = Platform.environment['APPDATA'] ?? Platform.environment['HOME'] ?? '.';
+    return File('$appData${Platform.pathSeparator}HaloLabZ30Studio${Platform.pathSeparator}camera_sims_written.json');
+  }
+
+  void _loadWrittenSlots() {
+    try {
+      final f = _writtenSlotsFile;
+      if (!f.existsSync()) return;
+      final decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is Map) {
+        _writtenSlotByPresetId.clear();
+        for (final e in decoded.entries) {
+          _writtenSlotByPresetId[e.key.toString()] = e.value.toString();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _persistWrittenSlots() {
+    try {
+      final f = _writtenSlotsFile;
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(jsonEncode(_writtenSlotByPresetId));
+    } catch (_) {}
+  }
+
+  void _recordWrittenPreset(String slotCode) {
+    final pid = _activePresetId;
+    if (pid == null) return;
+    // Clear any previous preset mapped to the exact same slot code so each slot badge stays accurate.
+    _writtenSlotByPresetId.removeWhere((_, v) => v == slotCode);
+    _writtenSlotByPresetId[pid] = slotCode;
+    _persistWrittenSlots();
+  }
+
+  String _slotCode(int slotNum) => '${_isCloud ? 'C' : 'F'}${slotNum.toString().padLeft(2, '0')}';
 
   CameraSimProfile get _activeProfile =>
       _isCloud ? _simProfiles[_cloudSlot - 1] : _simProfiles[CameraSimConstants.filmStart + _lutSlot - 1];
@@ -544,6 +595,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
   void initState() {
     super.initState();
     _loadSavedSimProfiles();
+    _loadWrittenSlots();
     _reloadAiRecipes();
     _camNamesCtrl.text = utf8.decode(CameraSimCodec.buildCamNamesTxt(_simProfiles));
     _initLibraryAndPreview();
@@ -670,8 +722,10 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
 
     final savedPath = widget.state.lastPreviewImagePath;
     if (savedPath != null && File(savedPath).existsSync()) {
+      _activeSampleAsset = null;
       await _loadPreviewFromFile(savedPath, silent: true);
     } else {
+      _activeSampleAsset = 'assets/presets/sample_preview.jpg';
       final bd = await rootBundle.load('assets/presets/sample_preview.jpg');
       await _setPreviewBytes(bd.buffer.asUint8List());
     }
@@ -840,8 +894,226 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
     );
     if (res == null || res.files.single.path == null) return;
     final path = res.files.single.path!;
+    _activeSampleAsset = null;
     widget.state.setPreviewImagePath(path);
     await _loadPreviewFromFile(path);
+  }
+
+  Future<void> _selectBuiltInSample(String assetPath) async {
+    try {
+      final bd = await rootBundle.load(assetPath);
+      setState(() => _activeSampleAsset = assetPath);
+      await _setPreviewBytes(bd.buffer.asUint8List());
+      final cur = _library.where((p) => p.id == _activePresetId).firstOrNull;
+      if (cur != null) await _selectPreset(cur);
+    } catch (e) {
+      if (mounted) setState(() => _status = '切换内置样张失败：$e');
+    }
+  }
+
+  Widget _buildSampleStrip({required bool mobile}) {
+    final t = mobile ? IosGlassTokens.of(context) : null;
+    return SizedBox(
+      height: mobile ? 48 : 42,
+      child: Row(
+        children: [
+          for (final sample in _builtInSamples) ...[
+            Expanded(
+              child: GestureDetector(
+                onTap: () => _selectBuiltInSample(sample.asset),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(mobile ? 10 : 7),
+                    border: Border.all(
+                      color: _activeSampleAsset == sample.asset
+                          ? (mobile ? t!.accent : HaloColors.tealBright)
+                          : (mobile ? t!.borderTop : HaloColors.hairline),
+                      width: _activeSampleAsset == sample.asset ? 1.8 : 1.0,
+                    ),
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image.asset(sample.asset, fit: BoxFit.cover, cacheWidth: 160),
+                      Container(
+                        alignment: Alignment.bottomCenter,
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Colors.transparent, Color(0xB8000000)],
+                          ),
+                        ),
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Text(
+                          sample.label,
+                          style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+          GestureDetector(
+            onTap: _pickPreviewImage,
+            child: Container(
+              width: mobile ? 50 : 48,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(mobile ? 10 : 7),
+                color: _activeSampleAsset == null
+                    ? (mobile ? t!.accent.withValues(alpha: 0.2) : HaloColors.tealSoftBg)
+                    : (mobile ? t!.glassFillSunken : HaloColors.surfaceSunken),
+                border: Border.all(
+                  color: _activeSampleAsset == null
+                      ? (mobile ? t!.accent : HaloColors.tealBright)
+                      : (mobile ? t!.borderTop : HaloColors.hairline),
+                ),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.add_photo_alternate_outlined,
+                    size: 14,
+                    color: mobile ? t!.ink : HaloColors.inkSecondary,
+                  ),
+                  Text(
+                    '自选',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                      color: mobile ? t!.ink : HaloColors.inkSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _swapSlots(int slotA, int slotB) async {
+    if (slotA == slotB || _busy) return;
+    final kind = _isCloud ? WlSlotKind.np3 : WlSlotKind.lut;
+    final card = widget.state.activeCard;
+    final client = widget.state.client;
+    if (card == null && (client == null || !client.isConnected)) {
+      widget.state.showToast('请先插入 SD 卡或连接相机后再拖拽排序', isError: true);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final ok = card != null && !Platform.isAndroid
+          ? await card.swapSlots(kind: kind, slotA: slotA, slotB: slotB)
+          : (client != null && client.isConnected
+              ? await client.swapSlots(kind: kind, slotA: slotA, slotB: slotB)
+              : await card!.swapSlots(kind: kind, slotA: slotA, slotB: slotB));
+      if (!ok) {
+        if (mounted) widget.state.showToast('交换槽位失败，请确认固件为 halolab-v24', isError: true);
+        return;
+      }
+      final base = _isCloud ? 0 : CameraSimConstants.filmStart;
+      final pa = _simProfiles[base + slotA - 1];
+      final pb = _simProfiles[base + slotB - 1];
+      final nameA = pa.name;
+      final (w1a, w2a) = pa.packWords();
+      final nameB = pb.name;
+      final (w1b, w2b) = pb.packWords();
+      pa.name = nameB;
+      pa.applyWords(w1b, w2b);
+      pb.name = nameA;
+      pb.applyWords(w1a, w2a);
+      _persistSimProfiles();
+
+      final codeA = _slotCode(slotA);
+      final codeB = _slotCode(slotB);
+      final keysA = _writtenSlotByPresetId.entries.where((e) => e.value == codeA).map((e) => e.key).toList();
+      final keysB = _writtenSlotByPresetId.entries.where((e) => e.value == codeB).map((e) => e.key).toList();
+      for (final k in keysA) {
+        _writtenSlotByPresetId[k] = codeB;
+      }
+      for (final k in keysB) {
+        _writtenSlotByPresetId[k] = codeA;
+      }
+      _persistWrittenSlots();
+      widget.state.refreshCards();
+      if (mounted) {
+        setState(() {
+          _selectedSlot = slotB;
+          _status = '已原子交换槽位 $codeA ↔ $codeB';
+        });
+        widget.state.showToast('已交换 $codeA ↔ $codeB');
+      }
+    } catch (e) {
+      if (mounted) widget.state.showToast('交换槽位失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _confirmDeleteSlot(int slotNum) async {
+    if (_busy) return;
+    final code = _slotCode(slotNum);
+    final kind = _isCloud ? WlSlotKind.np3 : WlSlotKind.lut;
+    final card = widget.state.activeCard;
+    final client = widget.state.client;
+    if (card == null && (client == null || !client.isConnected)) {
+      widget.state.showToast('请先插入 SD 卡或连接相机', isError: true);
+      return;
+    }
+    final confirmed = isMobileIosLayout(context)
+        ? await showIosGlassDialog(
+            context,
+            title: '确认删除槽位 $code',
+            message: '此操作会从相机/SD 卡删除 $code 的色彩文件并清空该槽位的已写标记，不可恢复。',
+            confirmLabel: '删除此槽',
+            cancelLabel: '取消',
+            danger: true,
+          )
+        : await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: HaloColors.surface,
+              title: Text('确认删除槽位 $code', style: TextStyle(color: HaloColors.ink, fontSize: 15, fontWeight: FontWeight.w600)),
+              content: Text('将删除 $code 对应的色彩文件并清除槽位记录，是否继续？', style: TextStyle(color: HaloColors.inkSecondary, fontSize: 12.5)),
+              actions: [
+                GlassButton(label: '取消', compact: true, onPressed: () => Navigator.of(ctx).pop(false)),
+                GlassButton(label: '删除此槽', compact: true, onPressed: () => Navigator.of(ctx).pop(true)),
+              ],
+            ),
+          );
+    if (confirmed != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final ok = card != null && !Platform.isAndroid
+          ? await card.deleteSlot(kind: kind, slot: slotNum)
+          : (client != null && client.isConnected
+              ? await client.deleteSlot(kind: kind, slot: slotNum)
+              : await card!.deleteSlot(kind: kind, slot: slotNum));
+      if (!ok) {
+        if (mounted) widget.state.showToast('删除槽位失败，请确认固件为 halolab-v24', isError: true);
+        return;
+      }
+      _writtenSlotByPresetId.removeWhere((_, v) => v == code);
+      _persistWrittenSlots();
+      widget.state.refreshCards();
+      if (mounted) {
+        setState(() => _status = '已删除槽位 $code');
+        widget.state.showToast('已删除槽位 $code');
+      }
+    } catch (e) {
+      if (mounted) widget.state.showToast('删除槽位失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _importPresetFolder() async {
@@ -1177,7 +1449,10 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
       final sz = bytes.length >= 1048576
           ? '${(bytes.length / 1048576).toStringAsFixed(1)} MiB'
           : '${bytes.length} B';
-      setState(() => _status = '已一键保存模拟相机 ${_activeProfile.codeLabel}（色彩 $sz + CAM_NAMES.TXT + WL-CAMS.CFG）。');
+      setState(() {
+        _recordWrittenPreset(_activeProfile.codeLabel);
+        _status = '已一键保存模拟相机 ${_activeProfile.codeLabel}（色彩 $sz + CAM_NAMES.TXT + WL-CAMS.CFG）。';
+      });
       widget.state.log('写卡成功：$target（$sz）+ CAM_NAMES.TXT + WL-CAMS.CFG');
       widget.state.refreshCards();
     } catch (e) {
@@ -1326,6 +1601,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
           widget.state.showToast('正在保存 ${prof.codeLabel} 色彩 (${(p * 100).round()}%)…', progress: p);
         },
       );
+      _recordWrittenPreset(prof.codeLabel);
 
       // 2/3: Push updated ASCII camera name list (Z30/CAM_NAMES.TXT, kind=3)
       widget.state.showToast('正在同步相机名称 CAM_NAMES.TXT…', progress: 0.82);
@@ -1794,6 +2070,8 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                       ),
                     ),
                     const SizedBox(height: 8),
+                    _buildSampleStrip(mobile: false),
+                    const SizedBox(height: 8),
                     Center(
                       child: PreviewCompareBar(
                         mode: _compareMode,
@@ -1925,17 +2203,27 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                                                 top: 4,
                                                 right: 4,
                                                 child: Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                                   decoration: BoxDecoration(
-                                                    color: const Color(0xBA0D0E10),
-                                                    borderRadius: BorderRadius.circular(3),
+                                                    color: _writtenSlotByPresetId.containsKey(p.id)
+                                                        ? const Color(0xE610B981)
+                                                        : const Color(0xBA0D0E10),
+                                                    borderRadius: BorderRadius.circular(4),
                                                   ),
                                                   child: Text(
-                                                    badgeText,
+                                                    _writtenSlotByPresetId.containsKey(p.id)
+                                                        ? '已写 ${_writtenSlotByPresetId[p.id]}'
+                                                        : badgeText,
+                                                    maxLines: 1,
                                                     style: TextStyle(
                                                       fontSize: 8.5,
+                                                      fontWeight: _writtenSlotByPresetId.containsKey(p.id)
+                                                          ? FontWeight.w700
+                                                          : FontWeight.w500,
                                                       fontFamily: 'JetBrainsMono',
-                                                      color: badgeColor,
+                                                      color: _writtenSlotByPresetId.containsKey(p.id)
+                                                          ? Colors.white
+                                                          : badgeColor,
                                                     ),
                                                   ),
                                                 ),
@@ -2026,6 +2314,14 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                       loading: Platform.isAndroid && _busy,
                       onPressed: _busy || !_hasWritablePreset ? null : _pushWifi,
                     ),
+                    if ((slots.length >= _selectedSlot && slots[_selectedSlot - 1].exists) ||
+                        _writtenSlotByPresetId.values.contains(_slotCode(_selectedSlot)))
+                      GlassButton(
+                        label: '删除此槽',
+                        icon: Icons.delete_outline_rounded,
+                        compact: true,
+                        onPressed: _busy ? null : () => _confirmDeleteSlot(_selectedSlot),
+                      ),
                     if (!_isCloud && _activePreset?.kind == _PresetKind.filmCube) ...[
                       GlassCapsule(
                         label: 'DLTP v5 (16.5M·推荐)',
@@ -2074,43 +2370,59 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                         : (info!.bytes >= 1048576
                             ? '${(info.bytes / 1048576).toStringAsFixed(0)}M'
                             : '${info.bytes}B');
-                    return SpringPress(
-                      pressedScale: 0.95,
-                      onTap: () => setState(() => _selectedSlot = slotNum),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          color: active ? HaloColors.tealSoftBg : HaloColors.surfaceSunken,
-                          border: Border.all(
-                            color: active ? HaloColors.teal.withValues(alpha: 0.65) : HaloColors.hairline,
-                            width: active ? 1.2 : 1.0,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Row(
-                              children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: BoxDecoration(shape: BoxShape.circle, color: exists ? HaloColors.ok : HaloColors.inkMuted),
-                                ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  '$prefix${slotNum.toString().padLeft(2, '0')}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: active ? HaloColors.tealBright : HaloColors.ink,
-                                  ),
-                                ),
-                              ],
+                    Widget buildTile({bool highlightDrop = false}) => Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            color: highlightDrop
+                                ? HaloColors.tealSoftBg.withValues(alpha: 0.9)
+                                : (active ? HaloColors.tealSoftBg : HaloColors.surfaceSunken),
+                            border: Border.all(
+                              color: highlightDrop
+                                  ? HaloColors.tealBright
+                                  : (active ? HaloColors.teal.withValues(alpha: 0.65) : HaloColors.hairline),
+                              width: (highlightDrop || active) ? 1.4 : 1.0,
                             ),
-                            Text(sizeText, style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 10, color: HaloColors.inkMuted)),
-                          ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(shape: BoxShape.circle, color: exists ? HaloColors.ok : HaloColors.inkMuted),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    '$prefix${slotNum.toString().padLeft(2, '0')}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: active ? HaloColors.tealBright : HaloColors.ink,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Text(sizeText, style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 10, color: HaloColors.inkMuted)),
+                            ],
+                          ),
+                        );
+                    return DragTarget<int>(
+                      onAcceptWithDetails: (d) => _swapSlots(d.data, slotNum),
+                      builder: (_, cand, __) => LongPressDraggable<int>(
+                        data: slotNum,
+                        feedback: Material(
+                          color: Colors.transparent,
+                          child: SizedBox(width: 96, height: 52, child: buildTile(highlightDrop: true)),
+                        ),
+                        childWhenDragging: Opacity(opacity: 0.35, child: buildTile()),
+                        child: SpringPress(
+                          pressedScale: 0.95,
+                          onTap: () => setState(() => _selectedSlot = slotNum),
+                          child: buildTile(highlightDrop: cand.isNotEmpty),
                         ),
                       ),
                     );
@@ -2241,39 +2553,56 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
               final slotNum = activeGroup * CameraSimConstants.groupSize + idx + 1;
               final item = _simProfiles[groupOffset + slotNum - 1];
               final active = _selectedSlot == slotNum;
-              return GestureDetector(
-                onTap: () => setState(() => _selectedSlot = slotNum),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: active ? t.accent.withValues(alpha: 0.22) : t.glassFillSunken,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: active ? t.accent : t.borderTop, width: active ? 1.3 : 1),
+              Widget buildCard({bool dropTarget = false}) => AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: dropTarget
+                          ? t.accent.withValues(alpha: 0.34)
+                          : (active ? t.accent.withValues(alpha: 0.22) : t.glassFillSunken),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: (active || dropTarget) ? t.accent : t.borderTop,
+                        width: (active || dropTarget) ? 1.4 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${item.codeLabel} ${item.zhTitle}',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                            color: active ? t.accent : t.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          item.sceneTag,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: active ? t.accent.withValues(alpha: 0.9) : t.inkMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+              return DragTarget<int>(
+                onAcceptWithDetails: (d) => _swapSlots(d.data, slotNum),
+                builder: (_, cand, __) => LongPressDraggable<int>(
+                  data: slotNum,
+                  feedback: Material(
+                    color: Colors.transparent,
+                    child: SizedBox(height: 54, child: buildCard(dropTarget: true)),
                   ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${item.codeLabel} ${item.zhTitle}',
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                          color: active ? t.accent : t.ink,
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        item.sceneTag,
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: active ? t.accent.withValues(alpha: 0.9) : t.inkMuted,
-                        ),
-                      ),
-                    ],
+                  childWhenDragging: Opacity(opacity: 0.35, child: buildCard()),
+                  child: GestureDetector(
+                    onTap: () => setState(() => _selectedSlot = slotNum),
+                    child: buildCard(dropTarget: cand.isNotEmpty),
                   ),
                 ),
               );
@@ -2382,6 +2711,8 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                 ),
               ),
               const SizedBox(height: 8),
+              _buildSampleStrip(mobile: true),
+              const SizedBox(height: 8),
               Center(
                 child: PreviewCompareBar(
                   mode: _compareMode,
@@ -2446,15 +2777,29 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                 ],
               ),
               const SizedBox(height: 6),
-              SizedBox(
-                width: double.infinity,
-                child: IosGlassButton(
-                  label: '恢复原相机直出（全部撤销）',
-                  icon: Icons.layers_clear_rounded,
-                  compact: true,
-                  expanded: true,
-                  onPressed: _busy ? null : _restoreStockCameraNow,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: IosGlassButton(
+                      label: '恢复原相机直出',
+                      icon: Icons.layers_clear_rounded,
+                      compact: true,
+                      expanded: true,
+                      onPressed: _busy ? null : _restoreStockCameraNow,
+                    ),
+                  ),
+                  if (_writtenSlotByPresetId.values.contains(_slotCode(_selectedSlot)) ||
+                      widget.state.activeCard != null) ...[
+                    const SizedBox(width: 8),
+                    IosGlassButton(
+                      label: '删除此槽',
+                      icon: Icons.delete_outline_rounded,
+                      compact: true,
+                      danger: true,
+                      onPressed: _busy ? null : () => _confirmDeleteSlot(_selectedSlot),
+                    ),
+                  ],
+                ],
               ),
             ],
           ),
@@ -2824,9 +3169,30 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                                             alignment: Alignment.center,
                                             child: Icon(Icons.palette_outlined, size: 18, color: t.inkMuted),
                                           ),
+                                    if (_writtenSlotByPresetId.containsKey(p.id))
+                                      Positioned(
+                                        top: 4,
+                                        right: 4,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xE610B981),
+                                            borderRadius: BorderRadius.circular(5),
+                                          ),
+                                          child: Text(
+                                            '已写 ${_writtenSlotByPresetId[p.id]}',
+                                            maxLines: 1,
+                                            style: const TextStyle(
+                                              fontSize: 8.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     Positioned(
                                       top: 4,
-                                      right: 4,
+                                      left: 4,
                                       child: GestureDetector(
                                         behavior: HitTestBehavior.opaque,
                                         onTap: () => _showPresetDetailSheet(p),

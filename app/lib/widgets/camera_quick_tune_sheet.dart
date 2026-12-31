@@ -1,17 +1,13 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:z30_ptpip/z30_ptpip.dart';
 
 import '../core/camera_sim.dart';
 import 'imenu_editor_sheet.dart';
 import 'ios_liquid_glass.dart';
+import 'mode_look_sheet.dart';
 
-/// Compact 1-row 4-capsule quick control bar embedded directly below the monitor preview
-/// on the Home (Connect) page when connected to Z30 via 5GHz STA.
-///
-/// Each capsule shows live camera state and opens a dedicated single-purpose sheet
-/// (no cluttered all-in-one drawer, no film-burn clutter, no redundant AI toggles).
+/// Liquid-glass 2x2 Bento quick control grid + 1 "机身操控工坊" entry bar embedded below
+/// the monitor preview on the Home (Connect) page when connected to Z30.
 class HomeQuickCapsulesBar extends StatefulWidget {
   const HomeQuickCapsulesBar({super.key, required this.staClient});
 
@@ -36,6 +32,7 @@ class _HomeQuickCapsulesBarState extends State<HomeQuickCapsulesBar> {
   int _fn2Bind = 0; // 0..6
   int _fnSceneW0 = 0;
   int _fnSceneW1 = 0;
+  ModeLookState? _modeLook;
 
   @override
   void initState() {
@@ -54,23 +51,30 @@ class _HomeQuickCapsulesBarState extends State<HomeQuickCapsulesBar> {
   Future<void> _refresh() async {
     try {
       final p = await widget.staClient.getCameraParams();
-      if (!mounted || p.isEmpty) return;
+      ModeLookState? ml;
+      try {
+        ml = await widget.staClient.getModeLookState();
+      } catch (_) {}
+      if (!mounted) return;
       setState(() {
-        _toneMode = (p['tone_mode'] ?? 0).clamp(0, 2);
-        _livePhoto = (p['live_photo'] ?? 0).clamp(0, 1);
-        _activeCamId = (p['active_cam_id'] ?? 0).clamp(0, 64);
-        _lutSlot = (p['lut_slot'] ?? 0).clamp(0, 32);
-        _lutStrengthIdx = (p['lut_strength_idx'] ?? 0).clamp(0, 9);
-        _fn1Bind = (p['fn1_bind'] ?? 0).clamp(0, 6);
-        _fn2Bind = (p['fn2_bind'] ?? 0).clamp(0, 6);
-        _fnSceneW0 = p['fn_scene_word0'] ?? 0;
-        _fnSceneW1 = p['fn_scene_word1'] ?? 0;
-        _loaded = true;
+        if (p.isNotEmpty) {
+          _toneMode = (p['tone_mode'] ?? 0).clamp(0, 2);
+          _livePhoto = (p['live_photo'] ?? 0).clamp(0, 1);
+          _activeCamId = (p['active_cam_id'] ?? 0).clamp(0, 64);
+          _lutSlot = (p['lut_slot'] ?? 0).clamp(0, 32);
+          _lutStrengthIdx = (p['lut_strength_idx'] ?? 0).clamp(0, 9);
+          _fn1Bind = (p['fn1_bind'] ?? 0).clamp(0, 6);
+          _fn2Bind = (p['fn2_bind'] ?? 0).clamp(0, 6);
+          _fnSceneW0 = p['fn_scene_word0'] ?? 0;
+          _fnSceneW1 = p['fn_scene_word1'] ?? 0;
+          _loaded = true;
+        }
+        _modeLook = ml;
       });
     } catch (_) {}
   }
 
-  String _camBadgeLabel() {
+  String _camBadgeValue() {
     if (_activeCamId >= 1 && _activeCamId <= 64) {
       final p = _profiles[_activeCamId - 1];
       return p.isCloud ? '云创 ${p.codeLabel}' : 'LUT ${p.codeLabel}';
@@ -78,7 +82,29 @@ class _HomeQuickCapsulesBarState extends State<HomeQuickCapsulesBar> {
     if (_lutSlot > 0) {
       return 'LUT F${_lutSlot.toString().padLeft(2, '0')}';
     }
-    return '模拟相机';
+    return '原相机';
+  }
+
+  String _camBadgeSub() {
+    if (_activeCamId >= 1 && _activeCamId <= 64) {
+      return _profiles[_activeCamId - 1].zhTitle;
+    }
+    if (_lutSlot > 0) return '独立 LUT 槽生效中';
+    return '点击切换 64 款';
+  }
+
+  String _modeLookValue() {
+    final ml = _modeLook;
+    if (ml == null) return '未启用';
+    return ml.enabled ? '已开启' : '已暂停';
+  }
+
+  String _modeLookSub() {
+    final ml = _modeLook;
+    if (ml == null) return '需 v24 固件支持';
+    const names = ['P', 'S', 'A', 'M', 'AUTO', 'SCENE', 'U1', 'U1', 'U2', 'U3', 'U2'];
+    final d = ml.currentDialMode < names.length ? names[ml.currentDialMode] : 'M';
+    return '当前拨盘 $d · 绑定';
   }
 
   Future<void> _toggleLivePhoto() async {
@@ -144,14 +170,18 @@ class _HomeQuickCapsulesBarState extends State<HomeQuickCapsulesBar> {
     setState(() => _toneMode = picked);
     final ok = await widget.staClient.setCameraParam(3, picked);
     if (!mounted) return;
-    if (ok && picked > 0) {
+    if (ok) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已设为 ${_toneLabels[picked]}：若已在录像界面，轻拨「拍照↔录像」一次即可立刻激活灰片（切回拍照自动恢复 SDR）'),
-          duration: const Duration(seconds: 4),
+          content: Text(
+            picked > 0
+                ? '已设为 ${_toneLabels[picked]}（录像模式实时生效，若需重新初始化灰片可轻拨「拍照↔录像」一次）'
+                : '已恢复 SDR 标准视频色调',
+          ),
+          duration: const Duration(seconds: 3),
         ),
       );
-    } else if (!ok) {
+    } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('切换视频色调失败，请确认相机已同步最新 WL.PATCH')),
       );
@@ -179,18 +209,29 @@ class _HomeQuickCapsulesBarState extends State<HomeQuickCapsulesBar> {
     await _refresh();
   }
 
-  Future<void> _openFnBindSheet() async {
+  Future<void> _openModeLookSheet() async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => _FnKeyBindSheet(
+      builder: (_) => ModeLookSheet(staClient: widget.staClient),
+    );
+    await _refresh();
+  }
+
+  Future<void> _openWorkshop({int initialTab = 0}) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => CameraControlsWorkshopSheet(
         staClient: widget.staClient,
+        initialTab: initialTab,
         initialFn1: _fn1Bind,
         initialFn2: _fn2Bind,
         initialSceneW0: _fnSceneW0,
         initialSceneW1: _fnSceneW1,
-        onChanged: (f1, f2, w0, w1) {
+        onFnChanged: (f1, f2, w0, w1) {
           if (!mounted) return;
           setState(() {
             _fn1Bind = f1;
@@ -204,31 +245,22 @@ class _HomeQuickCapsulesBarState extends State<HomeQuickCapsulesBar> {
     await _refresh();
   }
 
-  Future<void> _openImenuSheet() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => ImenuEditorSheet(staClient: widget.staClient),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final t = IosGlassTokens.of(context);
     final fnActive = _fn1Bind > 0 || _fn2Bind > 0;
-    final fnLabel = !fnActive
-        ? 'Fn 键'
-        : (_fn1Bind > 0 && _fn2Bind > 0
-            ? 'Fn ${_fnBindShort[_fn1Bind]}·${_fnBindShort[_fn2Bind]}'
-            : 'Fn ${_fnBindShort[_fn1Bind > 0 ? _fn1Bind : _fn2Bind]}');
+    final fnSummary = !fnActive
+        ? 'Fn1/Fn2 键位 · i 菜单两页自定义'
+        : 'Fn1 ${_fnBindShort[_fn1Bind]} · Fn2 ${_fnBindShort[_fn2Bind]} · i 菜单两页';
     final toneActive = _toneMode > 0;
     final liveActive = _livePhoto == 1;
+    final camActive = _activeCamId > 0 || _lutSlot > 0;
+    final mlActive = _modeLook?.enabled == true;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Row 1: Prominent Hero Dual Tiles — Video Tone & Live Photo
+        // 2x2 Glass Bento Grid: Video Tone / Live Photo / Sim Camera / Mode Look
         Row(
           children: [
             Expanded(
@@ -257,39 +289,82 @@ class _HomeQuickCapsulesBarState extends State<HomeQuickCapsulesBar> {
           ],
         ),
         const SizedBox(height: 10),
-        // Row 2: 3 Clean Secondary Quick Pills — Sim Cam / Fn / i-Menu 2 Pages
         Row(
           children: [
             Expanded(
-              child: _CapsulePill(
+              child: _HeroQuickTile(
                 icon: Icons.camera_roll_outlined,
-                label: _camBadgeLabel(),
-                active: _activeCamId > 0 || _lutSlot > 0,
+                title: '模拟相机',
+                value: _camBadgeValue(),
+                subtitle: _camBadgeSub(),
+                active: camActive,
                 accent: t.accent,
                 onTap: _openSimCamSheet,
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 10),
             Expanded(
-              child: _CapsulePill(
-                icon: Icons.touch_app_rounded,
-                label: fnLabel,
-                active: fnActive,
+              child: _HeroQuickTile(
+                icon: Icons.dialpad_rounded,
+                title: '模式记忆',
+                value: _modeLookValue(),
+                subtitle: _modeLookSub(),
+                active: mlActive,
                 accent: t.accent,
-                onTap: _openFnBindSheet,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _CapsulePill(
-                icon: Icons.grid_view_rounded,
-                label: 'i 键两页',
-                active: false,
-                accent: t.accent,
-                onTap: _openImenuSheet,
+                onTap: _openModeLookSheet,
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 10),
+        // 1 Unified Entry Bar: Camera Controls Workshop (Fn1/Fn2 + 2-page i-menu)
+        GestureDetector(
+          onTap: () => _openWorkshop(initialTab: 0),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              color: fnActive ? t.accent.withValues(alpha: 0.14) : t.glassFillSunken,
+              border: Border.all(
+                color: fnActive ? t.accent.withValues(alpha: 0.55) : t.borderTop,
+                width: fnActive ? 1.2 : 1.0,
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: fnActive ? t.accent.withValues(alpha: 0.22) : Colors.white.withValues(alpha: 0.06),
+                  ),
+                  child: Icon(Icons.tune_rounded, size: 18, color: fnActive ? t.accent : t.inkSecondary),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '机身操控工坊',
+                        style: TextStyle(color: t.ink, fontSize: 13.5, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        fnSummary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: fnActive ? t.accent : t.inkSecondary, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded, size: 20, color: t.inkMuted),
+              ],
+            ),
+          ),
         ),
       ],
     );
@@ -388,7 +463,7 @@ class _HeroQuickTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: active ? Colors.white : t.ink,
-                      fontSize: 15,
+                      fontSize: 14.5,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -402,58 +477,6 @@ class _HeroQuickTile extends StatelessWidget {
                     ),
                   ),
                 ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CapsulePill extends StatelessWidget {
-  const _CapsulePill({
-    required this.icon,
-    required this.label,
-    required this.active,
-    required this.accent,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool active;
-  final Color accent;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = IosGlassTokens.of(context);
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-        decoration: BoxDecoration(
-          color: active ? accent.withValues(alpha: 0.2) : t.glassFillSunken,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: active ? accent : t.borderTop, width: active ? 1.2 : 1),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 14, color: active ? accent : t.inkSecondary),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                  color: active ? accent : t.ink,
-                ),
               ),
             ),
           ],
@@ -520,7 +543,6 @@ class _SimCameraQuickSheetState extends State<_SimCameraQuickSheet> {
     if (ok || camId == 0) {
       widget.onChanged(camId, _lutStrengthIdx);
     } else if (camId >= 33 && camId <= 64) {
-      // Fallback for older firmware without param 9: switch LUT slot directly.
       await widget.staClient.setCameraParam(1, camId - 32);
       widget.onChanged(camId, _lutStrengthIdx);
     }
@@ -562,34 +584,16 @@ class _SimCameraQuickSheetState extends State<_SimCameraQuickSheet> {
               ],
             ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: IosGlassButton(
-                    label: '云创模拟 (32)',
-                    primary: !_isLutMode,
-                    compact: true,
-                    expanded: true,
-                    onPressed: () => setState(() {
-                      _isLutMode = false;
-                      _groupIdx = 0;
-                    }),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: IosGlassButton(
-                    label: 'LUT 模拟 (32)',
-                    primary: _isLutMode,
-                    compact: true,
-                    expanded: true,
-                    onPressed: () => setState(() {
-                      _isLutMode = true;
-                      _groupIdx = 0;
-                    }),
-                  ),
-                ),
+            IosGlassSegmentedControl<bool>(
+              value: _isLutMode,
+              items: const [
+                (value: false, label: '云创模拟 (32)', icon: Icons.cloud_outlined),
+                (value: true, label: 'LUT 模拟 (32)', icon: Icons.camera_roll_outlined),
               ],
+              onChanged: (v) => setState(() {
+                _isLutMode = v;
+                _groupIdx = 0;
+              }),
             ),
             const SizedBox(height: 10),
             SingleChildScrollView(
@@ -694,253 +698,26 @@ class _SimCameraQuickSheetState extends State<_SimCameraQuickSheet> {
               const SizedBox(height: 10),
               Row(
                 children: [
-                  Text('LUT 浓度 ${(10 - _lutStrengthIdx) * 10}%', style: TextStyle(color: t.inkSecondary, fontSize: 12, fontWeight: FontWeight.w600)),
-                  Expanded(
-                    child: Slider(
-                      value: (10 - _lutStrengthIdx).toDouble(),
-                      min: 1,
-                      max: 10,
-                      divisions: 9,
-                      activeColor: t.accent,
-                      onChanged: (v) => setState(() => _lutStrengthIdx = (10 - v.round()).clamp(0, 9)),
-                      onChangeEnd: (_) {
-                        widget.staClient.setCameraParam(2, _lutStrengthIdx);
-                        widget.onChanged(_activeCamId, _lutStrengthIdx);
-                      },
-                    ),
-                  ),
+                  Text('LUT 浓度', style: TextStyle(color: t.inkSecondary, fontSize: 12, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  Text('${(10 - _lutStrengthIdx) * 10}%', style: TextStyle(color: t.accent, fontSize: 12.5, fontWeight: FontWeight.w700)),
                 ],
+              ),
+              const SizedBox(height: 4),
+              IosGlassSlider(
+                value: (10 - _lutStrengthIdx).toDouble(),
+                min: 1,
+                max: 10,
+                divisions: 9,
+                activeColor: t.accent,
+                onChanged: (v) => setState(() => _lutStrengthIdx = (10 - v.round()).clamp(0, 9)),
+                onChangeEnd: (_) {
+                  widget.staClient.setCameraParam(2, _lutStrengthIdx);
+                  widget.onChanged(_activeCamId, _lutStrengthIdx);
+                },
               ),
             ],
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Dedicated Fn1 / Fn2 physical button binding sheet (7 modes + human-readable portrait recipe).
-class _FnKeyBindSheet extends StatefulWidget {
-  const _FnKeyBindSheet({
-    required this.staClient,
-    required this.initialFn1,
-    required this.initialFn2,
-    required this.initialSceneW0,
-    required this.initialSceneW1,
-    required this.onChanged,
-  });
-
-  final PtpIpClient staClient;
-  final int initialFn1;
-  final int initialFn2;
-  final int initialSceneW0;
-  final int initialSceneW1;
-  final void Function(int fn1, int fn2, int w0, int w1) onChanged;
-
-  @override
-  State<_FnKeyBindSheet> createState() => _FnKeyBindSheetState();
-}
-
-class _FnKeyBindSheetState extends State<_FnKeyBindSheet> {
-  static const _fnBindOptions = [
-    '原厂/无',
-    '模拟相机双排条',
-    '实况照片开关',
-    '视频色调循环',
-    '一键人像',
-    '高光斑马线',
-    '星空夜景提亮',
-  ];
-  static final List<CameraSimProfile> _lutProfiles =
-      CameraSimCodec.createFactoryProfiles().sublist(CameraSimConstants.filmStart);
-
-  late int _fn1;
-  late int _fn2;
-  late int _fnLutSlot; // 1..32
-  late int _fnStrIdx; // 0..9
-  late bool _fnAfEnable;
-  late int _fnAfCode;
-
-  @override
-  void initState() {
-    super.initState();
-    _fn1 = widget.initialFn1;
-    _fn2 = widget.initialFn2;
-    final w0 = widget.initialSceneW0;
-    final w1 = widget.initialSceneW1;
-    _fnLutSlot = w0 != 0 ? (w0 & 0xFF).clamp(1, 32) : 1;
-    _fnStrIdx = w0 != 0 ? ((w0 >> 8) & 0xFF).clamp(0, 9) : 2;
-    _fnAfEnable = w0 != 0 ? (((w0 >> 16) & 0xFF) != 0) : true;
-    _fnAfCode = w1 != 0 ? ((w1 & 0xFF) * 100 + ((w1 >> 8) & 0xFF)) : 601;
-  }
-
-  Future<void> _bind(int btn, int mode) async {
-    final paramId = btn == 1 ? 16 : 17;
-    final ok = await widget.staClient.setCameraParam(paramId, mode);
-    if (!mounted) return;
-    if (ok) {
-      setState(() {
-        if (btn == 1) {
-          _fn1 = mode;
-        } else {
-          _fn2 = mode;
-        }
-      });
-      widget.onChanged(_fn1, _fn2, widget.initialSceneW0, widget.initialSceneW1);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 2),
-          content: Text('已将机身 Fn$btn 键绑定为：${_fnBindOptions[mode]}（已写盘生效）'),
-        ),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('绑定失败：请确认相机已同步最新 WL.PATCH')),
-      );
-    }
-  }
-
-  Future<void> _savePortraitRecipe() async {
-    final w0 = (_fnLutSlot & 0xFF) |
-        ((_fnStrIdx & 0xFF) << 8) |
-        ((_fnAfEnable ? 1 : 0) << 16) |
-        (1 << 24);
-    final base = _fnAfCode ~/ 100;
-    final sub = _fnAfCode % 100;
-    final w1 = (base & 0xFF) | ((sub & 0xFF) << 8) | (1 << 16) | (1 << 24);
-    final bd = ByteData(8)
-      ..setUint32(0, w0, Endian.little)
-      ..setUint32(4, w1, Endian.little);
-    final ok = await widget.staClient.setCameraParam(14, w0, extra: bd.buffer.asUint8List());
-    if (!mounted) return;
-    if (ok) widget.onChanged(_fn1, _fn2, w0, w1);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(ok ? '已保存一键人像配方到相机' : '保存失败')),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = IosGlassTokens.of(context);
-    final showPortraitRecipe = _fn1 == 4 || _fn2 == 4;
-
-    return SafeArea(
-      child: Container(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.8),
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-        decoration: BoxDecoration(
-          color: t.glassFillStrong,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(child: Container(width: 38, height: 4, decoration: BoxDecoration(color: t.inkMuted, borderRadius: BorderRadius.circular(2)))),
-              const SizedBox(height: 12),
-              Text('机身实体 Fn1 / Fn2 键绑定', style: TextStyle(color: t.ink, fontSize: 16, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 4),
-              Text('推荐将 Fn 键绑定「模拟相机双排条」：单击直接弹出云创+LUT 64款双滚轮条，选完按 OK 或半按快门退出', style: TextStyle(color: t.inkSecondary, fontSize: 11.5, height: 1.35)),
-              const SizedBox(height: 14),
-              Text('Fn1 键', style: TextStyle(color: t.ink, fontSize: 13, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (var i = 0; i < _fnBindOptions.length; i++)
-                    IosGlassChip(
-                      label: _fnBindOptions[i],
-                      selected: _fn1 == i,
-                      onTap: () => _bind(1, i),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Text('Fn2 键', style: TextStyle(color: t.ink, fontSize: 13, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (var i = 0; i < _fnBindOptions.length; i++)
-                    IosGlassChip(
-                      label: _fnBindOptions[i],
-                      selected: _fn2 == i,
-                      onTap: () => _bind(2, i),
-                    ),
-                ],
-              ),
-              if (showPortraitRecipe) ...[
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: t.glassFillSunken,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: t.borderTop),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('一键人像配方设置', style: TextStyle(color: t.ink, fontSize: 13.5, fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<int>(
-                        initialValue: _fnLutSlot.clamp(1, 32),
-                        decoration: const InputDecoration(
-                          labelText: '人像 LUT 预设',
-                          isDense: true,
-                        ),
-                        items: [
-                          for (final p in _lutProfiles)
-                            DropdownMenuItem(
-                              value: p.lutSlot,
-                              child: Text('${p.codeLabel} ${p.zhTitle} (${p.name})', style: const TextStyle(fontSize: 13)),
-                            ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _fnLutSlot = v);
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Text('人像 LUT 浓度 ${(10 - _fnStrIdx) * 10}%', style: TextStyle(color: t.inkSecondary, fontSize: 12)),
-                          Expanded(
-                            child: Slider(
-                              value: (10 - _fnStrIdx).toDouble(),
-                              min: 1,
-                              max: 10,
-                              divisions: 9,
-                              activeColor: t.accent,
-                              onChanged: (v) => setState(() => _fnStrIdx = (10 - v.round()).clamp(0, 9)),
-                            ),
-                          ),
-                        ],
-                      ),
-                      CheckboxListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text('同步切换至人物自动区域 AF', style: TextStyle(color: t.ink, fontSize: 12.5)),
-                        value: _fnAfEnable,
-                        onChanged: (v) => setState(() => _fnAfEnable = v ?? true),
-                      ),
-                      const SizedBox(height: 6),
-                      SizedBox(
-                        width: double.infinity,
-                        child: IosGlassButton(
-                          label: '保存一键人像配方到相机',
-                          primary: true,
-                          expanded: true,
-                          onPressed: _savePortraitRecipe,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ),
         ),
       ),
     );

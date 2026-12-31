@@ -57,6 +57,225 @@ class PtpObjectInfo {
       filename.toLowerCase().endsWith('.mp4');
 }
 
+class UProfileRecipe {
+  const UProfileRecipe({
+    this.enabled = false,
+    this.focusMode = 0,
+    this.afArea = 0,
+    this.releaseMode = 0,
+    this.silentPhoto = 0,
+    this.metering = 0,
+    this.autoIso = 0,
+    this.adl = 0,
+    this.quality = 0,
+    this.wb = 0,
+    this.skin = 0,
+    this.soft = 0,
+    this.grain = 0,
+    this.hintBaseMode = 0,
+    this.presetId = 0,
+  });
+
+  final bool enabled;
+  final int focusMode;   // 0=keep, 1=AF-S, 2=AF-C, 3=AF-A, 4=MF
+  final int afArea;      // 0=keep, 1=Single(100), 2=Dynamic(200), 3=WideS(300), 4=WideL(400), 5=WideL-P(401), 6=WideL-A(402), 7=Auto(600), 8=Auto-P(601), 9=Auto-A(602)
+  final int releaseMode; // 0=keep, 1=S, 2=CL, 3=CH, 4=CH+, 5=Timer
+  final int silentPhoto; // 0=keep, 1=OFF, 2=ON
+  final int metering;    // 0=keep, 1=Matrix, 2=Center, 3=Spot, 4=Highlight
+  final int autoIso;     // 0=keep, 1=OFF, 2=ON
+  final int adl;         // 0=keep, 1=OFF, 2=Auto, 3=Low, 4=Normal, 5=High, 6=ExtraHigh
+  final int quality;     // 0=keep, 1=JPG Fine, 2=JPG Norm, 3=RAW, 4=RAW+Fine, 5=RAW+Norm
+  final int wb;          // 0=keep, 1=Auto, 2=NatAuto, 3=Sun, 4=Cloud, 5=Shade, 6=Incand, 7=Fluor
+  final int skin;        // 0=keep, 1=OFF, 2=Low, 3=Mid, 4=High
+  final int soft;        // 0=keep, 1=OFF, 2..4=White L/M/H, 5..7=Black L/M/H
+  final int grain;       // 0=keep, 1=OFF, 2=FUJI400, 3=HP5, 4=TRIX400, 5=CINE500
+  final int hintBaseMode; // 0=none, 1=P, 2=S, 3=A, 4=M
+  final int presetId;
+
+  bool get isEmpty =>
+      !enabled &&
+      focusMode == 0 &&
+      afArea == 0 &&
+      releaseMode == 0 &&
+      silentPhoto == 0 &&
+      metering == 0 &&
+      autoIso == 0 &&
+      adl == 0 &&
+      quality == 0 &&
+      wb == 0 &&
+      skin == 0 &&
+      soft == 0 &&
+      grain == 0;
+
+  UProfileRecipe copyWith({
+    bool? enabled,
+    int? focusMode,
+    int? afArea,
+    int? releaseMode,
+    int? silentPhoto,
+    int? metering,
+    int? autoIso,
+    int? adl,
+    int? quality,
+    int? wb,
+    int? skin,
+    int? soft,
+    int? grain,
+    int? hintBaseMode,
+    int? presetId,
+  }) =>
+      UProfileRecipe(
+        enabled: enabled ?? this.enabled,
+        focusMode: focusMode ?? this.focusMode,
+        afArea: afArea ?? this.afArea,
+        releaseMode: releaseMode ?? this.releaseMode,
+        silentPhoto: silentPhoto ?? this.silentPhoto,
+        metering: metering ?? this.metering,
+        autoIso: autoIso ?? this.autoIso,
+        adl: adl ?? this.adl,
+        quality: quality ?? this.quality,
+        wb: wb ?? this.wb,
+        skin: skin ?? this.skin,
+        soft: soft ?? this.soft,
+        grain: grain ?? this.grain,
+        hintBaseMode: hintBaseMode ?? this.hintBaseMode,
+        presetId: presetId ?? this.presetId,
+      );
+
+  List<int> toWords() => [
+        (focusMode & 0xFF) |
+            ((afArea & 0xFF) << 8) |
+            ((releaseMode & 0xFF) << 16) |
+            ((silentPhoto & 0xFF) << 24),
+        (metering & 0xFF) |
+            ((autoIso & 0xFF) << 8) |
+            ((adl & 0xFF) << 16) |
+            ((quality & 0xFF) << 24),
+        (wb & 0xFF) |
+            ((skin & 0xFF) << 8) |
+            ((soft & 0xFF) << 16) |
+            ((grain & 0xFF) << 24),
+        (enabled ? 1 : 0) |
+            ((hintBaseMode & 0xFF) << 8) |
+            ((presetId & 0xFF) << 16),
+      ];
+
+  static UProfileRecipe fromWords(int p0, int p1, int p2, int p3) => UProfileRecipe(
+        enabled: (p3 & 1) != 0,
+        focusMode: p0 & 0xFF,
+        afArea: (p0 >> 8) & 0xFF,
+        releaseMode: (p0 >> 16) & 0xFF,
+        silentPhoto: (p0 >> 24) & 0xFF,
+        metering: p1 & 0xFF,
+        autoIso: (p1 >> 8) & 0xFF,
+        adl: (p1 >> 16) & 0xFF,
+        quality: (p1 >> 24) & 0xFF,
+        wb: p2 & 0xFF,
+        skin: (p2 >> 8) & 0xFF,
+        soft: (p2 >> 16) & 0xFF,
+        grain: (p2 >> 24) & 0xFF,
+        hintBaseMode: (p3 >> 8) & 0xFF,
+        presetId: (p3 >> 16) & 0xFF,
+      );
+}
+
+class ModeLookState {
+  ModeLookState({
+    required this.enabled,
+    required this.currentDialMode,
+    required this.poseStyleFlags,
+    required this.slots,
+    required this.camIds,
+    List<UProfileRecipe>? uProfiles,
+    this.hasUProfiles = false,
+  }) : uProfiles = uProfiles ?? const [UProfileRecipe(), UProfileRecipe(), UProfileRecipe()];
+
+  final bool enabled;
+  final int currentDialMode;
+  final int poseStyleFlags;
+  final List<int> slots; // 11 x 29-bit filter words
+  final List<int> camIds; // 11 x u8 (0=standalone, 1..64=simulated cam id+1)
+  final List<UProfileRecipe> uProfiles; // 3 x U1/U2/U3 shooting recipes
+  final bool hasUProfiles;
+
+  static const List<int> poseScalePcts = [
+    100, 115, 85,
+    70, 75, 80, 90, 95, 105, 110, 120, 125, 130,
+  ];
+  static const List<int> poseScaleSortedPcts = [
+    70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130,
+  ];
+  static const int poseScaleMaxIdx = 12;
+
+  static int scaleIdxForPct(int pct) {
+    final idx = poseScalePcts.indexOf(pct);
+    return idx >= 0 ? idx : 0;
+  }
+
+  bool get poseMirror => (poseStyleFlags & 1) != 0;
+  int get poseColorIdx => (poseStyleFlags >> 1) & 3;
+  int get poseScaleIdx {
+    final v = (poseStyleFlags >> 3) & 0x1F;
+    return v > poseScaleMaxIdx ? 0 : v;
+  }
+  int get poseScalePct => poseScalePcts[poseScaleIdx];
+
+  static ModeLookState fromBytes(Uint8List raw) {
+    if (raw.length < 64) {
+      throw ArgumentError('ModeLookState requires at least 64 bytes, got ${raw.length}');
+    }
+    final bd = ByteData.sublistView(raw, 0, raw.length);
+    final slots = List<int>.generate(11, (i) => bd.getUint32(4 + i * 4, Endian.little));
+    final camIds = List<int>.generate(11, (i) => raw[48 + i]);
+    final hasU = raw.length >= 112;
+    final uProfiles = hasU
+        ? List<UProfileRecipe>.generate(3, (u) {
+            final off = 64 + u * 16;
+            return UProfileRecipe.fromWords(
+              bd.getUint32(off, Endian.little),
+              bd.getUint32(off + 4, Endian.little),
+              bd.getUint32(off + 8, Endian.little),
+              bd.getUint32(off + 12, Endian.little),
+            );
+          })
+        : const [UProfileRecipe(), UProfileRecipe(), UProfileRecipe()];
+    return ModeLookState(
+      enabled: raw[0] != 0,
+      currentDialMode: raw[1],
+      poseStyleFlags: raw[2] & 0xFF,
+      slots: slots,
+      camIds: camIds,
+      uProfiles: uProfiles,
+      hasUProfiles: hasU,
+    );
+  }
+
+  Uint8List toBytes({bool includeUProfiles = false}) {
+    final withU = includeUProfiles || hasUProfiles;
+    final out = Uint8List(withU ? 112 : 64);
+    final bd = ByteData.sublistView(out);
+    out[0] = enabled ? 1 : 0;
+    out[1] = currentDialMode & 0xFF;
+    out[2] = poseStyleFlags & 0xFF;
+    for (var i = 0; i < 11 && i < slots.length; i++) {
+      bd.setUint32(4 + i * 4, slots[i] & 0x1FFFFFFF, Endian.little);
+    }
+    for (var i = 0; i < 11 && i < camIds.length; i++) {
+      out[48 + i] = camIds[i] & 0xFF;
+    }
+    if (withU) {
+      for (var u = 0; u < 3 && u < uProfiles.length; u++) {
+        final w = uProfiles[u].toWords();
+        final off = 64 + u * 16;
+        for (var k = 0; k < 4; k++) {
+          bd.setUint32(off + k * 4, w[k], Endian.little);
+        }
+      }
+    }
+    return out;
+  }
+}
+
 class _FrameReader {
   _FrameReader(this._socket) {
     _sub = _socket.listen(
@@ -1110,6 +1329,114 @@ class PtpIpClient {
       cmdTimeout: cmdTimeout ?? const Duration(seconds: 5),
     );
     return res.responseCode == PtpResponseCode.ok;
+  }
+
+  /// Atomically deletes a Cloud Color (kind=1) or Photo LUT (kind=2) slot (1..32) via 0x9F8C.
+  Future<bool> deleteSlot({
+    required int kind,
+    required int slot,
+    Duration? cmdTimeout,
+  }) async {
+    final res = await command(
+      WlExtOp.slotOp,
+      params: [WlSlotOp.delete, kind, slot, 0],
+      cmdTimeout: cmdTimeout ?? const Duration(seconds: 6),
+    );
+    return res.responseCode == PtpResponseCode.ok;
+  }
+
+  /// Atomically swaps/moves two Cloud Color (kind=1) or Photo LUT (kind=2) slots (1..32) via 0x9F8C.
+  Future<bool> swapSlots({
+    required int kind,
+    required int slotA,
+    required int slotB,
+    Duration? cmdTimeout,
+  }) async {
+    final res = await command(
+      WlExtOp.slotOp,
+      params: [WlSlotOp.swap, kind, slotA, slotB],
+      cmdTimeout: cmdTimeout ?? const Duration(seconds: 8),
+    );
+    return res.responseCode == PtpResponseCode.ok;
+  }
+
+  /// Reads the 64-byte mode-look memory & pose-style state via 0x9F8D.
+  /// Returns null on legacy firmware (<= v23) that does not support 0x9F8D.
+  Future<ModeLookState?> getModeLookState({Duration? cmdTimeout}) async {
+    final res = await command(
+      WlExtOp.modeLookGet,
+      cmdTimeout: cmdTimeout ?? const Duration(seconds: 4),
+    );
+    if (res.responseCode != PtpResponseCode.ok || res.data.length < 64) return null;
+    return ModeLookState.fromBytes(res.data);
+  }
+
+  /// Enables/disables mode-look memory (param_id = 19).
+  Future<bool> setModeLookEnabled(bool enabled, {Duration? cmdTimeout}) =>
+      setCameraParam(19, enabled ? 1 : 0, cmdTimeout: cmdTimeout);
+
+  /// Binds a dial mode (0..10, != 4) to a HaloLab simulated camera (0=standalone, 1..64=cam_id+1)
+  /// with optional 29-bit filter snapshot word (param_id = 20).
+  Future<bool> setModeLookSlot(
+    int dialMode,
+    int camId, {
+    int? filterWord,
+    Duration? cmdTimeout,
+  }) {
+    final value = (dialMode & 0xFF) | ((camId & 0xFF) << 8);
+    Uint8List? extra;
+    if (filterWord != null) {
+      final bd = ByteData(8)
+        ..setUint32(0, filterWord & 0x1FFFFFFF, Endian.little)
+        ..setUint32(4, 0, Endian.little);
+      extra = bd.buffer.asUint8List();
+    }
+    return setCameraParam(20, value, extra: extra, cmdTimeout: cmdTimeout);
+  }
+
+  /// Sets live pose-guide style flags (param_id = 21: mirror, color 0..3, scale 0..12 = 70%..130%).
+  Future<bool> setPoseStyle({
+    required bool mirror,
+    required int colorIdx,
+    required int scaleIdx,
+    Duration? cmdTimeout,
+  }) {
+    final s = scaleIdx.clamp(0, ModeLookState.poseScaleMaxIdx);
+    final c = colorIdx.clamp(0, 3);
+    final flags = (mirror ? 1 : 0) | (c << 1) | (s << 3);
+    return setCameraParam(21, flags, cmdTimeout: cmdTimeout);
+  }
+
+  /// Writes a full U1/U2/U3 custom shooting profile (uIndex: 0=U1, 1=U2, 2=U3) via param_id 22 + 23.
+  /// Pass camId=0xFF to keep the existing simulated camera binding, or 0..64 to update it together.
+  Future<bool> setUProfile(
+    int uIndex,
+    UProfileRecipe recipe, {
+    int camId = 0xFF,
+    bool applyNow = true,
+    Duration? cmdTimeout,
+  }) async {
+    if (uIndex < 0 || uIndex > 2) return false;
+    final w = recipe.toWords();
+    final loExtra = ByteData(8)
+      ..setUint32(0, w[0], Endian.little)
+      ..setUint32(4, w[1], Endian.little);
+    final okLo = await setCameraParam(
+      22,
+      (uIndex & 0xFF) | ((camId & 0xFF) << 8),
+      extra: loExtra.buffer.asUint8List(),
+      cmdTimeout: cmdTimeout,
+    );
+    if (!okLo) return false;
+    final hiExtra = ByteData(8)
+      ..setUint32(0, w[2], Endian.little)
+      ..setUint32(4, w[3], Endian.little);
+    return setCameraParam(
+      23,
+      (uIndex & 0xFF) | ((applyNow ? 1 : 0) << 8),
+      extra: hiExtra.buffer.asUint8List(),
+      cmdTimeout: cmdTimeout,
+    );
   }
 
   /// Writes `bytes` to the camera SD card via `0x9FF2~0x9FF4` (resident) or `0x9F81~0x9F83` (ext).

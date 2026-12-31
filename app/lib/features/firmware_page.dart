@@ -27,7 +27,7 @@ class _FirmwarePageState extends State<FirmwarePage> {
   bool _isLoaderBin = false;
   double _progress = 0;
   bool _busy = false;
-  String _status = '选择本地 WL.PATCH（日常热更新）或 EG209020.BIN（首刷 Loader v2.5）校验并写入。';
+  String _status = '推荐固件：halolab-v25。选择本地 WL.PATCH（日常热更新）或 EG209020.BIN（首刷 Loader v2.5）校验并写入。';
 
   final _catalogUrlCtrl = TextEditingController(
     text: 'https://raw.githubusercontent.com/laoziocean-code/halolab-z30-studio/main/manifests/sample-catalog.json',
@@ -287,7 +287,7 @@ class _FirmwarePageState extends State<FirmwarePage> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'WL.PATCH 无线热更',
+                      'WL.PATCH 无线热更（推荐 halolab-v25）',
                       style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: t.ink),
                     ),
                   ),

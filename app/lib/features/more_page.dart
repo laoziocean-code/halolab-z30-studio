@@ -13,12 +13,14 @@ class MorePage extends StatelessWidget {
     required this.onOpenShutter,
     required this.onOpenFirmware,
     required this.onOpenLogs,
+    this.onOpenControlsWorkshop,
   });
 
   final StudioState state;
   final VoidCallback onOpenShutter;
   final VoidCallback onOpenFirmware;
   final VoidCallback onOpenLogs;
+  final VoidCallback? onOpenControlsWorkshop;
 
   @override
   Widget build(BuildContext context) {
@@ -101,6 +103,16 @@ class MorePage extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Column(
             children: [
+              if (onOpenControlsWorkshop != null) ...[
+                _MoreMenuRow(
+                  icon: Icons.tune_rounded,
+                  iconColor: const Color(0xFFF5A623),
+                  title: '机身操控工坊',
+                  subtitle: 'Fn1/Fn2 实体键绑定与机内 i 菜单两页可视化定制',
+                  onTap: onOpenControlsWorkshop!,
+                ),
+                Divider(height: 1, indent: 64, endIndent: 16, color: t.borderBottom),
+              ],
               _MoreMenuRow(
                 icon: Icons.graphic_eq_rounded,
                 iconColor: t.accent,

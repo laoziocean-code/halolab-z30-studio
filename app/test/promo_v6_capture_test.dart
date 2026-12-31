@@ -102,7 +102,7 @@ void main() {
     await _capture(tester, key, 'm02_transfer_light.png');
 
     // 3. Latest 64 Simulated Cameras + Split Preview
-    await tester.tap(find.text('模拟相机'));
+    await tester.tap(find.text('模拟相机').first);
     await _waitReal(tester, rounds: 5, waitMs: 550);
     await _capture(tester, key, 'm03_camera_cloud_light.png');
 
@@ -212,7 +212,7 @@ void main() {
     }
     await _capture(tester, key, 'd01_cull_dark.png', ratio: 1.5);
 
-    await tester.tap(find.text('模拟相机'));
+    await tester.tap(find.text('模拟相机').first);
     await _waitReal(tester, rounds: 5, waitMs: 600);
     final filmBtn = find.textContaining('F01');
     if (filmBtn.evaluate().isNotEmpty) {

@@ -218,7 +218,7 @@ class _ConnectPageState extends State<ConnectPage> {
       final bytes = Uint8List.fromList(utf8.encode(conf));
       await widget.state.client!.writeExtFile(WlExtKind.staWifiConf, 0, bytes);
       widget.state.log('已写入 A:\\Z30\\STA_WIFI.CONF (${bytes.length} B)');
-      widget.state.showToast('已写入 STA_WIFI.CONF 到相机 SD 卡');
+      widget.state.showToast('已保存 STA_WIFI.CONF 到相机！请重启相机后切回尝试 5G STA 连接');
     } catch (e) {
       widget.state.showToast('写入 STA_WIFI.CONF 失败：$e', isError: true);
     } finally {
@@ -801,13 +801,15 @@ class _ConnectPageState extends State<ConnectPage> {
                     const SizedBox(height: 12),
                     methodCard(
                       icon: Icons.bolt_rounded,
-                      title: '1. 5GHz 个人热点直连（STA）',
+                      title: '1. 5GHz 个人热点直连（STA · 首次 5 步配网）',
                       badge: '推荐 · 极速',
                       badgeColor: t.accent,
                       steps: const [
-                        '• 先打开手机 5GHz 个人热点（不影响手机 5G 上网）。',
-                        '• 首次使用在下方「5GHz STA 热点配置」填入热点名与密码并保存。',
-                        '• 相机开机约 3 秒自动连入，或进入回放按 i 键立即唤醒直连。',
+                        '① 先打开手机个人热点（选 5 GHz 频段、WPA2-PSK），记好 Wi-Fi 名与密码。',
+                        '② 先用 USB-C 有线直连，或连上相机自带 Nikon_Z30 热点（AP）接入 App。',
+                        '③ 打开「5 GHz STA 热点配置」，填入热点名和密码并点「一键写入相机」保存。',
+                        '④ 关闭相机电源再重新开机，让新的 Wi-Fi 配置生效。',
+                        '⑤ 保持手机 5G 热点开启，开机约 3 秒返回本页点「立即连接 Z30」（或在相机回放按 i 键秒连），以后每次开机自动 5G 极速直连。',
                       ],
                     ),
                     const SizedBox(height: 8),
@@ -1120,215 +1122,252 @@ class _ConnectPageState extends State<ConnectPage> {
       padding: iosPageScrollPadding(context),
       physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
       children: [
-        // 1. Hero Live View Monitor Card (auto 3:2 / 2:3 with manual rotation fallback)
-        IosGlassSurface(
-          radius: 24,
-          padding: const EdgeInsets.all(12),
-          highlight: _liveRunning,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    _liveRunning ? Icons.videocam_rounded : Icons.camera_alt_outlined,
-                    size: 16,
-                    color: _liveRunning ? t.ok : t.accent,
+        // 1. Live View Monitor Card: compact 1-row banner while disconnected so STA config & tutorial stay visible above the fold!
+        if (!connected)
+          IosGlassSurface(
+            radius: 20,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: t.accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(11),
                   ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      _liveRunning ? '实时取景监看' : 'Z30 无线取景器',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: t.ink),
+                  child: Icon(Icons.videocam_outlined, size: 18, color: t.accent),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Z30 无线取景器', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: t.ink)),
+                      const SizedBox(height: 1),
+                      Text(
+                        '连上相机后自动展开取景画面、快捷调参与遥控快门',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: t.inkSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IosStatusPill(label: '待连接', color: t.inkMuted, dot: false),
+              ],
+            ),
+          )
+        else
+          IosGlassSurface(
+            radius: 24,
+            padding: const EdgeInsets.all(12),
+            highlight: _liveRunning,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      _liveRunning ? Icons.videocam_rounded : Icons.camera_alt_outlined,
+                      size: 16,
+                      color: _liveRunning ? t.ok : t.accent,
                     ),
-                  ),
-                  if (_liveRunning)
-                    ValueListenableBuilder<double>(
-                      valueListenable: _liveFpsNotifier,
-                      builder: (_, fps, __) => IosStatusPill(
-                        label: fps > 0 ? '${fps.toStringAsFixed(0)} FPS' : 'LIVE',
-                        color: t.ok,
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        _liveRunning ? '实时取景监看' : 'Z30 无线取景器',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: t.ink),
                       ),
                     ),
+                    if (_liveRunning)
+                      ValueListenableBuilder<double>(
+                        valueListenable: _liveFpsNotifier,
+                        builder: (_, fps, __) => IosStatusPill(
+                          label: fps > 0 ? '${fps.toStringAsFixed(0)} FPS' : 'LIVE',
+                          color: t.ok,
+                        ),
+                      ),
+                  ],
+                ),
+                if (_liveRunning) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      if (s.isStaConnected && s.staClient != null) ...[
+                        IosGlassChip(
+                          label: s.staClient!.liveViewModeHint,
+                          selected: s.staClient!.autoFallbackToMirror,
+                          onTap: () => setState(() {
+                            s.staClient!.autoFallbackToMirror = false;
+                          }),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      if (s.isStaConnected && s.staClient != null && !s.staClient!.isUsingJpegLiveView) ...[
+                        IosGlassChip(
+                          label: switch (s.staClient!.liveViewScale) {
+                            3 => '极速',
+                            1 => '高清',
+                            _ => '流畅',
+                          },
+                          selected: s.staClient!.liveViewScale == 1,
+                          onTap: () => setState(() {
+                            final cur = s.staClient!.liveViewScale;
+                            s.staClient!.liveViewScale = cur == 3 ? 2 : (cur == 2 ? 1 : 3);
+                          }),
+                        ),
+                      ],
+                      const Spacer(),
+                      IosGlassIconButton(
+                        icon: Icons.rotate_right_rounded,
+                        size: 30,
+                        active: _manualRotOffset != 0,
+                        tooltip: '手动旋转画面',
+                        onTap: () => setState(() => _manualRotOffset = (_manualRotOffset + 90) % 360),
+                      ),
+                      const SizedBox(width: 5),
+                      IosGlassIconButton(
+                        icon: Icons.accessibility_new_rounded,
+                        size: 30,
+                        active: _showPoseOverlay,
+                        tooltip: '姿势框参考',
+                        onTap: () => setState(() => _showPoseOverlay = !_showPoseOverlay),
+                      ),
+                      const SizedBox(width: 5),
+                      IosGlassIconButton(
+                        icon: Icons.grid_3x3_rounded,
+                        size: 30,
+                        active: _showGrid,
+                        tooltip: '三分构图线',
+                        onTap: () => setState(() => _showGrid = !_showGrid),
+                      ),
+                      const SizedBox(width: 5),
+                      IosGlassIconButton(
+                        icon: Icons.fullscreen_rounded,
+                        size: 30,
+                        tooltip: '横屏全屏监看',
+                        onTap: _enterFullScreen,
+                      ),
+                    ],
+                  ),
                 ],
-              ),
-              if (_liveRunning) ...[
+                const SizedBox(height: 10),
+                Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: _isLvPortrait ? 340 : 250),
+                    child: AspectRatio(
+                      aspectRatio: _isLvPortrait ? 2 / 3 : 3 / 2,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: buildLiveViewStack(fullScreen: false),
+                      ),
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    if (s.isStaConnected && s.staClient != null) ...[
-                      IosGlassChip(
-                        label: s.staClient!.liveViewModeHint,
-                        selected: s.staClient!.autoFallbackToMirror,
-                        onTap: () => setState(() {
-                          s.staClient!.autoFallbackToMirror = false;
-                        }),
+                    Icon(Icons.lightbulb_outline_rounded, size: 13, color: t.inkMuted),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        '提示：机内「自定义菜单 → c3 待机定时器」调长或设无限制，可避免熄屏断连',
+                        style: TextStyle(fontSize: 11, color: t.inkMuted),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_liveError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_liveError!, style: TextStyle(fontSize: 12, color: t.danger)),
+                ],
+                if (s.isStaConnected && s.staClient != null && s.staClient!.supportsLvJpeg) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: IosGlassChip(
+                          label: '高速高清 (JPEG)',
+                          selected: s.staClient!.preferJpegLiveView,
+                          onTap: () async {
+                            if (s.staClient!.preferJpegLiveView) return;
+                            final was = _liveRunning;
+                            if (was) await _stopLiveView(silent: true);
+                            if (!mounted) return;
+                            setState(() => s.staClient!.preferJpegLiveView = true);
+                            if (was) await _startLiveView();
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: IosGlassChip(
+                          label: '同屏镜像 (亮屏)',
+                          selected: !s.staClient!.preferJpegLiveView,
+                          onTap: () async {
+                            if (!s.staClient!.preferJpegLiveView) return;
+                            final was = _liveRunning;
+                            if (was) await _stopLiveView(silent: true);
+                            if (!mounted) return;
+                            setState(() => s.staClient!.preferJpegLiveView = false);
+                            if (was) await _startLiveView();
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: IosGlassButton(
+                        label: s.isStaConnected
+                            ? ((s.staClient?.isUsingJpegLiveView ?? false)
+                                ? (_liveRunning ? '停止高速取景' : '开启高速取景')
+                                : (_liveRunning ? '停止同屏镜像' : '开启同屏镜像'))
+                            : (_liveRunning ? '停止实时取景' : '开启实时取景'),
+                        icon: _liveRunning ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                        primary: connected && !_liveRunning,
+                        danger: _liveRunning,
+                        loading: _liveStarting,
+                        expanded: true,
+                        onPressed: connected
+                            ? (_liveRunning ? () => _stopLiveView() : _startLiveView)
+                            : null,
+                      ),
+                    ),
+                    if (connected && (!s.isStaConnected || ((s.staClient?.isUsingJpegLiveView ?? false) && (s.staClient?.supportsRemoteCtrl ?? false)))) ...[
+                      const SizedBox(width: 8),
+                      IosGlassButton(
+                        label: 'AF',
+                        icon: Icons.center_focus_weak_rounded,
+                        compact: true,
+                        loading: _afBusy,
+                        onPressed: _triggerAf,
                       ),
                       const SizedBox(width: 6),
-                    ],
-                    if (s.isStaConnected && s.staClient != null && !s.staClient!.isUsingJpegLiveView) ...[
-                      IosGlassChip(
-                        label: switch (s.staClient!.liveViewScale) {
-                          3 => '极速',
-                          1 => '高清',
-                          _ => '流畅',
-                        },
-                        selected: s.staClient!.liveViewScale == 1,
-                        onTap: () => setState(() {
-                          final cur = s.staClient!.liveViewScale;
-                          s.staClient!.liveViewScale = cur == 3 ? 2 : (cur == 2 ? 1 : 3);
-                        }),
+                      IosGlassButton(
+                        label: '快门',
+                        icon: Icons.camera_rounded,
+                        loading: _shutterBusy,
+                        onPressed: _triggerShutter,
                       ),
                     ],
-                    const Spacer(),
-                    IosGlassIconButton(
-                      icon: Icons.rotate_right_rounded,
-                      size: 30,
-                      active: _manualRotOffset != 0,
-                      tooltip: '手动旋转画面',
-                      onTap: () => setState(() => _manualRotOffset = (_manualRotOffset + 90) % 360),
-                    ),
-                    const SizedBox(width: 5),
-                    IosGlassIconButton(
-                      icon: Icons.accessibility_new_rounded,
-                      size: 30,
-                      active: _showPoseOverlay,
-                      tooltip: '姿势框参考',
-                      onTap: () => setState(() => _showPoseOverlay = !_showPoseOverlay),
-                    ),
-                    const SizedBox(width: 5),
-                    IosGlassIconButton(
-                      icon: Icons.grid_3x3_rounded,
-                      size: 30,
-                      active: _showGrid,
-                      tooltip: '三分构图线',
-                      onTap: () => setState(() => _showGrid = !_showGrid),
-                    ),
-                    const SizedBox(width: 5),
-                    IosGlassIconButton(
-                      icon: Icons.fullscreen_rounded,
-                      size: 30,
-                      tooltip: '横屏全屏监看',
-                      onTap: _enterFullScreen,
-                    ),
                   ],
                 ),
-              ],
-              const SizedBox(height: 10),
-              Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: _isLvPortrait ? 340 : 260),
-                  child: AspectRatio(
-                    aspectRatio: _isLvPortrait ? 2 / 3 : 3 / 2,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
-                      child: buildLiveViewStack(fullScreen: false),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Icon(Icons.lightbulb_outline_rounded, size: 13, color: t.inkMuted),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      '提示：机内「自定义菜单 → c3 待机定时器」调长或设无限制，可避免熄屏断连',
-                      style: TextStyle(fontSize: 11, color: t.inkMuted),
-                    ),
-                  ),
+                if (connected && s.client != null && (s.staClient?.supportsParamCtrl == true || s.cameraCaps?['param_ctrl'] == true)) ...[
+                  const SizedBox(height: 10),
+                  HomeQuickCapsulesBar(staClient: s.client!),
                 ],
-              ),
-              if (_liveError != null) ...[
-                const SizedBox(height: 8),
-                Text(_liveError!, style: TextStyle(fontSize: 12, color: t.danger)),
               ],
-              if (s.isStaConnected && s.staClient != null && s.staClient!.supportsLvJpeg) ...[
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: IosGlassChip(
-                        label: '高速高清 (JPEG)',
-                        selected: s.staClient!.preferJpegLiveView,
-                        onTap: () async {
-                          if (s.staClient!.preferJpegLiveView) return;
-                          final was = _liveRunning;
-                          if (was) await _stopLiveView(silent: true);
-                          if (!mounted) return;
-                          setState(() => s.staClient!.preferJpegLiveView = true);
-                          if (was) await _startLiveView();
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: IosGlassChip(
-                        label: '同屏镜像 (亮屏)',
-                        selected: !s.staClient!.preferJpegLiveView,
-                        onTap: () async {
-                          if (!s.staClient!.preferJpegLiveView) return;
-                          final was = _liveRunning;
-                          if (was) await _stopLiveView(silent: true);
-                          if (!mounted) return;
-                          setState(() => s.staClient!.preferJpegLiveView = false);
-                          if (was) await _startLiveView();
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: IosGlassButton(
-                      label: s.isStaConnected
-                          ? ((s.staClient?.isUsingJpegLiveView ?? false)
-                              ? (_liveRunning ? '停止高速取景' : '开启高速取景')
-                              : (_liveRunning ? '停止同屏镜像' : '开启同屏镜像'))
-                          : (_liveRunning ? '停止实时取景' : '开启实时取景'),
-                      icon: _liveRunning ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                      primary: connected && !_liveRunning,
-                      danger: _liveRunning,
-                      loading: _liveStarting,
-                      expanded: true,
-                      onPressed: connected
-                          ? (_liveRunning ? () => _stopLiveView() : _startLiveView)
-                          : null,
-                    ),
-                  ),
-                  if (connected && (!s.isStaConnected || ((s.staClient?.isUsingJpegLiveView ?? false) && (s.staClient?.supportsRemoteCtrl ?? false)))) ...[
-                    const SizedBox(width: 8),
-                    IosGlassButton(
-                      label: 'AF',
-                      icon: Icons.center_focus_weak_rounded,
-                      compact: true,
-                      loading: _afBusy,
-                      onPressed: _triggerAf,
-                    ),
-                    const SizedBox(width: 6),
-                    IosGlassButton(
-                      label: '快门',
-                      icon: Icons.camera_rounded,
-                      loading: _shutterBusy,
-                      onPressed: _triggerShutter,
-                    ),
-                  ],
-                ],
-              ),
-              if (connected && s.client != null && (s.staClient?.supportsParamCtrl == true || s.cameraCaps?['param_ctrl'] == true)) ...[
-                const SizedBox(height: 10),
-                HomeQuickCapsulesBar(staClient: s.client!),
-              ],
-            ],
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         // 2. Minimalist Connection Bar (connected -> ultra-compact 1-row bar; disconnected -> clean 2-button card)
         if (connected)
           IosGlassSurface(
@@ -1649,11 +1688,86 @@ class _ConnectPageState extends State<ConnectPage> {
             ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
+        // 3. Detailed 5-step 5 GHz STA Wi-Fi tutorial card (compact above-the-fold preview + expandable full steps)
+        IosGlassSurface(
+          radius: 20,
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _showHotspotGuide = !_showHotspotGuide),
+                child: Row(
+                  children: [
+                    Icon(Icons.menu_book_rounded, size: 17, color: t.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '5 GHz STA 配网与连接使用教程',
+                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: t.ink),
+                          ),
+                          if (!_showHotspotGuide)
+                            Text(
+                              '开5G热点 → 有线/相机Wi-Fi先连 → 一键推送 → 重启相机 → 5G直连',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 10.5, color: t.inkSecondary),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      _showHotspotGuide ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: t.inkMuted,
+                    ),
+                  ],
+                ),
+              ),
+              AnimatedCrossFade(
+                duration: const Duration(milliseconds: 220),
+                crossFadeState: _showHotspotGuide ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+                firstChild: const SizedBox.shrink(),
+                secondChild: Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final step in const [
+                        ('1. 打开手机 5 GHz 热点', '先在手机系统打开「个人热点」，频段选 5 GHz、加密选 WPA2-PSK，记住 Wi-Fi 名称与密码。'),
+                        ('2. 先用有线或相机 Wi-Fi 连上相机', '首次配网需先建立一次连接：用双头 USB-C 数据线直连手机，或在相机菜单打开「连接至智能设备 → Wi-Fi 连接」让手机连上 Nikon_Z30_xxxx 后点上方「立即连接 Z30」。'),
+                        ('3. 填好名密并一键推送保存', '展开上方「5 GHz STA 热点配置」，填入第 1 步的手机热点 Wi-Fi 名称与密码，点击「一键写入相机」保存到 SD 卡。'),
+                        ('4. 重启相机让配置生效', '关闭 Z30 电源再重新开机，新写入的 STA_WIFI.CONF 才会加载生效。'),
+                        ('5. 保持 5G 热点并尝试连接', '保持手机 5 GHz 个人热点开启，相机开机约 3 秒自动连入，回到本页点「立即连接 Z30」（或在相机回放按 i 键秒连），以后每次开机即可 5G 极速直连且不影响手机 5G 上网！'),
+                      ])
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 7),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(step.$1, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: t.accent)),
+                              const SizedBox(height: 1),
+                              Text(step.$2, style: TextStyle(fontSize: 11.5, height: 1.45, color: t.inkSecondary)),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
         // 2c. Quick Share PHONE.TXT binding card (up to 7 phones)
         IosGlassSurface(
-          radius: 22,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          radius: 20,
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1765,52 +1879,6 @@ class _ConnectPageState extends State<ConnectPage> {
                         onPressed: _pushQsPhonesTxt,
                       ),
                     ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        // 3. Collapsible 3-step hotspot guide
-        IosGlassSurface(
-          radius: 22,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _showHotspotGuide = !_showHotspotGuide),
-                child: Row(
-                  children: [
-                    Icon(Icons.help_outline_rounded, size: 17, color: t.accent),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '户外直连 Z30 三步指南',
-                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink),
-                      ),
-                    ),
-                    Icon(
-                      _showHotspotGuide ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                      size: 20,
-                      color: t.inkMuted,
-                    ),
-                  ],
-                ),
-              ),
-              AnimatedCrossFade(
-                duration: const Duration(milliseconds: 220),
-                crossFadeState: _showHotspotGuide ? CrossFadeState.showSecond : CrossFadeState.showFirst,
-                firstChild: const SizedBox.shrink(),
-                secondChild: Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(
-                    '1. Z30 菜单打开「网络菜单 → 连接至智能设备 → Wi-Fi 连接」开启相机热点。\n'
-                    '2. 手机系统设置连上 Nikon_Z30_xxxx；弹出“当前 WLAN 无互联网”时务必点「保持连接」。\n'
-                    '3. 回到本页点「连接 Z30 相机」，App 会自动绑定 Wi-Fi 网卡绕过 4G/5G。',
-                    style: TextStyle(fontSize: 12.5, height: 1.55, color: t.inkSecondary),
                   ),
                 ),
               ),

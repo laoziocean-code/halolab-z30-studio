@@ -301,6 +301,9 @@ class MainActivity : FlutterActivity() {
                             contrast = (call.argument<Double>("contrast")?.toFloat()) ?: 1f,
                             saturation = (call.argument<Double>("saturation")?.toFloat()) ?: 1f,
                             temp = (call.argument<Double>("temp")?.toFloat()) ?: 0f,
+                            highlights = (call.argument<Double>("highlights")?.toFloat()) ?: 0f,
+                            shadows = (call.argument<Double>("shadows")?.toFloat()) ?: 0f,
+                            vignette = (call.argument<Double>("vignette")?.toFloat()) ?: 0f,
                             bypass = false,
                         )
                         VideoLutExporter.exportGradedVideo(

@@ -9,7 +9,53 @@ import '../core/android_platform.dart';
 import '../core/transfer_models.dart';
 import '../widgets/ios_liquid_glass.dart';
 
-/// N-Log / HLG Video LUT grading page backed by Android Media3 `VideoLutView` PlatformView.
+class _VideoPreset {
+  const _VideoPreset({
+    required this.name,
+    required this.tag,
+    required this.category,
+    required this.asset,
+    required this.colors,
+    this.exposure = 0.0,
+    this.highlights = 0.0,
+    this.shadows = 0.0,
+    this.temp = 0.0,
+    this.saturation = 1.0,
+    this.contrast = 1.0,
+    this.vignette = 0.0,
+  });
+
+  final String name;
+  final String tag;
+  final String category; // N-Log | HLG | SDR
+  final String asset;
+  final List<Color> colors;
+  final double exposure;
+  final double highlights;
+  final double shadows;
+  final double temp;
+  final double saturation;
+  final double contrast;
+  final double vignette;
+}
+
+enum _AdjustTool {
+  exposure('曝光', Icons.exposure_outlined, -2.0, 2.0, 0.0),
+  highlights('高光', Icons.wb_sunny_outlined, -1.0, 1.0, 0.0),
+  shadows('暗部', Icons.contrast_outlined, -1.0, 1.0, 0.0),
+  temp('色温', Icons.thermostat_outlined, -1.0, 1.0, 0.0),
+  saturation('饱和度', Icons.palette_outlined, 0.0, 2.0, 1.0),
+  vignette('暗角', Icons.vignette_outlined, 0.0, 1.0, 0.0);
+
+  const _AdjustTool(this.label, this.icon, this.min, this.max, this.def);
+  final String label;
+  final IconData icon;
+  final double min;
+  final double max;
+  final double def;
+}
+
+/// Luxury darkroom N-Log / HLG / SDR video LUT grading page backed by Android Media3.
 class VideoLutPage extends StatefulWidget {
   const VideoLutPage({
     super.key,
@@ -27,44 +73,166 @@ class VideoLutPage extends StatefulWidget {
 }
 
 class _VideoLutPageState extends State<VideoLutPage> {
-  static const List<({String name, String asset})> _builtinLuts = [
-    (name: 'N-Log 标准', asset: 'assets/presets/video_lut/01_nlog_rec709_std.cube'),
-    (name: 'N-Log 2383', asset: 'assets/presets/video_lut/02_nlog_kodak_2383.cube'),
-    (name: 'N-Log 青橙', asset: 'assets/presets/video_lut/03_nlog_teal_orange.cube'),
-    (name: 'N-Log 日系', asset: 'assets/presets/video_lut/04_nlog_jp_clean.cube'),
-    (name: 'N-Log 暖复古', asset: 'assets/presets/video_lut/05_nlog_warm_vintage.cube'),
-    (name: 'HLG 柔和', asset: 'assets/presets/video_lut/06_hlg_rec709_soft.cube'),
-    (name: 'SDR 电影 2383', asset: 'assets/presets/video_lut/07_sdr_kodak_2383.cube'),
-    (name: 'SDR 富士胶片', asset: 'assets/presets/video_lut/08_sdr_fuji_classic.cube'),
+  static const List<_VideoPreset> _presets = [
+    _VideoPreset(
+      name: '官方还原',
+      tag: '真实自然',
+      category: 'N-Log',
+      asset: 'assets/presets/video_lut/01_nlog_rec709_std.cube',
+      colors: [Color(0xFF475569), Color(0xFF94A3B8)],
+      highlights: -0.1,
+    ),
+    _VideoPreset(
+      name: '电影 2383',
+      tag: '胶片质感',
+      category: 'N-Log',
+      asset: 'assets/presets/video_lut/02_nlog_kodak_2383.cube',
+      colors: [Color(0xFF283C4F), Color(0xFFD99559)],
+      highlights: -0.2,
+      shadows: -0.05,
+      vignette: 0.25,
+    ),
+    _VideoPreset(
+      name: '青橙大片',
+      tag: '夜景氛围',
+      category: 'N-Log',
+      asset: 'assets/presets/video_lut/03_nlog_teal_orange.cube',
+      colors: [Color(0xFF0F4C5C), Color(0xFFE36414)],
+      highlights: -0.25,
+      saturation: 1.08,
+      vignette: 0.30,
+    ),
+    _VideoPreset(
+      name: '日系清透',
+      tag: '人像街拍',
+      category: 'N-Log',
+      asset: 'assets/presets/video_lut/04_nlog_jp_clean.cube',
+      colors: [Color(0xFF6BA6A8), Color(0xFFEEDCC6)],
+      exposure: 0.15,
+      shadows: 0.15,
+      saturation: 0.94,
+    ),
+    _VideoPreset(
+      name: '暖调港风',
+      tag: '复古情绪',
+      category: 'N-Log',
+      asset: 'assets/presets/video_lut/09_nlog_warm_hk.cube',
+      colors: [Color(0xFF244A42), Color(0xFFDFA046)],
+      temp: 0.15,
+      highlights: -0.18,
+      vignette: 0.28,
+    ),
+    _VideoPreset(
+      name: '暖调复古',
+      tag: '夕阳氛围',
+      category: 'N-Log',
+      asset: 'assets/presets/video_lut/05_nlog_warm_vintage.cube',
+      colors: [Color(0xFF5A3E2B), Color(0xFFE6B17E)],
+      temp: 0.12,
+      shadows: 0.1,
+    ),
+    _VideoPreset(
+      name: '质感黑白',
+      tag: '人文纪实',
+      category: 'N-Log',
+      asset: 'assets/presets/video_lut/10_nlog_film_bw.cube',
+      colors: [Color(0xFF1F2429), Color(0xFFBFC4C9)],
+      contrast: 1.06,
+      highlights: -0.15,
+      vignette: 0.32,
+    ),
+    _VideoPreset(
+      name: 'HLG 柔和',
+      tag: '自然过渡',
+      category: 'HLG',
+      asset: 'assets/presets/video_lut/06_hlg_rec709_soft.cube',
+      colors: [Color(0xFF426778), Color(0xFFC2D7E0)],
+      highlights: -0.15,
+    ),
+    _VideoPreset(
+      name: 'SDR 2383',
+      tag: '直出电影',
+      category: 'SDR',
+      asset: 'assets/presets/video_lut/07_sdr_kodak_2383.cube',
+      colors: [Color(0xFF334155), Color(0xFFC78B56)],
+      vignette: 0.22,
+    ),
+    _VideoPreset(
+      name: 'SDR 富士',
+      tag: '日常胶片',
+      category: 'SDR',
+      asset: 'assets/presets/video_lut/08_sdr_fuji_classic.cube',
+      colors: [Color(0xFF2D5F5D), Color(0xFFE2C6A2)],
+      shadows: 0.08,
+    ),
   ];
 
+  static const List<String> _filters = ['全部', 'N-Log', 'HLG', 'SDR'];
+
   MethodChannel? _viewCh;
-  int _selectedIdx = 0;
+  int _selectedIdx = 1; // Default to Movie 2383
+  int _bottomTab = 0; // 0 = 风格预设, 1 = 画面微调
+  String _filter = 'N-Log';
+  _AdjustTool _activeTool = _AdjustTool.exposure;
+
   String? _activeLutPath;
-  String _activeLutName = 'N-Log 标准';
+  String _activeLutName = '电影 2383';
 
   double _intensity = 1.0;
   double _exposure = 0.0;
   double _contrast = 1.0;
   double _saturation = 1.0;
   double _temp = 0.0;
+  double _highlights = -0.2;
+  double _shadows = -0.05;
+  double _vignette = 0.25;
   bool _bypass = false;
+
+  bool _playing = true;
+  bool _muted = true;
+  bool _showPlayIcon = false;
+  int _posMs = 0;
+  int _durMs = 0;
+  bool _draggingSeek = false;
 
   bool _exporting = false;
   int _exportPct = 0;
   String? _statusMsg;
-  Timer? _pollTimer;
+
+  Timer? _exportPollTimer;
+  Timer? _posPollTimer;
+  Timer? _iconFadeTimer;
 
   @override
   void initState() {
     super.initState();
-    _applyBuiltinLut(0);
+    _applyPreset(_selectedIdx);
   }
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    _exportPollTimer?.cancel();
+    _posPollTimer?.cancel();
+    _iconFadeTimer?.cancel();
     super.dispose();
+  }
+
+  void _startPosPolling() {
+    _posPollTimer?.cancel();
+    if (!Platform.isAndroid) return;
+    _posPollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) async {
+      if (!mounted || _draggingSeek || _viewCh == null) return;
+      try {
+        final raw = await _viewCh!.invokeMethod<Map<dynamic, dynamic>>('getPosition');
+        if (raw == null || !mounted) return;
+        setState(() {
+          _posMs = (raw['positionMs'] as num?)?.toInt() ?? _posMs;
+          _durMs = (raw['durationMs'] as num?)?.toInt() ?? _durMs;
+          _playing = (raw['playing'] as bool?) ?? _playing;
+          _muted = (raw['muted'] as bool?) ?? _muted;
+        });
+      } catch (_) {}
+    });
   }
 
   Future<String?> _materializeAsset(String assetPath) async {
@@ -72,7 +240,7 @@ class _VideoLutPageState extends State<VideoLutPage> {
       final dir = AndroidPlatformBridge.cachedAppFilesDir ?? await AndroidPlatformBridge.getAppFilesDir();
       if (dir == null || dir.isEmpty) return null;
       final name = assetPath.split('/').last;
-      final out = File('$dir/video_luts/v2_$name');
+      final out = File('$dir/video_luts/v3_$name');
       if (!await out.exists()) {
         await out.parent.create(recursive: true);
         final text = await rootBundle.loadString(assetPath);
@@ -84,13 +252,22 @@ class _VideoLutPageState extends State<VideoLutPage> {
     }
   }
 
-  Future<void> _applyBuiltinLut(int idx) async {
+  Future<void> _applyPreset(int idx) async {
+    final p = _presets[idx];
     setState(() {
       _selectedIdx = idx;
-      _activeLutName = _builtinLuts[idx].name;
+      _activeLutName = p.name;
+      _intensity = 1.0;
+      _exposure = p.exposure;
+      _contrast = p.contrast;
+      _saturation = p.saturation;
+      _temp = p.temp;
+      _highlights = p.highlights;
+      _shadows = p.shadows;
+      _vignette = p.vignette;
       _statusMsg = null;
     });
-    final path = await _materializeAsset(_builtinLuts[idx].asset);
+    final path = await _materializeAsset(p.asset);
     if (!mounted) return;
     if (path != null) {
       setState(() => _activeLutPath = path);
@@ -107,7 +284,21 @@ class _VideoLutPageState extends State<VideoLutPage> {
     setState(() {
       _selectedIdx = -1;
       _activeLutPath = path;
-      _activeLutName = res!.files.single.name;
+      _activeLutName = res!.files.single.name.replaceAll('.cube', '');
+      _intensity = 1.0;
+    });
+    _pushParams();
+  }
+
+  void _resetAdjustments() {
+    setState(() {
+      _exposure = 0.0;
+      _highlights = 0.0;
+      _shadows = 0.0;
+      _temp = 0.0;
+      _saturation = 1.0;
+      _contrast = 1.0;
+      _vignette = 0.0;
     });
     _pushParams();
   }
@@ -120,8 +311,85 @@ class _VideoLutPageState extends State<VideoLutPage> {
       'contrast': _contrast,
       'saturation': _saturation,
       'temp': _temp,
+      'highlights': _highlights,
+      'shadows': _shadows,
+      'vignette': _vignette,
       'bypass': _bypass,
     });
+  }
+
+  Future<void> _togglePlay() async {
+    if (_viewCh == null) return;
+    try {
+      final playing = await _viewCh!.invokeMethod<bool>('togglePlay');
+      if (!mounted) return;
+      setState(() {
+        _playing = playing ?? !_playing;
+        _showPlayIcon = true;
+      });
+      _iconFadeTimer?.cancel();
+      _iconFadeTimer = Timer(const Duration(milliseconds: 650), () {
+        if (mounted) setState(() => _showPlayIcon = false);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _toggleMute() async {
+    if (_viewCh == null) return;
+    try {
+      final muted = await _viewCh!.invokeMethod<bool>('setMuted', {'muted': !_muted});
+      if (mounted) setState(() => _muted = muted ?? !_muted);
+    } catch (_) {}
+  }
+
+  Future<void> _seekTo(int ms) async {
+    if (_viewCh == null) return;
+    try {
+      await _viewCh!.invokeMethod('seekTo', {'ms': ms});
+    } catch (_) {}
+  }
+
+  double _toolValue(_AdjustTool tool) => switch (tool) {
+        _AdjustTool.exposure => _exposure,
+        _AdjustTool.highlights => _highlights,
+        _AdjustTool.shadows => _shadows,
+        _AdjustTool.temp => _temp,
+        _AdjustTool.saturation => _saturation,
+        _AdjustTool.vignette => _vignette,
+      };
+
+  void _setToolValue(_AdjustTool tool, double v) {
+    switch (tool) {
+      case _AdjustTool.exposure:
+        _exposure = v;
+      case _AdjustTool.highlights:
+        _highlights = v;
+      case _AdjustTool.shadows:
+        _shadows = v;
+      case _AdjustTool.temp:
+        _temp = v;
+      case _AdjustTool.saturation:
+        _saturation = v;
+      case _AdjustTool.vignette:
+        _vignette = v;
+    }
+  }
+
+  String _formatToolValue(_AdjustTool tool) {
+    final v = _toolValue(tool);
+    return switch (tool) {
+      _AdjustTool.exposure => '${v >= 0 ? '+' : ''}${v.toStringAsFixed(1)} EV',
+      _AdjustTool.saturation => '${(v * 100).round()}%',
+      _AdjustTool.vignette => '${(v * 100).round()}%',
+      _ => '${v >= 0 ? '+' : ''}${(v * 100).round()}',
+    };
+  }
+
+  String _fmtMs(int ms) {
+    final s = (ms / 1000).floor().clamp(0, 35999);
+    final m = (s ~/ 60).toString().padLeft(2, '0');
+    final rem = (s % 60).toString().padLeft(2, '0');
+    return '$m:$rem';
   }
 
   Future<void> _export() async {
@@ -131,8 +399,8 @@ class _VideoLutPageState extends State<VideoLutPage> {
       _exportPct = 0;
       _statusMsg = '正在硬编导出 MP4...';
     });
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 300), (_) async {
+    _exportPollTimer?.cancel();
+    _exportPollTimer = Timer.periodic(const Duration(milliseconds: 280), (_) async {
       final p = await AndroidPlatformBridge.getVideoExportProgress();
       if (mounted) setState(() => _exportPct = p.progress);
     });
@@ -148,8 +416,11 @@ class _VideoLutPageState extends State<VideoLutPage> {
         contrast: _contrast,
         saturation: _saturation,
         temp: _temp,
+        highlights: _highlights,
+        shadows: _shadows,
+        vignette: _vignette,
       );
-      _pollTimer?.cancel();
+      _exportPollTimer?.cancel();
       if (res != null) {
         widget.onSaved?.call(
           LedgerRecord(
@@ -170,7 +441,7 @@ class _VideoLutPageState extends State<VideoLutPage> {
         });
       }
     } catch (e) {
-      _pollTimer?.cancel();
+      _exportPollTimer?.cancel();
       if (mounted) {
         setState(() {
           _exporting = false;
@@ -180,169 +451,554 @@ class _VideoLutPageState extends State<VideoLutPage> {
     }
   }
 
+  List<int> get _filteredIndices {
+    final out = <int>[];
+    for (var i = 0; i < _presets.length; i++) {
+      if (_filter == '全部' || _presets[i].category == _filter) out.add(i);
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = IosGlassTokens.of(context);
+    final accent = t.accent;
+    final indices = _filteredIndices;
+
     return Scaffold(
-      backgroundColor: const Color(0xFF090C11),
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        title: Text('视频 Log 调色 · $_activeLutName', style: const TextStyle(color: Colors.white, fontSize: 15)),
-        iconTheme: const IconThemeData(color: Colors.white),
-      ),
-      body: Column(
-        children: [
-          // Real-time GLES preview (hold to bypass and compare original log)
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                GestureDetector(
-                  onLongPressStart: (_) {
-                    setState(() => _bypass = true);
-                    _pushParams();
-                  },
-                  onLongPressEnd: (_) {
-                    setState(() => _bypass = false);
-                    _pushParams();
-                  },
-                  child: Platform.isAndroid
-                      ? AndroidView(
-                          viewType: 'com.halolab.z30/video_lut_view',
-                          creationParams: {
-                            'videoPath': widget.videoPath,
-                            if (_activeLutPath != null) 'lutPath': _activeLutPath,
-                          },
-                          creationParamsCodec: const StandardMessageCodec(),
-                          onPlatformViewCreated: (id) {
-                            _viewCh = MethodChannel('com.halolab.z30/video_lut_view_$id');
-                            _pushParams();
-                          },
-                        )
-                      : const Center(
-                          child: Text('仅 Android 支持 Media3 实时 LUT 预览与导出', style: TextStyle(color: Colors.white60)),
+      backgroundColor: const Color(0xFF07090D),
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Top bar with clean title and prominent Export pill
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 19),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _activeLutName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700),
                         ),
-                ),
-                Positioned(
-                  left: 12,
-                  top: 10,
-                  child: IgnorePointer(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        Text(
+                          widget.filename,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white54, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: _exporting ? null : _export,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(14),
+                        color: _exporting ? Colors.white12 : accent,
+                        borderRadius: BorderRadius.circular(20),
+                        border: _exporting ? Border.all(color: accent.withValues(alpha: 0.6)) : null,
                       ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_exporting) ...[
+                            SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                value: _exportPct > 0 ? _exportPct / 100.0 : null,
+                                strokeWidth: 2,
+                                color: accent,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Text(
+                              '$_exportPct%',
+                              style: TextStyle(color: accent, fontSize: 12.5, fontWeight: FontWeight.w700),
+                            ),
+                          ] else ...[
+                            const Icon(Icons.ios_share_rounded, size: 15, color: Colors.black),
+                            const SizedBox(width: 5),
+                            const Text(
+                              '导出',
+                              style: TextStyle(color: Colors.black, fontSize: 13, fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Immersive video preview viewport
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  GestureDetector(
+                    onTap: _togglePlay,
+                    onLongPressStart: (_) {
+                      setState(() => _bypass = true);
+                      _pushParams();
+                    },
+                    onLongPressEnd: (_) {
+                      setState(() => _bypass = false);
+                      _pushParams();
+                    },
+                    child: Platform.isAndroid
+                        ? AndroidView(
+                            viewType: 'com.halolab.z30/video_lut_view',
+                            creationParams: {
+                              'videoPath': widget.videoPath,
+                              if (_activeLutPath != null) 'lutPath': _activeLutPath,
+                            },
+                            creationParamsCodec: const StandardMessageCodec(),
+                            onPlatformViewCreated: (id) {
+                              _viewCh = MethodChannel('com.halolab.z30/video_lut_view_$id');
+                              _pushParams();
+                              _startPosPolling();
+                            },
+                          )
+                        : const Center(
+                            child: Text(
+                              '仅 Android 支持 Media3 实时 LUT 预览与导出',
+                              style: TextStyle(color: Colors.white60),
+                            ),
+                          ),
+                  ),
+                  // Floating film badge (original compare indicator)
+                  Positioned(
+                    top: 12,
+                    left: 12,
+                    child: IgnorePointer(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: _bypass ? accent.withValues(alpha: 0.9) : Colors.black54,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Text(
+                          _bypass ? '原片对比中' : '$_activeLutName · 长按看原片',
+                          style: TextStyle(
+                            color: _bypass ? Colors.black : Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Center frosted play/pause fade indicator
+                  Center(
+                    child: IgnorePointer(
+                      child: AnimatedOpacity(
+                        opacity: (_showPlayIcon || !_playing) ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 220),
+                        child: Container(
+                          width: 58,
+                          height: 58,
+                          decoration: BoxDecoration(
+                            color: Colors.black45,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white30),
+                          ),
+                          child: Icon(
+                            _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                            color: Colors.white,
+                            size: 32,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Slim seek bar + mute button pinned to bottom edge
+                  Positioned(
+                    left: 10,
+                    right: 8,
+                    bottom: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.black45,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        children: [
+                          Text(
+                            _fmtMs(_posMs),
+                            style: const TextStyle(color: Colors.white70, fontSize: 10.5),
+                          ),
+                          Expanded(
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 2.2,
+                                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+                                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                              ),
+                              child: Slider(
+                                value: _durMs > 0 ? (_posMs / _durMs).clamp(0.0, 1.0) : 0.0,
+                                activeColor: accent,
+                                inactiveColor: Colors.white24,
+                                onChangeStart: (_) => _draggingSeek = true,
+                                onChanged: (v) {
+                                  if (_durMs > 0) setState(() => _posMs = (v * _durMs).round());
+                                },
+                                onChangeEnd: (v) {
+                                  _draggingSeek = false;
+                                  if (_durMs > 0) _seekTo((v * _durMs).round());
+                                },
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _fmtMs(_durMs),
+                            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                          ),
+                          IconButton(
+                            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                              color: Colors.white70,
+                              size: 18,
+                            ),
+                            onPressed: _toggleMute,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Bottom darkroom control sheet (Presets OR Adjustments)
+            Container(
+              decoration: const BoxDecoration(
+                color: Color(0xFF0E1219),
+                border: Border(top: BorderSide(color: Colors.white12)),
+              ),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Segmented tab row + right filter pills
+                  Row(
+                    children: [
+                      _modeTab('风格预设', 0, accent),
+                      const SizedBox(width: 6),
+                      _modeTab('画面微调', 1, accent),
+                      const Spacer(),
+                      if (_bottomTab == 0)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: _filters.map((f) {
+                            final on = f == _filter;
+                            return Padding(
+                              padding: const EdgeInsets.only(left: 4),
+                              child: GestureDetector(
+                                onTap: () => setState(() => _filter = f),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: on ? accent.withValues(alpha: 0.22) : Colors.white10,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: on ? accent.withValues(alpha: 0.7) : Colors.transparent,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    f,
+                                    style: TextStyle(
+                                      color: on ? accent : Colors.white60,
+                                      fontSize: 10.5,
+                                      fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        )
+                      else
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white70,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: _resetAdjustments,
+                          icon: const Icon(Icons.refresh_rounded, size: 15),
+                          label: const Text('一键重置', style: TextStyle(fontSize: 11.5)),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  if (_bottomTab == 0) ...[
+                    // Horizontal rounded glass swatch cards
+                    SizedBox(
+                      height: 86,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: indices.length + 1,
+                        separatorBuilder: (_, __) => const SizedBox(width: 9),
+                        itemBuilder: (_, pos) {
+                          if (pos == indices.length) {
+                            return GestureDetector(
+                              onTap: _importCustomCube,
+                              child: Container(
+                                width: 82,
+                                decoration: BoxDecoration(
+                                  color: Colors.white10,
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(color: Colors.white24),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.add_rounded, color: accent, size: 22),
+                                    const SizedBox(height: 4),
+                                    const Text(
+                                      '导入 .cube',
+                                      style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w600),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }
+                          final idx = indices[pos];
+                          final p = _presets[idx];
+                          final sel = idx == _selectedIdx;
+                          return GestureDetector(
+                            onTap: () => _applyPreset(idx),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              width: 88,
+                              padding: const EdgeInsets.all(5),
+                              decoration: BoxDecoration(
+                                color: sel ? accent.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.05),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: sel ? accent : Colors.white12,
+                                  width: sel ? 1.5 : 1.0,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(10),
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: p.colors,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    p.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: sel ? accent : Colors.white,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    p.tag,
+                                    maxLines: 1,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: Colors.white54, fontSize: 9.5),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    // Single crisp intensity slider
+                    Row(
+                      children: [
+                        const SizedBox(
+                          width: 56,
+                          child: Text('风格浓度', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                        ),
+                        Expanded(
+                          child: Slider(
+                            value: _intensity,
+                            min: 0.0,
+                            max: 1.0,
+                            activeColor: accent,
+                            inactiveColor: Colors.white12,
+                            onChanged: (v) {
+                              setState(() => _intensity = v);
+                              _pushParams();
+                            },
+                          ),
+                        ),
+                        SizedBox(
+                          width: 44,
+                          child: Text(
+                            '${(_intensity * 100).round()}%',
+                            textAlign: TextAlign.right,
+                            style: TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else ...[
+                    // Icon tool strip (iOS Photos / VSCO style) + 1 shared precision slider
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: _AdjustTool.values.map((tool) {
+                        final sel = tool == _activeTool;
+                        final changed = (_toolValue(tool) - tool.def).abs() > 0.005;
+                        return Expanded(
+                          child: GestureDetector(
+                            onTap: () => setState(() => _activeTool = tool),
+                            child: Container(
+                              margin: const EdgeInsets.symmetric(horizontal: 2),
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              decoration: BoxDecoration(
+                                color: sel ? accent.withValues(alpha: 0.18) : Colors.white.withValues(alpha: 0.04),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: sel ? accent.withValues(alpha: 0.8) : Colors.transparent,
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      Icon(tool.icon, size: 19, color: sel ? accent : Colors.white70),
+                                      if (changed)
+                                        Positioned(
+                                          right: -4,
+                                          top: -3,
+                                          child: Container(
+                                            width: 5,
+                                            height: 5,
+                                            decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    tool.label,
+                                    style: TextStyle(
+                                      color: sel ? accent : Colors.white60,
+                                      fontSize: 10.5,
+                                      fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 44,
+                          child: Text(
+                            _activeTool.label,
+                            style: const TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                        ),
+                        Expanded(
+                          child: Slider(
+                            value: _toolValue(_activeTool).clamp(_activeTool.min, _activeTool.max),
+                            min: _activeTool.min,
+                            max: _activeTool.max,
+                            activeColor: accent,
+                            inactiveColor: Colors.white12,
+                            onChanged: (v) {
+                              setState(() => _setToolValue(_activeTool, v));
+                              _pushParams();
+                            },
+                          ),
+                        ),
+                        SizedBox(
+                          width: 56,
+                          child: Text(
+                            _formatToolValue(_activeTool),
+                            textAlign: TextAlign.right,
+                            style: TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+
+                  if (_statusMsg != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
                       child: Text(
-                        _bypass
-                            ? '原片对比中（松手恢复调色）'
-                            : (_activeLutPath != null ? '$_activeLutName · 长按对比原片' : '正在加载 LUT...'),
-                        style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
+                        _statusMsg!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: accent, fontSize: 11.5),
                       ),
                     ),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          // 6 built-in LUT cards + import .cube card
-          SizedBox(
-            height: 46,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              scrollDirection: Axis.horizontal,
-              itemCount: _builtinLuts.length + 1,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                if (i == _builtinLuts.length) {
-                  return ActionChip(
-                    avatar: Icon(Icons.add, size: 16, color: t.accent),
-                    label: const Text('导入 .cube', style: TextStyle(fontSize: 12)),
-                    onPressed: _importCustomCube,
-                  );
-                }
-                final sel = i == _selectedIdx;
-                return ChoiceChip(
-                  label: Text(_builtinLuts[i].name, style: const TextStyle(fontSize: 12)),
-                  selected: sel,
-                  selectedColor: t.accent,
-                  onSelected: (_) => _applyBuiltinLut(i),
-                );
-              },
-            ),
-          ),
-          // 5 uniform sliders
-          Container(
-            color: const Color(0xFF11161F),
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _slider('强度', '${(_intensity * 100).round()}%', _intensity, 0, 1, (v) => _intensity = v, t.accent),
-                _slider('曝光', _exposure.toStringAsFixed(1), _exposure, -2, 2, (v) => _exposure = v, t.accent),
-                _slider('对比度', _contrast.toStringAsFixed(2), _contrast, 0.5, 1.8, (v) => _contrast = v, t.accent),
-                _slider('饱和度', _saturation.toStringAsFixed(2), _saturation, 0, 2, (v) => _saturation = v, t.accent),
-                _slider('色温', _temp.toStringAsFixed(2), _temp, -1, 1, (v) => _temp = v, t.accent),
-                if (_statusMsg != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text(_statusMsg!, style: TextStyle(color: t.accent, fontSize: 11.5)),
-                  ),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: t.accent,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    onPressed: _exporting ? null : _export,
-                    icon: const Icon(Icons.movie_creation_outlined, size: 18),
-                    label: Text(
-                      _exporting ? '硬编导出中 $_exportPct%' : '高速导出到相册',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  Widget _slider(
-    String label,
-    String valText,
-    double value,
-    double min,
-    double max,
-    void Function(double) apply,
-    Color accent,
-  ) {
-    return SizedBox(
-      height: 30,
-      child: Row(
-        children: [
-          SizedBox(width: 48, child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12))),
-          Expanded(
-            child: Slider(
-              value: value,
-              min: min,
-              max: max,
-              activeColor: accent,
-              onChanged: (v) {
-                setState(() => apply(v));
-                _pushParams();
-              },
-            ),
+  Widget _modeTab(String label, int index, Color accent) {
+    final sel = _bottomTab == index;
+    return GestureDetector(
+      onTap: () => setState(() => _bottomTab = index),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: sel ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: sel ? Colors.white : Colors.white54,
+            fontSize: 12.5,
+            fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
           ),
-          SizedBox(
-            width: 50,
-            child: Text(valText, textAlign: TextAlign.right, style: const TextStyle(color: Colors.white60, fontSize: 11)),
-          ),
-        ],
+        ),
       ),
     );
   }

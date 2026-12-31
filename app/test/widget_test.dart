@@ -80,9 +80,9 @@ void main() {
     expect(find.text('姿势'), findsOneWidget);
     expect(find.text('更多'), findsOneWidget);
 
-    // Live View hero monitor card visible on first tab
+    // Compact live view banner + STA tutorial both visible above the fold when disconnected
     expect(find.text('Z30 无线取景器'), findsOneWidget);
-    expect(find.text('开启实时取景'), findsOneWidget);
+    expect(find.text('5 GHz STA 配网与连接使用教程'), findsOneWidget);
 
     // Transfer tab: scan count cap chips + Live filter
     await tester.tap(find.text('传图'));
@@ -105,7 +105,7 @@ void main() {
     expect(find.text('原图'), findsOneWidget);
     expect(find.text('分屏'), findsOneWidget);
     expect(find.text('效果'), findsOneWidget);
-    expect(find.text('恢复原相机直出（全部撤销）'), findsOneWidget);
+    expect(find.text('恢复原相机直出'), findsOneWidget);
     expect(find.text('光晕'), findsOneWidget);
     expect(find.text('水印'), findsOneWidget);
     expect(find.text('AI仿色'), findsOneWidget);
@@ -147,7 +147,7 @@ void main() {
     await tester.tap(find.text('固件更新'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    expect(find.text('WL.PATCH 无线热更'), findsOneWidget);
+    expect(find.textContaining('WL.PATCH 无线热更'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));

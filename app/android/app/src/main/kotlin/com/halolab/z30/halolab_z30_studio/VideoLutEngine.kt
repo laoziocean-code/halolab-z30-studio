@@ -54,6 +54,9 @@ data class VideoGradeParams(
     val contrast: Float = 1.0f,
     val saturation: Float = 1.0f,
     val temp: Float = 0.0f,
+    val highlights: Float = 0.0f,
+    val shadows: Float = 0.0f,
+    val vignette: Float = 0.0f,
     val bypass: Boolean = false,
 )
 
@@ -147,6 +150,9 @@ private class VideoLutShaderProgram(
         glProgram.setFloatUniform("uContrast", if (p.bypass) 1f else p.contrast.coerceIn(0.2f, 2.5f))
         glProgram.setFloatUniform("uSaturation", if (p.bypass) 1f else p.saturation.coerceIn(0f, 2.5f))
         glProgram.setFloatUniform("uTemp", if (p.bypass) 0f else p.temp.coerceIn(-1f, 1f))
+        glProgram.setFloatUniform("uHighlights", if (p.bypass) 0f else p.highlights.coerceIn(-1f, 1f))
+        glProgram.setFloatUniform("uShadows", if (p.bypass) 0f else p.shadows.coerceIn(-1f, 1f))
+        glProgram.setFloatUniform("uVignette", if (p.bypass) 0f else p.vignette.coerceIn(0f, 1f))
         glProgram.bindAttributesAndUniforms()
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -233,6 +239,9 @@ private class VideoLutShaderProgram(
             uniform float uContrast;
             uniform float uSaturation;
             uniform float uTemp;
+            uniform float uHighlights;
+            uniform float uShadows;
+            uniform float uVignette;
             varying vec2 vTexSamplingCoord;
 
             vec3 sampleCube3D(vec3 c) {
@@ -252,15 +261,32 @@ private class VideoLutShaderProgram(
 
             void main() {
                 vec4 src = texture2D(uTexSampler, vTexSamplingCoord);
+                // Step 1: Pre-LUT exposure & white-balance shift (smooth in N-Log / HLG space).
                 vec3 c = clamp(src.rgb * exp2(uExposure), 0.0, 1.0);
                 c.r = clamp(c.r * (1.0 + uTemp * 0.12), 0.0, 1.0);
                 c.b = clamp(c.b * (1.0 - uTemp * 0.12), 0.0, 1.0);
-                c = clamp((c - 0.5) * uContrast + 0.5, 0.0, 1.0);
-                float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-                c = clamp(mix(vec3(luma), c, uSaturation), 0.0, 1.0);
+
+                // Step 2: 3D LUT transform (N-Log/HLG -> Rec.709 creative grade) mixed by intensity.
                 if (uHasLut > 0.5) {
                     vec3 lutCol = sampleCube3D(c);
                     c = mix(c, lutCol, uIntensity);
+                }
+
+                // Step 3: Post-LUT display-space highlights, shadows, contrast, saturation & vignette.
+                float luma0 = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                float hiMask = smoothstep(0.45, 0.95, luma0);
+                float shMask = 1.0 - smoothstep(0.02, 0.45, luma0);
+                c = clamp(c + hiMask * uHighlights * 0.22 + shMask * uShadows * 0.22, 0.0, 1.0);
+
+                c = clamp((c - 0.5) * uContrast + 0.5, 0.0, 1.0);
+                float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                c = clamp(mix(vec3(luma), c, uSaturation), 0.0, 1.0);
+
+                if (uVignette > 0.001) {
+                    vec2 uv = vTexSamplingCoord - vec2(0.5);
+                    float dist = dot(uv, uv) * 2.2;
+                    float vig = clamp(1.0 - uVignette * 0.55 * smoothstep(0.22, 1.15, dist), 0.25, 1.0);
+                    c *= vig;
                 }
                 gl_FragColor = vec4(c, src.a);
             }
@@ -322,9 +348,38 @@ private class VideoLutPlatformView(
                         contrast = (call.argument<Double>("contrast")?.toFloat()) ?: cur.contrast,
                         saturation = (call.argument<Double>("saturation")?.toFloat()) ?: cur.saturation,
                         temp = (call.argument<Double>("temp")?.toFloat()) ?: cur.temp,
+                        highlights = (call.argument<Double>("highlights")?.toFloat()) ?: cur.highlights,
+                        shadows = (call.argument<Double>("shadows")?.toFloat()) ?: cur.shadows,
+                        vignette = (call.argument<Double>("vignette")?.toFloat()) ?: cur.vignette,
                         bypass = call.argument<Boolean>("bypass") ?: cur.bypass,
                     )
                     result.success(true)
+                }
+                "togglePlay" -> {
+                    val play = !player.playWhenReady
+                    player.playWhenReady = play
+                    result.success(play)
+                }
+                "seekTo" -> {
+                    val ms = call.argument<Number>("ms")?.toLong() ?: 0L
+                    player.seekTo(ms.coerceAtLeast(0L))
+                    result.success(true)
+                }
+                "setMuted" -> {
+                    val muted = call.argument<Boolean>("muted") ?: true
+                    player.volume = if (muted) 0f else 1f
+                    result.success(muted)
+                }
+                "getPosition" -> {
+                    val dur = player.duration.let { if (it > 0L) it else 0L }
+                    result.success(
+                        mapOf(
+                            "positionMs" to player.currentPosition.coerceAtLeast(0L),
+                            "durationMs" to dur,
+                            "playing" to player.playWhenReady,
+                            "muted" to (player.volume <= 0.01f),
+                        )
+                    )
                 }
                 else -> result.notImplemented()
             }

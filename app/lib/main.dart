@@ -20,6 +20,7 @@ import 'features/pose_studio_page.dart';
 import 'features/shutter_studio_page.dart';
 import 'features/transfer_page.dart';
 import 'widgets/frameless_chrome.dart';
+import 'widgets/imenu_editor_sheet.dart';
 import 'widgets/ios_liquid_glass.dart';
 import 'widgets/liquid_glass.dart';
 
@@ -233,6 +234,28 @@ class _StudioShellPageState extends State<_StudioShellPage>
   }
 
   static const List<int> _mobileTabToPage = [0, 1, 4, 5, 7];
+
+  void _openControlsWorkshop(BuildContext context, StudioState s) {
+    final client = s.client;
+    if (client == null) {
+      showIosGlassDialog(
+        context,
+        title: '尚未连接相机',
+        message: '请先前往「监看」页连接 Nikon Z30（USB-C 或 Wi-Fi），连接后即可可视化定制 Fn1/Fn2 实体键与机内 i 菜单两页。',
+        confirmLabel: '去连接',
+        cancelLabel: '稍后再说',
+      ).then((go) {
+        if (go == true && mounted) _selectTab(0);
+      });
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => CameraControlsWorkshopSheet(staClient: client, initialTab: 0),
+    );
+  }
 
   void _openMobileLogsSheet(BuildContext context, StudioState s) {
     final t = IosGlassTokens.of(context);
@@ -503,6 +526,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
             onOpenShutter: () => _selectTab(6),
             onOpenFirmware: () => _selectTab(3),
             onOpenLogs: () => _openMobileLogsSheet(context, s),
+            onOpenControlsWorkshop: () => _openControlsWorkshop(context, s),
           ),
           FilmDevelopPage(state: s),
         ];

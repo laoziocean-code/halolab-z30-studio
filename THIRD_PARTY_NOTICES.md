@@ -45,9 +45,11 @@ HaloLab Z30 Studio is an independent companion workbench licensed under the MIT 
 - Source: `https://github.com/darkyboys/gtg-color-grading`
 - License: CC0 1.0 Universal (Public Domain). Three `.cube` LUTs are trilinearly resampled to `17³` in `presets_library/film/`.
 
-### HaloLab Original LUT & Audio Assets (MIT)
+### HaloLab Original LUT, Sample, Pose & Audio Assets (MIT)
 - `presets_library/film/hl_portrait_*.cube` (10 curated portrait `.cube` LUTs)
-- `app/assets/presets/video_lut/*.cube` (8 mathematically generated N-Log / HLG / SDR 33³ video LUTs via `scripts/generate_video_luts.py`)
+- `app/assets/presets/video_lut/*.cube` (10 mathematically generated N-Log / HLG / SDR video LUTs, including `09_nlog_warm_hk.cube` and `10_nlog_film_bw.cube`)
+- `app/assets/presets/samples/sample_02_portrait.jpg`, `sample_03_night.jpg`, `sample_04_landscape.jpg` (3 original AI-generated MIT test photographs resized to 960×640, ≤ 120 KB each)
+- `app/assets/pose_library/pose_library_manifest.json` packs `food_cafe`, `arch_street`, `couple_duo` (90 procedurally generated MIT vector composition guides with spoken coaching tips)
 - `app/lib/core/half_press_synth.dart` (6 procedural half-press focus sound synthesizers)
 - `rust/crates/z30_audio` built-in procedural mechanical shutter presets
 

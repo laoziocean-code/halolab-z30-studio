@@ -87,6 +87,8 @@ class StaTcpClient {
   static const int cmdParamSet = 0x14;
   static const int cmdImenuGet = 0x15;
   static const int cmdImenuSet = 0x16;
+  static const int cmdSlotOp = 0x17;
+  static const int cmdModeLookGet = 0x18;
   static const int listFlagMtimeV2 = 0x0001;
 
   static const int stOk = 0;
@@ -481,6 +483,8 @@ class StaTcpClient {
         cmdParamSet ||
         cmdImenuGet ||
         cmdImenuSet ||
+        cmdSlotOp ||
+        cmdModeLookGet ||
         cmdAfDrive ||
         cmdCapture ||
         cmdGrabLv ||
@@ -851,6 +855,22 @@ class StaTcpClient {
           cmdTimeout: effTimeout,
         );
         return PtpCommandResult(_mapStatus(r.status), const [], Uint8List(0));
+
+      case WlExtOp.slotOp:
+        if (params.length < 3) {
+          return PtpCommandResult(PtpResponseCode.invalidParameter, const [], Uint8List(0));
+        }
+        final op = params[0] & 0xFF;
+        final kind = params[1] & 0xFF;
+        final slotA = params[2] & 0xFF;
+        final slotB = (params.length >= 4 ? params[3] : 0) & 0xFF;
+        final packed = op | (kind << 8) | (slotA << 16) | (slotB << 24);
+        final r = await _request(cmdSlotOp, p0: packed, cmdTimeout: effTimeout);
+        return PtpCommandResult(_mapStatus(r.status), const [], Uint8List(0));
+
+      case WlExtOp.modeLookGet:
+        final r = await _request(cmdModeLookGet, cmdTimeout: effTimeout);
+        return PtpCommandResult(_mapStatus(r.status), const [], r.data);
 
       case PtpStandardOp.getPartialObject:
         if (params.length < 3) {

@@ -1180,3 +1180,200 @@ class IosFloatingToast extends StatelessWidget {
     );
   }
 }
+
+/// iOS 26 Liquid Glass capsule toggle switch (replaces Material Switch/CheckboxListTile).
+class IosGlassToggle extends StatelessWidget {
+  const IosGlassToggle({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.activeColor,
+    this.enabled = true,
+  });
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final Color? activeColor;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = IosGlassTokens.of(context);
+    final accent = activeColor ?? t.accent;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: enabled
+          ? () {
+              HapticFeedback.selectionClick();
+              onChanged(!value);
+            }
+          : null,
+      child: AnimatedOpacity(
+        opacity: enabled ? 1.0 : 0.45,
+        duration: const Duration(milliseconds: 160),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: IosSpringPhysics.smoothOut,
+          width: 48,
+          height: 28,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            gradient: value
+                ? LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [accent, accent.withValues(alpha: 0.78)],
+                  )
+                : null,
+            color: value ? null : t.glassFillSunken,
+            border: Border.all(
+              color: value ? accent.withValues(alpha: 0.9) : t.borderTop,
+              width: 1.0,
+            ),
+            boxShadow: value
+                ? [BoxShadow(color: accent.withValues(alpha: 0.30), blurRadius: 10, offset: const Offset(0, 2))]
+                : null,
+          ),
+          child: AnimatedAlign(
+            duration: const Duration(milliseconds: 200),
+            curve: IosSpringPhysics.smoothOut,
+            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.22),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// iOS 26 Liquid Glass horizontal slider (replaces Material Slider in glass sheets).
+class IosGlassSlider extends StatelessWidget {
+  const IosGlassSlider({
+    super.key,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+    this.onChangeEnd,
+    this.divisions,
+    this.activeColor,
+  });
+
+  final double value;
+  final double min;
+  final double max;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChangeEnd;
+  final int? divisions;
+  final Color? activeColor;
+
+  double _snap(double raw) {
+    final clamped = raw.clamp(min, max).toDouble();
+    if (divisions == null || divisions! <= 0) return clamped;
+    final step = (max - min) / divisions!;
+    return (min + ((clamped - min) / step).round() * step).clamp(min, max).toDouble();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = IosGlassTokens.of(context);
+    final accent = activeColor ?? t.accent;
+    final ratio = ((value - min) / (max - min == 0 ? 1 : max - min)).clamp(0.0, 1.0);
+    return LayoutBuilder(
+      builder: (_, box) {
+        final w = math.max(40.0, box.maxWidth);
+        const thumbSize = 22.0;
+        final usable = w - thumbSize;
+        final thumbLeft = usable * ratio;
+
+        void handleDx(double dx, {bool done = false}) {
+          final r = ((dx - thumbSize * 0.5) / math.max(1.0, usable)).clamp(0.0, 1.0);
+          final next = _snap(min + r * (max - min));
+          if (done) {
+            onChangeEnd?.call(next);
+          } else {
+            onChanged(next);
+          }
+        }
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) {
+            final next = _snap(
+              min + ((d.localPosition.dx - thumbSize * 0.5) / math.max(1.0, usable)).clamp(0.0, 1.0) * (max - min),
+            );
+            HapticFeedback.selectionClick();
+            onChanged(next);
+            onChangeEnd?.call(next);
+          },
+          onHorizontalDragUpdate: (d) => handleDx(d.localPosition.dx),
+          onHorizontalDragEnd: (_) => onChangeEnd?.call(value),
+          child: SizedBox(
+            height: 32,
+            width: w,
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              children: [
+                // Track background
+                Container(
+                  height: 6,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    color: t.glassFillSunken,
+                    border: Border.all(color: t.borderTop.withValues(alpha: 0.45), width: 0.8),
+                  ),
+                ),
+                // Filled active track
+                Container(
+                  height: 6,
+                  width: math.max(6.0, thumbLeft + thumbSize * 0.5),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    gradient: LinearGradient(
+                      colors: [accent.withValues(alpha: 0.72), accent],
+                    ),
+                  ),
+                ),
+                // Glowing liquid glass thumb
+                Positioned(
+                  left: thumbLeft,
+                  child: Container(
+                    width: thumbSize,
+                    height: thumbSize,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.white,
+                      border: Border.all(color: accent.withValues(alpha: 0.55), width: 1.5),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accent.withValues(alpha: 0.30),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

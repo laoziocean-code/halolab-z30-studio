@@ -429,6 +429,9 @@ class AndroidPlatformBridge {
     double contrast = 1.0,
     double saturation = 1.0,
     double temp = 0.0,
+    double highlights = 0.0,
+    double shadows = 0.0,
+    double vignette = 0.0,
   }) async {
     if (!Platform.isAndroid || inputPath.isEmpty) return null;
     try {
@@ -441,6 +444,9 @@ class AndroidPlatformBridge {
         'contrast': contrast,
         'saturation': saturation,
         'temp': temp,
+        'highlights': highlights,
+        'shadows': shadows,
+        'vignette': vignette,
       });
       if (raw == null) return null;
       return (

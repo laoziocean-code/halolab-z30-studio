@@ -3,18 +3,24 @@
 <p align="left">
   <a href="https://github.com/laoziocean-code/halolab-z30-studio/releases"><img src="https://img.shields.io/github/v/release/laoziocean-code/halolab-z30-studio?style=for-the-badge&labelColor=0b3f46&color=d9822b&label=Studio%20Release" alt="Latest Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: MIT"></a>
-  <a href="https://github.com/laoziocean-code/HaloLab-Z30"><img src="https://img.shields.io/badge/Firmware-HaloLab%20Z30%20v6.0%20(WLCL%202.0)-0b3f46?style=for-the-badge&color=2b6cb0" alt="HaloLab Z30 Firmware"></a>
+  <a href="https://github.com/laoziocean-code/HaloLab-Z30"><img src="https://img.shields.io/badge/Firmware-HaloLab%20Z30%20v6.1%20(WLCL%202.0)-0b3f46?style=for-the-badge&color=2b6cb0" alt="HaloLab Z30 Firmware"></a>
 </p>
 
 面向 **Nikon Z30（C 1.20 · 适配 [Wonder Lantern Z30](https://github.com/WonderLantern/wonder-lantern-z30) 与非官方衍生版 [HaloLab Z30](https://github.com/laoziocean-code/HaloLab-Z30)）** 的跨平台配套客户端，采用 **MIT 协议** 独立维护，通过公开 PTP/IP 协议与 SD 卡文件契约与固件仓库完全解耦，零账号、零后端、全本地离线可用。本工具为独立社区软件，并非 Wonder Lantern 或 Nikon 官方发布。
 
 > [!NOTE]
-> 当前版本：**[v0.4.0](https://github.com/laoziocean-code/halolab-z30-studio/releases/tag/v0.4.0)（Windows 桌面便携版 + Android arm64 手机伴侣端双端同步发布）**。  
-> 配合固件 **[HaloLab Z30 v6.0-halolab](https://github.com/laoziocean-code/HaloLab-Z30/releases/tag/v6.0-halolab)**（`halolab-v23`）可解锁 **5 GHz STA 无线自动发现、首页快捷胶囊控制条、64 款模拟相机管理、可视化两页 `i` 菜单编辑、新版保活传图队列（含无损 GPS 写入与抖音实况兼容）、手机胶片快冲页、视频 LUT 调色页、以及 6 款半按对焦音一键推送**。
+> 当前版本：**[v0.5.4](https://github.com/laoziocean-code/halolab-z30-studio/releases/tag/v0.5.4)（Android arm64 手机伴侣端发布；Windows 桌面便携版见 [v0.4.0](https://github.com/laoziocean-code/halolab-z30-studio/releases/tag/v0.4.0)）**。  
+> 配合固件 **[HaloLab Z30 v6.1-halolab](https://github.com/laoziocean-code/HaloLab-Z30/releases/tag/v6.1-halolab)**（`halolab-v28`）新增 **按模式记忆风格（P/S/A/M/U1/U2/U3 绑定模拟相机与滤镜）、槽位删除/交换、姿势导演与手绘草图编辑器、Rust LUT 导入器严格域名校验（拒绝 1D LUT / 非 `[0,1]` 域 / NaN），并彻底清理 CC BY-SA 错域 `sp_*` 与反相负片资产**。
 
 ---
 
-## ✨ v0.4.0 重磅新特性（移动暗房 + 无线控制全面跃升）
+## ✨ v0.5.4 主要升级（基于 v0.4.0）
+
+- **按模式记忆风格 & 姿势导演**：支持 `0x9F8C` 槽位删除/交换、`0x9F8D` 跨模式色彩记忆配置面板，以及姿势镜像/线框色/缩放控制与草图编辑器。
+- **LUT 导入器安全加固**：`z30_lut_yf4` 严格拒绝 `LUT_1D_SIZE`、非 `[0, 1]` 的 `DOMAIN_MIN/MAX` 及 `NaN/Inf` 数值，避免导入 Log/HDR LUT 时静默错算。
+- **预设母库合规与画质清理**：彻底移除 30 个 CC BY-SA `sp_*` / 反相负片文件（`sp_provia_print` / `sp_velvia_print`），离线母库精简为 **384 套合规预设**，内置视频 LUT 扩充至 **10 套**。
+
+## ✨ v0.4.0 既有核心特性（移动暗房 + 无线控制）
 
 ### 1. 5 GHz STA 无线自动发现 & 首页快捷胶囊控制条
 - **双模无缝连接**：支持 **5 GHz STA 模式**（相机连手机热点或路由器，打开 App 自动扫描发现或填 IP 直连，手机 4G/5G 不断网）与传统相机热点模式（自动绑定 Wi-Fi 网卡绕过移动数据干扰）。
@@ -27,8 +33,8 @@
 
 ### 3. 手机端胶片快冲页 & 视频 LUT 调色页
 - **胶片快冲暗房（`mobile_film_darkroom_page`）**：手机端直接读取 **NEF / JPG**，提供 **浓度 / 曝光 / 色温 / 颗粒 / 35mm 烧边** 5 维实时滑块冲洗直出相册。
-- **视频 LUT 调色页（`video_lut_page`）**：内置 8 款纯数学定标的 `33³` **N-Log / HLG / SDR** 视频 LUT（`VideoLutEngine.kt`），拍完 4K HLG / N-Log 手机直接套 LUT 导出成片。
-- **精选母库 & 中文影调光线指南**：全套内置 **396 套精选离线预设**（182 云创 NP3 + 214 经典胶片 LUT，含 10 套 HaloLab 原创人像配方）与 8 套视频 LUT，每套均附中文影调特点与适用光线建议。
+- **视频 LUT 调色页（`video_lut_page`）**：内置 10 款纯数学定标的 `33³` **N-Log / HLG / SDR** 视频 LUT（`VideoLutEngine.kt`），拍完 4K HLG / N-Log 手机直接套 LUT 导出成片。
+- **精选母库 & 中文影调光线指南**：全套内置 **384 套合规离线预设**（182 云创 NP3 + 202 经典胶片 LUT，含 10 套 HaloLab 原创人像配方）与 10 套视频 LUT，每套均附中文影调特点与适用光线建议。
 
 ### 4. 半按对焦音工坊（`HALF.WAV` 一键推送）
 - 新增 **6 款程序化合成经典半按对焦音**（`half_press_synth.dart`），一键无线推送至相机 `HALF.WAV`（同时保留 5 槽位 `SHUTTER.WAV` + `1..4.WAV` 快门音工坊）。
@@ -68,7 +74,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build_windows.ps
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build_android.ps1
 ```
 
-产物输出至 `dist/HaloLabZ30Studio/halolab_z30_studio.exe` 与 `dist/HaloLab-Z30-Mobile-v0.4.0-arm64.apk`。
+产物输出至 `dist/HaloLabZ30Studio/halolab_z30_studio.exe` 与 `dist/HaloLab-Z30-Mobile-v0.5.4-arm64.apk`。
 
 ## 开源许可与致谢上游
 

@@ -64,6 +64,18 @@ class WlExtOp {
   static const int paramSet = 0x9F89;
   static const int imenuGet = 0x9F8A;
   static const int imenuSet = 0x9F8B;
+  static const int slotOp = 0x9F8C;
+  static const int modeLookGet = 0x9F8D;
+}
+
+class WlSlotOp {
+  static const int delete = 1;
+  static const int swap = 2;
+}
+
+class WlSlotKind {
+  static const int np3 = 1;
+  static const int lut = 2;
 }
 
 class WlReloadMask {
