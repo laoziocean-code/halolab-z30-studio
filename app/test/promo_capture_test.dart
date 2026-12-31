@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:halolab_z30_studio/main.dart';
 
-const _outDir = r'd:\Z30刷机\video_promo_remotion\public\assets\real_app';
+const _outDir = r'd:\Z30刷机\xhs_promo_v5\assets\mobile';
 const _materialFontPath =
     r'D:\devtools\flutter\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf';
 

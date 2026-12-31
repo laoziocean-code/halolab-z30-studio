@@ -1,7 +1,0 @@
-HaloLab Z30 Studio presets_library changes:
-- SpektraFilm v0.34 film LUTs (CC-BY-SA-4.0, Andrea Volpato / https://github.com/andreavolpato/spektrafilm)
-  were trilinearly resampled from 33^3/65^3 to compact 17^3 sRGB .cube files for real-time preview.
-  License copy included verbatim in SPEKTRAFILM_LICENSE.txt.
-- YahiaAngelo/Film-Luts (MIT) .cube LUTs were trilinearly resampled to compact 17^3.
-- slaycamera/luts (CC-BY-4.0, credit: slay — slaycamera.com) .cube LUTs were resampled to 17^3.
-- darkyboys/gtg-color-grading (CC0-1.0) .cube LUTs were resampled to 17^3.

@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import '../core/theme.dart';
+
 /// Shared mobile breakpoint check so Windows desktop (>=820px) remains untouched
 /// while Android and narrow mobile layouts render the iOS 26 Liquid Glass companion UI.
 bool isMobileIosLayout(BuildContext context) =>
@@ -120,7 +122,42 @@ class IosGlassTokens {
 
   static IosGlassTokens of(BuildContext context) {
     final isLight = Theme.of(context).brightness == Brightness.light;
-    return isLight ? light : dark;
+    final pref = HaloColors.accentPref;
+    final base = isLight ? light : dark;
+    final (accent, bright, orb) = switch ((isLight, pref)) {
+      (false, HaloAccentPref.teal) => (const Color(0xFF28D6C8), const Color(0xFF4CF0E3), const Color(0xFF0D4E56)),
+      (true, HaloAccentPref.teal) => (const Color(0xFF0A9E96), const Color(0xFF06837C), const Color(0xFFB3ECE7)),
+      (false, HaloAccentPref.imperialGold) => (const Color(0xFFF5C428), const Color(0xFFFFD95E), const Color(0xFF4F3D0E)),
+      (true, HaloAccentPref.imperialGold) => (const Color(0xFFB78103), const Color(0xFF8F6300), const Color(0xFFF7E4A6)),
+      (false, HaloAccentPref.neonRed) => (const Color(0xFFFF5A67), const Color(0xFFFF858F), const Color(0xFF521820)),
+      (true, HaloAccentPref.neonRed) => (const Color(0xFFD92638), const Color(0xFFB31929), const Color(0xFFFAC5CB)),
+      (false, HaloAccentPref.kodakBlue) => (const Color(0xFF4CA3FF), const Color(0xFF7CC0FF), const Color(0xFF13345C)),
+      (true, HaloAccentPref.kodakBlue) => (const Color(0xFF005FCC), const Color(0xFF00499E), const Color(0xFFBDD9FC)),
+    };
+    return IosGlassTokens(
+      isLight: base.isLight,
+      canvasBg: base.canvasBg,
+      orbPrimary: orb,
+      orbSecondary: base.orbSecondary,
+      orbWarm: base.orbWarm,
+      glassFill: base.glassFill,
+      glassFillStrong: base.glassFillStrong,
+      glassFillSunken: base.glassFillSunken,
+      borderTop: base.borderTop,
+      borderBottom: base.borderBottom,
+      borderAccent: accent.withValues(alpha: isLight ? 0.6 : 0.55),
+      specularSheen: base.specularSheen,
+      shadowColor: base.shadowColor,
+      accent: accent,
+      accentBright: bright,
+      accentBg: accent.withValues(alpha: isLight ? 0.12 : 0.18),
+      ink: base.ink,
+      inkSecondary: base.inkSecondary,
+      inkMuted: base.inkMuted,
+      ok: base.ok,
+      warn: base.warn,
+      danger: base.danger,
+    );
   }
 }
 

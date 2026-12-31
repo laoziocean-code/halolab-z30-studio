@@ -620,6 +620,64 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
     }
   }
 
+  Future<void> _clearPoseNow() async {
+    final c = widget.state.client;
+    if (c == null || !c.isConnected) {
+      widget.state.showToast('请先连接 Z30（USB-C / 5GHz STA / 相机 Wi-Fi 均可）', isError: true);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final ok = await c.setCameraParam(10, 0);
+      if (!mounted) return;
+      if (ok) {
+        setState(() => _status = '已关闭相机屏幕姿势框（恢复纯净取景）');
+        widget.state.showToast('已关闭姿势框');
+      } else {
+        widget.state.showToast('关闭姿势框失败，请确认固件已同步至 v21 补丁', isError: true);
+      }
+    } catch (e) {
+      if (mounted) widget.state.showToast('关闭姿势框失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        if (mounted) widget.state.clearToast();
+      });
+    }
+  }
+
+  Future<void> _activatePoseNow() async {
+    final c = widget.state.client;
+    if (c == null || !c.isConnected) {
+      widget.state.showToast('请先连接 Z30（USB-C / 5GHz STA / 相机 Wi-Fi 均可）', isError: true);
+      return;
+    }
+    if (_dirty) {
+      await _pushWifi();
+      if (_dirty || !mounted) return;
+    }
+    setState(() => _busy = true);
+    try {
+      final poseId = _selectedSlot + 1; // 1..30
+      final ok = await c.setCameraParam(10, poseId);
+      if (!mounted) return;
+      final label = 'P${poseId.toString().padLeft(2, '0')}「${_slotNames[_selectedSlot]}」';
+      if (ok) {
+        setState(() => _status = '相机屏幕已立即显示姿势框：$label');
+        widget.state.showToast('相机已立即显示：$label');
+      } else {
+        widget.state.showToast('立即显示失败，请确认固件已同步至 v21 补丁', isError: true);
+      }
+    } catch (e) {
+      if (mounted) widget.state.showToast('立即显示失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        if (mounted) widget.state.clearToast();
+      });
+    }
+  }
+
   Future<void> _pushWifi() async {
     setState(() => _busy = true);
     widget.state.showToast('正在检测相机无线扩展状态…', progress: 0);
@@ -1374,24 +1432,43 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                 children: [
                   Expanded(
                     child: IosGlassButton(
-                      label: _dirty
-                          ? '一键保存到相机 · 未同步 (${(binBytes / 1024).toStringAsFixed(0)}K)'
-                          : '一键保存到相机 (${(binBytes / 1024).toStringAsFixed(0)}K)',
+                      label: _dirty ? '保存到相机*' : '保存到相机',
                       icon: Icons.save_alt_rounded,
-                      primary: true,
                       loading: _busy,
                       expanded: true,
                       onPressed: _busy || overSize ? null : _pushWifi,
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IosGlassButton(
-                    label: '线稿提取',
+                  Expanded(
+                    child: IosGlassButton(
+                      label: '立即生效',
+                      icon: Icons.bolt_rounded,
+                      primary: true,
+                      loading: _busy,
+                      expanded: true,
+                      onPressed: _busy || overSize ? null : _activatePoseNow,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IosGlassIconButton(
                     icon: Icons.add_photo_alternate_outlined,
-                    compact: true,
-                    onPressed: _busy ? null : _importLineartToMaster,
+                    size: 38,
+                    tooltip: '线稿提取',
+                    onTap: _busy ? null : _importLineartToMaster,
                   ),
                 ],
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: IosGlassButton(
+                  label: '关闭姿势框（立即撤销）',
+                  icon: Icons.layers_clear_rounded,
+                  compact: true,
+                  expanded: true,
+                  onPressed: _busy ? null : _clearPoseNow,
+                ),
               ),
             ],
           ),

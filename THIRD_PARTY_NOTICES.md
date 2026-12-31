@@ -1,15 +1,16 @@
 # Third-Party Notices
 
-HaloLab Z30 Studio is licensed under the MIT License (see [LICENSE](LICENSE)).
+HaloLab Z30 Studio is an independent companion workbench licensed under the MIT License (see [LICENSE](LICENSE)). It interacts with Nikon Z30 cameras running **Wonder Lantern Z30** / **HaloLab Z30** strictly over public PTP/IP opcodes and file format contracts, and is **not** an official Wonder Lantern or Nikon release.
 
 ## Upstream / Referenced Components
 
-### Miku-Z / z30-direct-isp-tool (MIT)
-- Source: `compiler.py` (`EXPEED 6 Direct-ISP RGB65 compiler for Nikon Z30 (C 1.20)`) as included in `wonder-lantern-z30`.
+### Miku-Z / z30-direct-isp-tool (MIT historical snapshot)
+- Source: `compiler.py` (`EXPEED 6 Direct-ISP RGB65 compiler for Nikon Z30 (C 1.20)`) from the historical MIT-licensed snapshot prior to commit `3643d75`.
 - Copyright (c) 2026 Mikuder
 - Copyright (c) 2026 Wonder Lantern Z30 contributors
 - License: MIT License (`licenses/Z30-Direct-ISP-Tool-MIT.txt` in upstream repo).
 - Used as the clean-room specification / MIT-compatible basis for `rust/crates/z30_lut_yf4` (Direct-ISP 1 KB `MP01`/`HS01`/`RG01` encoder).
+- **Upstream license update note (2026-12-30)**: Upstream `Miku-Z/z30-direct-isp-tool` switched commits from `3643d75` onward to *Z30 Direct-ISP Community License 2.0* (aligned with WLCL 2.0), and `Miku-Z/z30-flexible-color-whitebox` is licensed under GPL-3.0. This MIT repository does **not** incorporate code from `3643d75` onward or from the GPL-3.0 / MIT-NC white-box repositories.
 
 ### OpenCV Zoo YuNet (`face_detection_yunet_2023mar.onnx`, MIT)
 - Source: `https://github.com/opencv/opencv_zoo`
@@ -33,7 +34,7 @@ HaloLab Z30 Studio is licensed under the MIT License (see [LICENSE](LICENSE)).
 
 ### YahiaAngelo / Film-Luts (MIT)
 - Source: `https://github.com/YahiaAngelo/Film-Luts`
-- License: MIT License. Film emulation `.cube` LUTs are trilinearly resampled to `17³` in `presets_library/film/`.
+- License: MIT License. Curated film emulation `.cube` LUTs are trilinearly resampled to `17³` in `presets_library/film/`.
 
 ### slaycamera / luts (CC-BY-4.0)
 - Source: `https://github.com/slaycamera/luts`
@@ -44,15 +45,20 @@ HaloLab Z30 Studio is licensed under the MIT License (see [LICENSE](LICENSE)).
 - Source: `https://github.com/darkyboys/gtg-color-grading`
 - License: CC0 1.0 Universal (Public Domain). Three `.cube` LUTs are trilinearly resampled to `17³` in `presets_library/film/`.
 
-### SpektraFilm film LUT bundles (CC-BY-SA-4.0)
-- Source: `https://github.com/andreavolpato/spektrafilm`
-- Author: Andrea Volpato
-- License: Creative Commons Attribution-ShareAlike 4.0 International (`CC-BY-SA-4.0`). The verbatim license text is preserved at `presets_library/licenses/SPEKTRAFILM_LICENSE.txt` and resampling changes are documented in `presets_library/licenses/CHANGELOG.txt`.
+### HaloLab Original LUT & Audio Assets (MIT)
+- `presets_library/film/hl_portrait_*.cube` (10 curated portrait `.cube` LUTs)
+- `app/assets/presets/video_lut/*.cube` (8 mathematically generated N-Log / HLG / SDR 33³ video LUTs via `scripts/generate_video_luts.py`)
+- `app/lib/core/half_press_synth.dart` (6 procedural half-press focus sound synthesizers)
+- `rust/crates/z30_audio` built-in procedural mechanical shutter presets
+
+### Optional Local Host Integration (NO bundled third-party code or LUTs)
+- `app/lib/core/spektra_host_client.dart` talks to an optional user-hosted local SpektraFilm service over HTTP only; no `andreavolpato/spektrafilm` code or `.cube` LUT files are bundled in `halolab-z30-studio` v0.4.0+.
 
 ### Projects Referenced Strictly for Concepts / Protocol Design (NO code copied)
-- `WonderLantern/wonder-lantern-z30` (`LicenseRef-Wonder-Lantern-Community` + MIT modules): protocol contract (`0x9FF2~0x9FF6`, `S_EXT_HANDLER`, `0x5047` pose table, `ZYF4` header specification).
+- `WonderLantern/wonder-lantern-z30` (**WLCL 2.0**, `LicenseRef-Wonder-Lantern-Community-2.0` + historical MIT/WLCL 1.0): protocol contract (`0x9FF2~0x9FF6`, `S_EXT_HANDLER`, `0x5047` pose table, `ZYF4` header specification).
+- `laoziocean-code/HaloLab-Z30` (**WLCL 2.0**): derivative firmware extensions (`0x9F80~0x9F87` PTP/IP extensions, 64 camera profile slots, 5 GHz STA discovery).
 - `mmattes/ptpip`, `libgphoto2` docs, `simeonpilgrim/nikon-firmware-tools`: PTP/IP wire framing reference.
 - `RealCaCl2/ZTransfer`, `AchooLuv/NikonLink`, `erdemkosk/apertin`, `crispin81/RapidCulling` (AGPL-3.0), `YCX81/lut-to-np3` (AGPL-3.0-only): **design/UX reference only; zero source code copied.** See [docs/license-audit.md](docs/license-audit.md).
 
 ## Non-Affiliation Disclaimer
-This project is an independent community tool and is not affiliated with, endorsed by, or supported by Nikon Corporation. Stock firmware files (e.g., `Z_30_0120.bin`) are never bundled or distributed in this repository.
+This project is an independent community tool and is not affiliated with, endorsed by, or supported by Nikon Corporation or the official Wonder Lantern project. Stock firmware files (e.g., `Z_30_0120.bin`) and patched loader binaries (`EG209020.BIN`) are never bundled or distributed in this repository.

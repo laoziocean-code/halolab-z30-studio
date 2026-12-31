@@ -200,12 +200,14 @@ class PtpIpClient {
     this.friendlyName = 'HaloLabStudio',
   })  : _customHandler = null,
         _customClose = null,
+        _customIsConnected = null,
         transportLabel = 'Wi-Fi PTP/IP',
         isUsb = false;
 
   PtpIpClient.custom({
     required PtpCommandHandler commandHandler,
     Future<void> Function()? onClose,
+    bool Function()? isConnectedCheck,
     this.transportLabel = 'USB-C OTG',
     this.isUsb = true,
     this.timeout = const Duration(seconds: 12),
@@ -213,7 +215,8 @@ class PtpIpClient {
         port = 0,
         friendlyName = 'HaloLabStudio',
         _customHandler = commandHandler,
-        _customClose = onClose;
+        _customClose = onClose,
+        _customIsConnected = isConnectedCheck;
 
   final String host;
   final int port;
@@ -223,6 +226,7 @@ class PtpIpClient {
   final bool isUsb;
   final PtpCommandHandler? _customHandler;
   final Future<void> Function()? _customClose;
+  final bool Function()? _customIsConnected;
   bool _customConnected = true;
 
   Socket? _cmdSock;
@@ -320,7 +324,9 @@ class PtpIpClient {
     });
   }
 
-  bool get isConnected => _customHandler != null ? _customConnected : (_cmdSock != null && _evtSock != null);
+  bool get isConnected => _customHandler != null
+      ? (_customConnected && (_customIsConnected?.call() ?? true))
+      : (_cmdSock != null && _evtSock != null);
   bool get isSessionOpen => _sessionOpen;
 
   Future<void> connect() async {
@@ -714,8 +720,15 @@ class PtpIpClient {
     }
   }
 
-  /// Extracts embedded JPEG bytes (`FF D8 ... FF D9`) and roll orientation (degrees) from Nikon's Live View payload.
+  /// Extracts embedded JPEG bytes (`FF D8 ... FF D9`) or direct 24-bit BMP bytes from Live View payload.
   static ({Uint8List jpeg, int rotationDeg})? extractLiveViewFrame(Uint8List raw) {
+    if (raw.length >= 54 && raw[0] == 0x42 && raw[1] == 0x4D) {
+      final bd = ByteData.sublistView(raw, 0, 6);
+      final fileSize = bd.getUint32(2, Endian.little);
+      if (fileSize >= 54 && fileSize <= raw.length) {
+        return (jpeg: raw, rotationDeg: 0);
+      }
+    }
     if (raw.length < 16) return null;
     int start = -1;
     final scanLimit = raw.length - 3;
@@ -855,6 +868,10 @@ class PtpIpClient {
     if (fnRes.nextOff < res.data.length) {
       final dtRes = _readPtpString(res.data, bd, fnRes.nextOff);
       capDate = _parsePtpCaptureDate(dtRes.value);
+      if (capDate == null && dtRes.nextOff < res.data.length) {
+        final modRes = _readPtpString(res.data, bd, dtRes.nextOff);
+        capDate = _parsePtpCaptureDate(modRes.value);
+      }
     }
     return PtpObjectInfo(
       handle: handle,
@@ -955,6 +972,144 @@ class PtpIpClient {
       throw PtpException('GetObject 失败', res.responseCode);
     }
     return res.data;
+  }
+
+  /// Streams a file via standard PTP GetPartialObject (0x101B) in [chunkBytes] slices
+  /// so USB-C & Camera AP get real-time progress, MB/s speed, and clean mid-stream cancel.
+  Future<Uint8List> getObjectChunked(
+    int handle,
+    int totalSize, {
+    int chunkBytes = 1024 * 1024,
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    if (isCancelled?.call() == true) throw PtpException('传输已取消');
+    if (totalSize <= 0 || totalSize <= chunkBytes) {
+      final data = await getObject(handle);
+      onProgress?.call(data.length, totalSize > 0 ? totalSize : data.length);
+      return data;
+    }
+    final out = BytesBuilder(copy: false);
+    var offset = 0;
+    while (offset < totalSize) {
+      if (isCancelled?.call() == true) throw PtpException('传输已取消');
+      final reqLen = (totalSize - offset) < chunkBytes ? (totalSize - offset) : chunkBytes;
+      final res = await command(
+        PtpStandardOp.getPartialObject,
+        params: [handle, offset, reqLen],
+        cmdTimeout: const Duration(seconds: 25),
+      );
+      if (res.responseCode == PtpResponseCode.operationNotSupported && offset == 0) {
+        final full = await getObject(handle);
+        onProgress?.call(full.length, totalSize);
+        return full;
+      }
+      if (res.responseCode != PtpResponseCode.ok) {
+        throw PtpException('GetPartialObject 失败 @ $offset', res.responseCode);
+      }
+      if (res.data.isEmpty) break;
+      out.add(res.data);
+      offset += res.data.length;
+      onProgress?.call(offset, totalSize);
+    }
+    return out.toBytes();
+  }
+
+  /// Unified camera runtime parameter read across USB-C, Camera AP (0x9F88), and 5GHz STA.
+  Future<Map<String, int>> getCameraParams({Duration? cmdTimeout}) async {
+    final res = await command(
+      WlExtOp.paramGet,
+      cmdTimeout: cmdTimeout ?? const Duration(seconds: 4),
+    );
+    if (res.responseCode != PtpResponseCode.ok || res.data.length < 64) {
+      return const {};
+    }
+    final bd = ByteData.sublistView(res.data, 0, 64);
+    final w0 = bd.getUint32(0, Endian.little);
+    return {
+      'version': w0 & 0xFF,
+      'half_press_sound': (w0 >> 8) & 0xFF,
+      'lut_slot': bd.getUint32(4, Endian.little),
+      'lut_strength_idx': bd.getUint32(8, Endian.little),
+      'tone_mode': bd.getUint32(12, Endian.little),
+      'face_v2': bd.getUint32(16, Endian.little),
+      'bird_v1': bd.getUint32(20, Endian.little),
+      'af_area_code': bd.getUint32(24, Endian.little),
+      'focus_mode': bd.getUint32(28, Endian.little),
+      'live_photo': bd.getUint32(32, Endian.little),
+      'active_cam_id': bd.getUint32(36, Endian.little),
+      'aspect_profile': bd.getUint32(36, Endian.little),
+      'pose_id': bd.getUint32(40, Endian.little),
+      'film_grain': bd.getUint32(40, Endian.little),
+      'soft_focus': bd.getUint32(44, Endian.little),
+      'skin_soften': bd.getUint32(48, Endian.little),
+      'fn1_bind': bd.getUint32(44, Endian.little),
+      'fn2_bind': bd.getUint32(48, Endian.little),
+      'film_leak': bd.getUint32(52, Endian.little),
+      'fn_scene_word0': bd.getUint32(56, Endian.little),
+      'fn_scene_word1': bd.getUint32(60, Endian.little),
+    };
+  }
+
+  /// Unified camera runtime parameter write across USB-C, Camera AP (0x9F89), and 5GHz STA.
+  Future<bool> setCameraParam(
+    int id,
+    int value, {
+    Uint8List? extra,
+    Duration? cmdTimeout,
+  }) async {
+    final params = <int>[id, value];
+    if (extra != null && extra.length == 8) {
+      final bd = ByteData.sublistView(extra);
+      params.add(bd.getUint32(0, Endian.little));
+      params.add(bd.getUint32(4, Endian.little));
+    }
+    final res = await command(
+      WlExtOp.paramSet,
+      params: params,
+      cmdTimeout: cmdTimeout ?? const Duration(seconds: 4),
+    );
+    return res.responseCode == PtpResponseCode.ok;
+  }
+
+  /// Unified camera photo i-menu layout read across USB-C, Camera AP (0x9F8A), and 5GHz STA.
+  Future<({List<int> page1Stock, List<int> page1Overrides, List<int> page2Codes})?> getImenuLayout({
+    Duration? cmdTimeout,
+  }) async {
+    final res = await command(
+      WlExtOp.imenuGet,
+      cmdTimeout: cmdTimeout ?? const Duration(seconds: 4),
+    );
+    if (res.responseCode != PtpResponseCode.ok || res.data.length < 36) return null;
+    return (
+      page1Stock: List<int>.from(res.data.sublist(0, 12)),
+      page1Overrides: List<int>.from(res.data.sublist(12, 24)),
+      page2Codes: List<int>.from(res.data.sublist(24, 36)),
+    );
+  }
+
+  /// Unified camera photo i-menu layout write across USB-C, Camera AP (0x9F8B), and 5GHz STA.
+  Future<bool> setImenuLayout({
+    required List<int> page1Stock,
+    required List<int> page1Overrides,
+    required List<int> page2Codes,
+    Duration? cmdTimeout,
+  }) async {
+    if (page1Stock.length != 12 || page1Overrides.length != 12 || page2Codes.length != 12) {
+      throw ArgumentError('i-menu layout requires 12 cells per list');
+    }
+    final payload = Uint8List(36);
+    for (var i = 0; i < 12; i++) {
+      payload[i] = page1Stock[i] & 0xFF;
+      payload[12 + i] = page1Overrides[i] & 0xFF;
+      payload[24 + i] = page2Codes[i] & 0xFF;
+    }
+    final res = await command(
+      WlExtOp.imenuSet,
+      sendData: payload,
+      cmdTimeout: cmdTimeout ?? const Duration(seconds: 5),
+    );
+    return res.responseCode == PtpResponseCode.ok;
   }
 
   /// Writes `bytes` to the camera SD card via `0x9FF2~0x9FF4` (resident) or `0x9F81~0x9F83` (ext).

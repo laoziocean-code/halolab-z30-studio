@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -12,6 +13,7 @@ import 'core/theme.dart';
 import 'features/color_studio_page.dart';
 import 'features/connect_page.dart';
 import 'features/cull_page.dart';
+import 'features/film_develop_page.dart';
 import 'features/firmware_page.dart';
 import 'features/more_page.dart';
 import 'features/pose_studio_page.dart';
@@ -46,6 +48,16 @@ Future<void> main() async {
   runApp(const HaloLabStudioApp());
 }
 
+SystemUiOverlayStyle _haloSystemUiStyle({required bool isLight}) => SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: isLight ? Brightness.dark : Brightness.light,
+      statusBarBrightness: isLight ? Brightness.light : Brightness.dark,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarIconBrightness: isLight ? Brightness.dark : Brightness.light,
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarContrastEnforced: false,
+    );
+
 class HaloLabStudioApp extends StatefulWidget {
   const HaloLabStudioApp({super.key});
 
@@ -57,6 +69,7 @@ class _HaloLabStudioAppState extends State<HaloLabStudioApp>
     with WidgetsBindingObserver {
   final StudioState _state = StudioState();
   Brightness _sysBrightness = PlatformDispatcher.instance.platformBrightness;
+  Brightness? _lastSysBrightness;
   bool? _lastIsLight;
 
   @override
@@ -70,6 +83,13 @@ class _HaloLabStudioAppState extends State<HaloLabStudioApp>
     final b = PlatformDispatcher.instance.platformBrightness;
     if (b != _sysBrightness) {
       setState(() => _sysBrightness = b);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_state.onAppResumed());
     }
   }
 
@@ -92,13 +112,24 @@ class _HaloLabStudioAppState extends State<HaloLabStudioApp>
       builder: (ctx, _) {
         final isLight = _state.resolvedIsLight(_sysBrightness);
         HaloColors.isLight = isLight;
-        if (_lastIsLight != null && _lastIsLight != isLight) {
+        final prevIsLight = _lastIsLight;
+        final prevSysBrightness = _lastSysBrightness;
+        if (prevIsLight != isLight || prevSysBrightness != _sysBrightness) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
-            (context as Element).visitChildren(_forceRepaintAll);
+            SystemChrome.setSystemUIOverlayStyle(_haloSystemUiStyle(isLight: isLight));
+            unawaited(
+              AndroidPlatformBridge.setSystemBarAppearance(isLight: isLight).then((forcedWhite) {
+                if (mounted) _state.setForcedWhiteStatusBar(forcedWhite);
+              }),
+            );
+            if (prevIsLight != null && prevIsLight != isLight) {
+              (context as Element).visitChildren(_forceRepaintAll);
+            }
           });
         }
         _lastIsLight = isLight;
+        _lastSysBrightness = _sysBrightness;
         return MaterialApp(
           title: 'HaloLab Z30 Studio',
           debugShowCheckedModeBanner: false,
@@ -116,12 +147,14 @@ class _NavSpec {
     required this.activeIcon,
     required this.label,
     required this.group,
+    required this.pageIndex,
   });
 
   final IconData icon;
   final IconData activeIcon;
   final String label;
   final String group;
+  final int pageIndex;
 }
 
 class _StudioShellPage extends StatefulWidget {
@@ -140,13 +173,14 @@ class _StudioShellPageState extends State<_StudioShellPage>
   late final AnimationController _indicatorCtrl;
 
   static const _navItems = [
-    _NavSpec(icon: Icons.sensors_rounded, activeIcon: Icons.sensors_rounded, label: '设备连接', group: '工作台'),
-    _NavSpec(icon: Icons.photo_library_outlined, activeIcon: Icons.photo_library_rounded, label: '传图归档', group: '工作台'),
-    _NavSpec(icon: Icons.grid_view_outlined, activeIcon: Icons.grid_view_rounded, label: '暗房筛图', group: '工作台'),
-    _NavSpec(icon: Icons.system_update_alt_rounded, activeIcon: Icons.system_update_alt_rounded, label: '固件更新', group: '工坊'),
-    _NavSpec(icon: Icons.camera_outlined, activeIcon: Icons.camera_rounded, label: '模拟相机', group: '工坊'),
-    _NavSpec(icon: Icons.accessibility_new_rounded, activeIcon: Icons.accessibility_new_rounded, label: '姿势框', group: '工坊'),
-    _NavSpec(icon: Icons.graphic_eq_rounded, activeIcon: Icons.graphic_eq_rounded, label: '快门音效', group: '工坊'),
+    _NavSpec(icon: Icons.sensors_rounded, activeIcon: Icons.sensors_rounded, label: '设备连接', group: '工作台', pageIndex: 0),
+    _NavSpec(icon: Icons.photo_library_outlined, activeIcon: Icons.photo_library_rounded, label: '传图归档', group: '工作台', pageIndex: 1),
+    _NavSpec(icon: Icons.grid_view_outlined, activeIcon: Icons.grid_view_rounded, label: '暗房筛图', group: '工作台', pageIndex: 2),
+    _NavSpec(icon: Icons.filter_vintage_outlined, activeIcon: Icons.filter_vintage_rounded, label: '胶片冲印', group: '工作台', pageIndex: 8),
+    _NavSpec(icon: Icons.system_update_alt_rounded, activeIcon: Icons.system_update_alt_rounded, label: '固件更新', group: '工坊', pageIndex: 3),
+    _NavSpec(icon: Icons.camera_outlined, activeIcon: Icons.camera_rounded, label: '模拟相机', group: '工坊', pageIndex: 4),
+    _NavSpec(icon: Icons.accessibility_new_rounded, activeIcon: Icons.accessibility_new_rounded, label: '姿势框', group: '工坊', pageIndex: 5),
+    _NavSpec(icon: Icons.graphic_eq_rounded, activeIcon: Icons.graphic_eq_rounded, label: '快门音效', group: '工坊', pageIndex: 6),
   ];
 
   // Tight Linear-style sidebar row geometry
@@ -156,7 +190,12 @@ class _StudioShellPageState extends State<_StudioShellPage>
 
   double _slotTop(int index) {
     const step = _itemH + _itemGap;
-    return index < 3 ? index * step : _groupHeaderH + index * step + 10.0;
+    return index < 4 ? index * step : _groupHeaderH + index * step + 10.0;
+  }
+
+  int _navPosForPage(int pageIndex) {
+    final pos = _navItems.indexWhere((e) => e.pageIndex == pageIndex);
+    return pos < 0 ? 0 : pos;
   }
 
   @override
@@ -177,11 +216,12 @@ class _StudioShellPageState extends State<_StudioShellPage>
       _lastMainTab = _selected;
     }
     setState(() => _selected = idx);
-    if (idx < _navItems.length) {
+    final navPos = _navItems.indexWhere((e) => e.pageIndex == idx);
+    if (navPos >= 0) {
       final sim = SpringSimulation(
         HaloMotion.softSpring,
         _indicatorCtrl.value,
-        _slotTop(idx),
+        _slotTop(navPos),
         0.0,
       );
       _indicatorCtrl.animateWith(sim);
@@ -278,21 +318,23 @@ class _StudioShellPageState extends State<_StudioShellPage>
   ];
 
   Widget _buildMobileShell(BuildContext context, StudioState s, List<Widget> pages) {
-    final isLight = s.mobileLightMode;
+    final isLight = s.resolvedIsLight(MediaQuery.platformBrightnessOf(context));
+    HaloColors.accentPref = s.accentPref;
     final isSubPage = _selected == 3 || _selected == 6;
     final titleText = switch (_selected) {
       0 => 'Z30 监看',
       7 => '更多',
-      _ => _navItems[_selected.clamp(0, _navItems.length - 1)].label,
+      _ => _navItems[_navPosForPage(_selected)].label,
     };
     final navIdx = _mobileTabToPage.indexOf(_selected);
     final isWifi = s.isWifiConnected;
     final topPad = MediaQuery.paddingOf(context).top;
 
     return Theme(
-      data: buildHaloMobileIosTheme(isLight: isLight),
+      data: buildHaloMobileIosTheme(isLight: isLight, accent: s.accentPref),
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: isLight ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
+        sized: false,
+        value: _haloSystemUiStyle(isLight: isLight),
         child: Builder(
           builder: (themedCtx) {
             final t = IosGlassTokens.of(themedCtx);
@@ -392,6 +434,14 @@ class _StudioShellPageState extends State<_StudioShellPage>
                           ),
                         ),
                       ),
+                    if (!s.monitorFullScreen && isLight && s.forcedWhiteStatusBar && topPad > 0)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: topPad,
+                        child: const ColoredBox(color: Color(0xD9121722)),
+                      ),
                     // Dynamic-Island-style floating status / progress toast
                     if (s.toastMessage != null)
                       Positioned(
@@ -439,7 +489,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
             if (mounted) _selectTab(jump);
           });
         }
-        final activeSpec = _navItems[_selected.clamp(0, _navItems.length - 1)];
+        final activeSpec = _navItems[_navPosForPage(_selected)];
         final pages = [
           ConnectPage(state: s),
           TransferPage(state: s),
@@ -454,6 +504,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
             onOpenFirmware: () => _selectTab(3),
             onOpenLogs: () => _openMobileLogsSheet(context, s),
           ),
+          FilmDevelopPage(state: s),
         ];
 
         if (isMobileIosLayout(context)) {
@@ -586,12 +637,12 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                       height: _itemH,
                                       child: _SidebarNavRow(
                                         spec: _navItems[i],
-                                        selected: i == _selected,
-                                        onTap: () => _selectTab(i),
+                                        selected: _navItems[i].pageIndex == _selected,
+                                        onTap: () => _selectTab(_navItems[i].pageIndex),
                                       ),
                                     ),
                                   Positioned(
-                                    top: _slotTop(2) + _itemH + 14,
+                                    top: _slotTop(3) + _itemH + 14,
                                     left: 10,
                                     child: Text(
                                       '工坊',

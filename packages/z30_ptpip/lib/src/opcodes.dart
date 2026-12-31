@@ -28,6 +28,7 @@ class PtpStandardOp {
   static const int getObject = 0x1009;
   static const int getThumb = 0x100A;
   static const int initiateCapture = 0x100E;
+  static const int getPartialObject = 0x101B;
 }
 
 /// Standard Nikon Z-series Live View & remote shutter opcodes over PTP/IP.
@@ -59,6 +60,10 @@ class WlExtOp {
   static const int reload = 0x9F85;
   static const int statLive = 0x9F86;
   static const int readLive = 0x9F87;
+  static const int paramGet = 0x9F88;
+  static const int paramSet = 0x9F89;
+  static const int imenuGet = 0x9F8A;
+  static const int imenuSet = 0x9F8B;
 }
 
 class WlReloadMask {
@@ -76,6 +81,7 @@ class PtpResponseCode {
   static const int generalError = 0x2002;
   static const int operationNotSupported = 0x2005;
   static const int incompleteTransfer = 0x2007;
+  static const int invalidObjectHandle = 0x2009;
   static const int deviceBusy = 0x2019;
   static const int invalidParameter = 0x201D;
   static const int sessionAlreadyOpen = 0x201E;

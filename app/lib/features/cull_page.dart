@@ -1933,6 +1933,23 @@ class _CullPageState extends State<CullPage> {
                       compact: true,
                       onPressed: _entries.isEmpty ? null : _exportArchive,
                     ),
+                    GlassButton(
+                      label: '胶片冲印',
+                      icon: Icons.filter_vintage_outlined,
+                      compact: true,
+                      onPressed: _entries.isEmpty
+                          ? null
+                          : () {
+                              final picked = _entries
+                                  .where((e) => e.pick == CullPickState.pick)
+                                  .map((e) => e.path)
+                                  .toList();
+                              final targets = picked.isNotEmpty
+                                  ? picked
+                                  : list.map((e) => e.path).toList();
+                              widget.state.sendPhotosToFilmDevelop(targets);
+                            },
+                    ),
                     PopupMenuButton<String>(
                       tooltip: '更多操作',
                       color: HaloColors.popupBg,

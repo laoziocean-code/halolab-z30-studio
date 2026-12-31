@@ -1,45 +1,18 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../core/android_platform.dart';
-import '../core/live_photo.dart';
 import '../core/studio_state.dart';
-import '../core/theme.dart';
+import '../core/transfer_models.dart';
+import '../core/transfer_queue.dart';
 import '../widgets/ios_liquid_glass.dart';
-import '../widgets/liquid_glass.dart';
-
-class _PhotoItem {
-  _PhotoItem({
-    required this.name,
-    required this.path,
-    required this.bytes,
-    required this.handle,
-    this.captureDate,
-    this.liveFolder,
-    this.liveNum,
-  });
-  final String name;
-  final String? path;
-  final int bytes;
-  final int? handle;
-  final DateTime? captureDate;
-  final int? liveFolder;
-  final int? liveNum;
-  bool selected = true;
-  Uint8List? thumb;
-  bool thumbLoaded = false;
-
-  String get ext => name.contains('.') ? name.split('.').last.toUpperCase() : '';
-  bool get isRaw => ext == 'NEF';
-  bool get isVideo => ext == 'MOV' || ext == 'MP4';
-  bool get isLivePhoto =>
-      LivePhotoParser.looksLikeLivePhotoName(name) || (liveFolder != null && liveNum != null);
-  bool get isImage => !isVideo;
-}
+import '../widgets/media_preview_sheet.dart';
+import '../widgets/transfer_history_drawer.dart';
+import 'mobile_film_darkroom_page.dart';
+import 'video_lut_page.dart';
 
 class TransferPage extends StatefulWidget {
   const TransferPage({super.key, required this.state});
@@ -49,226 +22,882 @@ class TransferPage extends StatefulWidget {
   State<TransferPage> createState() => _TransferPageState();
 }
 
+enum _MediaFilter {
+  all('全部'),
+  starred('♥ 精选'),
+  untransferred('仅未传'),
+  live('实况'),
+  jpg('JPG'),
+  raw('RAW'),
+  video('视频');
+
+  const _MediaFilter(this.label);
+  final String label;
+}
+
+enum _GalleryViewMode {
+  all('全部'),
+  byMonth('按月'),
+  calendar('日历');
+
+  const _GalleryViewMode(this.label);
+  final String label;
+}
+
 class _TransferPageState extends State<TransferPage> {
-  final List<_PhotoItem> _items = [];
-  String _filter = 'ALL';
-  String _timeFilter = 'ALL'; // ALL / TODAY / WEEK
-  bool _gridMode = true;
-  bool _busy = false;
-  double _progress = 0;
-  String _status = '选择 SD 卡扫描或从 Wi-Fi 相机枚举。';
+  final List<CameraAsset> _assets = [];
+  final Map<int, Uint8List> _thumbs = {};
+  final Set<int> _thumbLoading = {};
+  final List<CameraAsset> _thumbQueue = [];
   int _activeThumbJobs = 0;
-  final List<_PhotoItem> _wifiThumbQueue = [];
-  bool _wifiThumbPumping = false;
-  int _thumbEpoch = 0;
+  final List<int> _rawCacheOrder = [];
+  final Map<int, String> _rawDiskCache = {};
+  final Map<int, Future<Uint8List?>> _rawInFlight = {};
+  final List<int> _jpgCacheOrder = [];
+  final Map<int, String> _jpgDiskCache = {};
+
+  ScanRange _scanRange = ScanRange.recent100;
+  _MediaFilter _filter = _MediaFilter.all;
+  _GalleryViewMode _viewMode = _GalleryViewMode.all;
+  int _gridColumns = 3; // 2=大图, 3=标准, 4=紧凑
+  String? _focusedMonthKey; // e.g. '2026-12'
+  String? _focusedDayKey; // e.g. '2026-12-28'
+  DateTime _calendarMonth = DateTime(DateTime.now().year, DateTime.now().month);
+  ExportFormatPref _exportPref = ExportFormatPref.jpgOrLive;
+  bool _sortNewestFirst = true;
+  bool _selectionMode = false;
+  bool _skewBannerDismissed = false;
+  bool _scanning = false;
+  String? _statusMsg;
+  bool _dragSelectTarget = true;
+  final Set<String> _dragTouchedKeys = {};
+
+  TransferQueue get _queue => widget.state.transferQueue;
+
+  @override
+  void initState() {
+    super.initState();
+    _queue.addListener(_onQueueChanged);
+    widget.state.addListener(_onStudioChanged);
+    _queue.onNewAssets = _prependNewAssets;
+    if (widget.state.isWifiConnected) {
+      _queue.startAutoScan(
+        getStaClient: () => widget.state.staClient,
+        getPtpClient: () => widget.state.client,
+      );
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _assets.isEmpty && widget.state.isWifiConnected && !_scanning) {
+        unawaited(_scanCamera());
+      }
+    });
+  }
 
   @override
   void dispose() {
-    _thumbEpoch++;
-    _wifiThumbQueue.clear();
+    // Keep global auto-scan running across tab switches; only detach UI callback.
+    _queue.removeListener(_onQueueChanged);
+    widget.state.removeListener(_onStudioChanged);
+    _queue.onNewAssets = null;
     super.dispose();
   }
 
-  List<_PhotoItem> get _filtered {
-    final now = DateTime.now();
-    final todayStart = DateTime(now.year, now.month, now.day);
-    final weekStart = todayStart.subtract(const Duration(days: 6));
-    final res = _items.where((it) {
-      if (_filter == 'JPG' && it.ext != 'JPG' && it.ext != 'JPEG') return false;
-      if (_filter == 'LIVE' && !it.isLivePhoto) return false;
-      if (_filter == 'NEF' && !it.isRaw) return false;
-      if (_filter == 'VIDEO' && !it.isVideo) return false;
-      if (_timeFilter != 'ALL') {
-        final d = it.captureDate;
-        if (d == null) return false;
-        if (_timeFilter == 'TODAY' && d.isBefore(todayStart)) return false;
-        if (_timeFilter == 'WEEK' && d.isBefore(weekStart)) return false;
-      }
-      return true;
-    }).toList();
-    // Keep Live Photos surfaced first when viewing ALL so newly shot LVP_*.JPG never hides.
-    if (_filter == 'ALL') {
-      res.sort((a, b) {
-        if (a.isLivePhoto != b.isLivePhoto) return a.isLivePhoto ? -1 : 1;
-        return 0;
-      });
+  void _onStudioChanged() {
+    if (!mounted) return;
+    if (_assets.isEmpty && widget.state.isWifiConnected && !_scanning) {
+      unawaited(_scanCamera());
     }
-    return res;
   }
 
-  Future<void> _openMediaPreview(_PhotoItem it) async {
-    if (it.isVideo || it.isRaw) {
-      widget.state.showToast('当前仅支持预览 JPG 与实况照片 (LVP_*.JPG)');
+  void _onQueueChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _prependNewAssets(List<CameraAsset> fresh) {
+    if (!mounted || fresh.isEmpty) return;
+    final byKey = {for (final a in _assets) a.groupKey: a};
+    final added = <CameraAsset>[];
+    var updated = false;
+    for (final f in fresh) {
+      final cur = byKey[f.groupKey];
+      if (cur != null) {
+        if (f.jpg != null && cur.jpg == null) { cur.jpg = f.jpg; updated = true; }
+        if (f.raw != null && cur.raw == null) { cur.raw = f.raw; updated = true; }
+        if (f.live != null && cur.live == null) { cur.live = f.live; updated = true; }
+        if (f.video != null && cur.video == null) { cur.video = f.video; updated = true; }
+      } else {
+        byKey[f.groupKey] = f;
+        added.add(f);
+      }
+    }
+    if (added.isNotEmpty || updated) {
+      setState(() {
+        if (added.isNotEmpty) {
+          _assets.insertAll(0, added);
+          _statusMsg = '即拍即扫：发现 ${added.length} 组新作品';
+        }
+      });
+    }
+  }
+
+  Future<void> _scanCamera() async {
+    var client = await widget.state.ensureConnectedClient();
+    if (client == null || !client.isConnected) {
+      setState(() => _statusMsg = '请先在「监看」页连接相机');
       return;
     }
-    if (_busy) {
-      widget.state.showToast('正在传输中，请稍候再打开预览');
-      return;
-    }
-    _thumbEpoch++;
-    _wifiThumbQueue.clear();
-    widget.state.transferBusy = true;
-    Uint8List? fullBytes;
+    setState(() {
+      _scanning = true;
+      _statusMsg = '正在按「${_scanRange.label}」扫描...';
+    });
     try {
-      if (it.path != null) {
+      final parts = <CameraFilePart>[];
+      final seenHandles = <int>{};
+      final sta = widget.state.staClient;
+      final useFastStaRecent =
+          sta != null && sta.isConnected && _scanRange != ScanRange.all;
+
+      if (useFastStaRecent) {
+        // Fast newest-first STA paged fetch: avoids reading all 700+ files when scanning Recent 100 / Today / 3d / Week!
+        final cap = _scanRange == ScanRange.today
+            ? 150
+            : (_scanRange == ScanRange.recent100 ? 180 : 320);
+        final recent = await sta.listRecentPhotos(maxCount: cap);
+        for (final r in recent) {
+          seenHandles.add(r.handle);
+          parts.add(
+            CameraFilePart(
+              handle: r.handle,
+              filename: r.filename,
+              sizeBytes: r.size,
+              captureDate: r.captureDate,
+            ),
+          );
+        }
+      } else {
+        List<int> handles;
         try {
-          fullBytes = await File(it.path!).readAsBytes();
-        } catch (_) {}
-      } else if (it.liveFolder != null && it.liveNum != null && widget.state.client != null && widget.state.client!.isConnected) {
-        widget.state.showToast('正在直读实况 ${it.name}…', progress: 0.05);
-        try {
-          if (Platform.isAndroid && widget.state.client!.isUsb) {
-            final dl = await AndroidPlatformBridge.usbDownloadLive(
-              folderNum: it.liveFolder!,
-              fileNum: it.liveNum!,
-              totalSize: it.bytes,
-              filename: it.name,
-            );
-            fullBytes = await File(dl.path).readAsBytes();
+          handles = await client.getObjectHandles(0xFFFFFFFF);
+        } catch (e) {
+          if (e.toString().contains('STA') || e.toString().contains('断开')) {
+            final reconnected = await widget.state.ensureConnectedClient();
+            if (reconnected != null && reconnected.isConnected) {
+              client = reconnected;
+              handles = await client.getObjectHandles(0xFFFFFFFF);
+            } else {
+              rethrow;
+            }
           } else {
-            fullBytes = await widget.state.client!.readLiveFile(
-              it.liveFolder!,
-              it.liveNum!,
-              it.bytes,
-              onProgress: (got, total) {
-                if (mounted && total > 0) {
-                  widget.state.showToast('正在直读实况 ${it.name} (${(got * 100 ~/ total)}%)', progress: got / total);
-                }
-              },
-            );
+            rethrow;
           }
-          widget.state.clearToast();
-        } catch (e) {
-          widget.state.showToast('直读实况失败：$e', isError: true);
-          return;
         }
-      } else if (it.handle != null && widget.state.client != null && widget.state.client!.isConnected) {
-        widget.state.showToast('正在加载 ${it.name}…', progress: 0.2);
-        try {
-          fullBytes = await widget.state.client!.getObject(it.handle!);
-          widget.state.clearToast();
-        } catch (e) {
-          widget.state.showToast('加载失败：$e', isError: true);
-          return;
+        // USB-C & Camera AP return handles oldest->newest; iterate newest-first so recent shots are NEVER truncated!
+        final orderedHandles =
+            (sta != null && sta.isConnected) ? handles : handles.reversed;
+        final maxInspect = _scanRange == ScanRange.recent100
+            ? 180
+            : (_scanRange == ScanRange.all ? handles.length : 320);
+        var inspected = 0;
+
+        for (final h in orderedHandles) {
+          if (inspected >= maxInspect) break;
+          inspected++;
+          seenHandles.add(h);
+          try {
+            final info = await client.getObjectInfo(h);
+            if (info.objectFormat == 0x3001) continue; // skip folder
+            parts.add(
+              CameraFilePart(
+                handle: h,
+                filename: info.filename,
+                sizeBytes: info.compressedSize,
+                captureDate: info.captureDate,
+              ),
+            );
+          } catch (_) {}
         }
       }
-    } finally {
-      widget.state.transferBusy = false;
-    }
-    if (fullBytes == null || !mounted) return;
 
-    final live = LivePhotoParser.extract(fullBytes);
-    String? tempMp4Path;
-    if (live != null && Platform.isAndroid) {
+      _queue.seedKnownHandles(seenHandles);
+      final merged = CameraAsset.mergeParts(parts);
+      if (!mounted) return;
+      setState(() {
+        _assets
+          ..clear()
+          ..addAll(merged);
+        _scanning = false;
+        _skewBannerDismissed = false;
+        _statusMsg = merged.isEmpty
+            ? '当前范围暂无照片'
+            : '已按最新排序载入 ${merged.length} 组作品（${_scanRange.label}）';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _scanning = false;
+        _statusMsg = '扫描失败：$e';
+      });
+    }
+  }
+
+  String _thumbCacheName(CameraAsset asset) {
+    final p = asset.primaryPart;
+    final clean = p.filename.replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
+    return '${clean}_${p.sizeBytes}.jpg';
+  }
+
+  Future<void> _loadThumb(CameraAsset asset) async {
+    final handle = asset.primaryPart.handle;
+    if (_thumbs.containsKey(handle) || _thumbLoading.contains(handle)) return;
+    _thumbLoading.add(handle);
+
+    // 1. RollPort-style instant local disk cache lookup (0ms on reconnect).
+    final appDir = AndroidPlatformBridge.cachedAppFilesDir;
+    if (appDir != null && appDir.isNotEmpty) {
+      final cacheFile = File('$appDir/thumb_cache/${_thumbCacheName(asset)}');
       try {
-        tempMp4Path = await LivePhotoParser.writeTempMp4(
-          it.name,
-          live.mp4Bytes,
-          cacheRoot: AndroidPlatformBridge.cachedAppFilesDir,
+        if (await cacheFile.exists()) {
+          final bytes = await cacheFile.readAsBytes();
+          if (bytes.isNotEmpty && mounted) {
+            setState(() => _thumbs[handle] = bytes);
+            _thumbLoading.remove(handle);
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Viewport-priority bounded queue (max 2 concurrent camera thumb fetches).
+    _thumbQueue.insert(0, asset);
+    if (_thumbQueue.length > 48) {
+      final dropped = _thumbQueue.removeLast();
+      _thumbLoading.remove(dropped.primaryPart.handle);
+    }
+    _pumpThumbQueue();
+  }
+
+  void _pumpThumbQueue() {
+    while (_activeThumbJobs < 2 && _thumbQueue.isNotEmpty) {
+      final asset = _thumbQueue.removeAt(0);
+      final handle = asset.primaryPart.handle;
+      final client = widget.state.client;
+      if (client == null || !client.isConnected) {
+        _thumbLoading.remove(handle);
+        continue;
+      }
+      _activeThumbJobs++;
+      Future<void>(() async {
+        try {
+          final bytes = await client.getThumb(handle);
+          if (bytes.isNotEmpty) {
+            final appDir = AndroidPlatformBridge.cachedAppFilesDir;
+            if (appDir != null && appDir.isNotEmpty) {
+              try {
+                final cacheFile = File('$appDir/thumb_cache/${_thumbCacheName(asset)}');
+                await cacheFile.parent.create(recursive: true);
+                await cacheFile.writeAsBytes(bytes, flush: false);
+              } catch (_) {}
+            }
+            if (mounted) {
+              setState(() => _thumbs[handle] = bytes);
+            }
+          }
+        } catch (_) {
+        } finally {
+          _thumbLoading.remove(handle);
+          _activeThumbJobs--;
+          if (mounted) _pumpThumbQueue();
+        }
+      });
+    }
+  }
+
+  List<CameraAsset> get _filteredAssets {
+    final ranged = filterAssetsByRange(_assets, _scanRange);
+    final list = ranged.where((a) {
+      if (_focusedDayKey != null) {
+        final dt = a.captureDate;
+        if (dt == null) return false;
+        final k = '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+        if (k != _focusedDayKey) return false;
+      } else if (_focusedMonthKey != null) {
+        final dt = a.captureDate;
+        if (dt == null) return false;
+        final k = '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
+        if (k != _focusedMonthKey) return false;
+      }
+      return switch (_filter) {
+        _MediaFilter.all => true,
+        _MediaFilter.starred => a.starred,
+        _MediaFilter.untransferred => !_queue.ledger.isTransferred(a),
+        _MediaFilter.live => a.hasLive,
+        _MediaFilter.jpg => a.hasJpg,
+        _MediaFilter.raw => a.hasRaw,
+        _MediaFilter.video => a.isVideo,
+      };
+    }).toList();
+    list.sort((a, b) {
+      final ta = a.captureDate;
+      final tb = b.captureDate;
+      int cmp;
+      if (ta != null && tb != null) {
+        cmp = tb.compareTo(ta);
+        if (cmp == 0) cmp = b.number.compareTo(a.number);
+      } else {
+        cmp = b.number.compareTo(a.number);
+      }
+      return _sortNewestFirst ? cmp : -cmp;
+    });
+    return list;
+  }
+
+  List<({String label, List<CameraAsset> assets})> _groupByDate(List<CameraAsset> list) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = today.subtract(const Duration(days: 1));
+    final order = <String>[];
+    final map = <String, List<CameraAsset>>{};
+    for (final a in list) {
+      final dt = a.captureDate;
+      String key;
+      if (dt == null) {
+        key = '未记录时间';
+      } else {
+        final d = DateTime(dt.year, dt.month, dt.day);
+        final ymd = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+        if (d == today) {
+          key = '今天 · $ymd';
+        } else if (d == yesterday) {
+          key = '昨天 · $ymd';
+        } else {
+          key = ymd;
+        }
+      }
+      if (!map.containsKey(key)) {
+        order.add(key);
+        map[key] = [];
+      }
+      map[key]!.add(a);
+    }
+    return [for (final k in order) (label: k, assets: map[k]!)];
+  }
+
+  List<CameraAsset> get _selectedAssets => _assets.where((a) => a.selected).toList();
+
+  Future<void> _exportSelected() async {
+    final picked = _selectedAssets;
+    if (picked.isEmpty) return;
+    final client = await widget.state.ensureConnectedClient();
+    if (client == null || !client.isConnected) {
+      if (mounted) setState(() => _statusMsg = '连接已断开，请确认相机 5GHz 开启后重试');
+      return;
+    }
+
+    if (_queue.attachGpsEnabled) {
+      final now = DateTime.now();
+      final stale = picked.where((a) {
+        if (a.capturedGps != null) return false;
+        final t = a.captureDate;
+        return t != null && now.difference(t) > const Duration(hours: 2);
+      }).toList();
+      if (stale.isNotEmpty && mounted) {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('定位写入确认'),
+            content: Text('选中包含 ${stale.length} 张 2 小时前拍摄的照片，是否仍写入当前手机位置？'),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+              TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('继续写入')),
+            ],
+          ),
         );
-      } catch (e) {
-        widget.state.showToast('写入实况临时视频失败：$e', isError: true);
+        if (ok != true) return;
+      }
+      final loc = await AndroidPlatformBridge.getCurrentLocation();
+      if (loc != null) {
+        final g = GpsCoord(
+          lat: loc.lat,
+          lng: loc.lng,
+          alt: loc.alt,
+          accuracy: loc.accuracy,
+          capturedAtMs: loc.timestampMs,
+        );
+        for (final a in picked) {
+          a.capturedGps ??= g;
+        }
       }
     }
-    if (!mounted) return;
 
-    bool playingLive = live != null && tempMp4Path != null;
-    await showDialog<void>(
+    _queue.enqueueAssets(
+      picked,
+      pref: _exportPref,
+      attachGps: _queue.attachGpsEnabled,
+      client: client,
+      staClient: widget.state.staClient,
+    );
+    if (mounted) {
+      setState(() {
+        for (final a in picked) {
+          a.selected = false;
+        }
+        _selectionMode = false;
+      });
+    }
+  }
+
+  Future<GpsCoord?> _refreshGpsStatus({bool showFeedback = false}) async {
+    final res = await AndroidPlatformBridge.getCurrentLocationDetailed();
+    if (res.lat != null && res.lng != null) {
+      final g = GpsCoord(
+        lat: res.lat!,
+        lng: res.lng!,
+        alt: res.alt,
+        accuracy: res.accuracy,
+        capturedAtMs: res.timestampMs,
+      );
+      _queue.lastKnownGps = g;
+      final ns = g.lat >= 0 ? 'N' : 'S';
+      final ew = g.lng >= 0 ? 'E' : 'W';
+      final coordText = '${g.lat.abs().toStringAsFixed(4)}°$ns, ${g.lng.abs().toStringAsFixed(4)}°$ew';
+      _queue.lastGpsHint = '📍 定位就绪：$coordText (精度 ${(g.accuracy ?? 0).toStringAsFixed(0)}m)';
+      if (mounted) {
+        setState(() => _statusMsg = _queue.lastGpsHint);
+        if (showFeedback) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已开启 GPS 写入（$coordText，写入 JPG/实况 EXIF）')),
+          );
+        }
+      }
+      return g;
+    }
+    final errMsg = switch (res.error) {
+      'permission_requested' => '请在弹窗中允许定位权限，授权后再点一次「GPS」刷新坐标',
+      'location_disabled' => '手机系统定位服务未开启，请下拉状态栏打开「位置信息」',
+      'timeout' => '定位获取超时，请到窗边或打开网络定位后重试',
+      _ => '暂未获取到手机位置，请确认定位权限与系统定位已开启',
+    };
+    _queue.lastGpsHint = '⚠ GPS 未就绪：$errMsg';
+    if (mounted) {
+      setState(() => _statusMsg = _queue.lastGpsHint);
+      if (showFeedback) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(errMsg)));
+      }
+    }
+    return _queue.lastKnownGps;
+  }
+
+  Future<void> _toggleGps() async {
+    final next = !_queue.attachGpsEnabled;
+    setState(() => _queue.attachGpsEnabled = next);
+    if (!next) {
+      setState(() => _statusMsg = '已关闭 GPS 写入');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已关闭 GPS 写入')));
+      }
+      return;
+    }
+    setState(() => _statusMsg = '正在获取手机实时 GPS 定位...');
+    await _refreshGpsStatus(showFeedback: true);
+  }
+
+  Future<void> _attachGpsToAssets(List<CameraAsset> targets) async {
+    if (!_queue.attachGpsEnabled || targets.isEmpty) return;
+    final g = await _refreshGpsStatus(showFeedback: false);
+    if (g != null) {
+      for (final a in targets) {
+        a.capturedGps ??= g;
+      }
+    }
+  }
+
+  Future<void> _enqueueAllUntransferred() async {
+    final client = await widget.state.ensureConnectedClient();
+    if (client == null || !client.isConnected) {
+      if (mounted) setState(() => _statusMsg = '连接已断开，请先重连相机');
+      return;
+    }
+    final starredTodo = _filter == _MediaFilter.starred
+        ? _filteredAssets.toList()
+        : _filteredAssets.where((a) => !_queue.ledger.isTransferred(a)).toList();
+    if (starredTodo.isEmpty) {
+      setState(() => _statusMsg = _filter == _MediaFilter.starred ? '还没有标记 ♥ 精选的照片' : '当前列表已全部传输完毕');
+      return;
+    }
+    await _attachGpsToAssets(starredTodo);
+    _queue.enqueueAssets(
+      starredTodo,
+      pref: _exportPref,
+      attachGps: _queue.attachGpsEnabled,
+      client: client,
+      staClient: widget.state.staClient,
+    );
+  }
+
+  Future<String?> _extractLiveMp4Path(CameraFilePart livePart) async {
+    final appDir = AndroidPlatformBridge.cachedAppFilesDir ?? await AndroidPlatformBridge.getAppFilesDir();
+    if (appDir == null || appDir.isEmpty) return null;
+    final mp4File = File('$appDir/transfer_cache/${livePart.filename}.mp4');
+    if (await mp4File.exists() && await mp4File.length() > 1024) {
+      return mp4File.path;
+    }
+    final jpgPath = await _ensureCachedFile(livePart);
+    if (jpgPath == null) return null;
+    final bytes = await File(jpgPath).readAsBytes();
+    // Locate embedded MP4 start: search for `ftyp` box after JPEG header (offset >= 256).
+    int mp4Start = -1;
+    for (var i = bytes.length - 12; i >= 256; i--) {
+      if (bytes[i] == 0x66 && bytes[i + 1] == 0x74 && bytes[i + 2] == 0x79 && bytes[i + 3] == 0x70) {
+        if (i >= 4) {
+          final boxLen = (bytes[i - 4] << 24) | (bytes[i - 3] << 16) | (bytes[i - 2] << 8) | bytes[i - 1];
+          if (boxLen >= 16 && boxLen <= 64) {
+            mp4Start = i - 4;
+            break;
+          }
+        }
+      }
+    }
+    if (mp4Start < 0 || bytes.length - mp4Start < 1024) return null;
+    int mp4End = bytes.length;
+    if (mp4End - mp4Start > 32 &&
+        bytes[mp4End - 4] == 0x53 &&
+        bytes[mp4End - 3] == 0x45 &&
+        bytes[mp4End - 2] == 0x46 &&
+        bytes[mp4End - 1] == 0x54) {
+      mp4End -= 32;
+    }
+    await mp4File.parent.create(recursive: true);
+    await mp4File.writeAsBytes(Uint8List.sublistView(bytes, mp4Start, mp4End), flush: true);
+    return mp4File.path;
+  }
+
+  Future<String?> _ensureCachedFile(CameraFilePart part) async {
+    final appDir = AndroidPlatformBridge.cachedAppFilesDir ?? await AndroidPlatformBridge.getAppFilesDir();
+    if (appDir == null || appDir.isEmpty) return null;
+    final f = File('$appDir/transfer_cache/${part.filename}');
+    if (await f.exists()) return f.path;
+    final client = await widget.state.ensureConnectedClient();
+    if (client == null || !client.isConnected) return null;
+    final bytes = await client.getObject(part.handle);
+    await f.parent.create(recursive: true);
+    await f.writeAsBytes(bytes);
+    return f.path;
+  }
+
+  Future<Uint8List?> _loadJpgBytesCached(CameraAsset asset) async {
+    final p = asset.live ?? asset.jpg;
+    if (p == null) return _thumbs[asset.primaryPart.handle];
+    final cachedPath = _jpgDiskCache[p.handle];
+    if (cachedPath != null) {
+      final f = File(cachedPath);
+      if (await f.exists() && (p.sizeBytes <= 0 || await f.length() == p.sizeBytes)) {
+        return f.readAsBytes();
+      }
+    }
+    final client = await widget.state.ensureConnectedClient();
+    if (client == null || !client.isConnected) return _thumbs[asset.primaryPart.handle];
+    final bytes = await client.getObject(p.handle);
+    try {
+      final dir = Directory('${Directory.systemTemp.path}/halolab_preview_cache');
+      await dir.create(recursive: true);
+      final f = File('${dir.path}/jpg_${p.handle}_${p.filename}');
+      await f.writeAsBytes(bytes);
+      _jpgDiskCache[p.handle] = f.path;
+      _jpgCacheOrder.remove(p.handle);
+      _jpgCacheOrder.add(p.handle);
+      while (_jpgCacheOrder.length > 16) {
+        final evict = _jpgCacheOrder.removeAt(0);
+        final oldPath = _jpgDiskCache.remove(evict);
+        if (oldPath != null) unawaited(File(oldPath).delete().catchError((_) => File(oldPath)));
+      }
+    } catch (_) {}
+    return bytes;
+  }
+
+  Future<Uint8List?> _loadRawBytesCached(CameraAsset asset) {
+    final raw = asset.raw;
+    if (raw == null) return Future.value(null);
+    final inflight = _rawInFlight[raw.handle];
+    if (inflight != null) return inflight;
+    final fut = () async {
+      final cachedPath = _rawDiskCache[raw.handle];
+      if (cachedPath != null) {
+        final f = File(cachedPath);
+        if (await f.exists() && (raw.sizeBytes <= 0 || await f.length() == raw.sizeBytes)) {
+          _rawCacheOrder.remove(raw.handle);
+          _rawCacheOrder.add(raw.handle);
+          return f.readAsBytes();
+        }
+      }
+      final client = await widget.state.ensureConnectedClient();
+      if (client == null || !client.isConnected) return null;
+      final bytes = await client.getObject(raw.handle);
+      try {
+        final dir = Directory('${Directory.systemTemp.path}/halolab_raw_cache');
+        await dir.create(recursive: true);
+        final f = File('${dir.path}/raw_${raw.handle}_${raw.filename}');
+        await f.writeAsBytes(bytes);
+        _rawDiskCache[raw.handle] = f.path;
+        _rawCacheOrder.remove(raw.handle);
+        _rawCacheOrder.add(raw.handle);
+        while (_rawCacheOrder.length > 8) {
+          final evict = _rawCacheOrder.removeAt(0);
+          final oldPath = _rawDiskCache.remove(evict);
+          if (oldPath != null) unawaited(File(oldPath).delete().catchError((_) => File(oldPath)));
+        }
+      } catch (_) {}
+      return bytes;
+    }();
+    _rawInFlight[raw.handle] = fut;
+    fut.whenComplete(() {
+      if (identical(_rawInFlight[raw.handle], fut)) _rawInFlight.remove(raw.handle);
+    });
+    return fut;
+  }
+
+  Widget _buildPreviewForAsset(CameraAsset asset, {int? pageIndex, int? pageTotal}) {
+    return MediaPreviewSheet(
+      asset: asset,
+      pageIndex: pageIndex,
+      pageTotal: pageTotal,
+      loadJpgBytes: () => _loadJpgBytesCached(asset),
+      loadRawBytes: asset.hasRaw ? () => _loadRawBytesCached(asset) : null,
+      loadVideoPath: asset.isVideo && asset.video != null
+          ? () => _ensureCachedFile(asset.video!)
+          : null,
+      loadLiveMp4Path: asset.hasLive && asset.live != null
+          ? () => _extractLiveMp4Path(asset.live!)
+          : null,
+      onToggleStar: (starred) {
+        if (mounted) setState(() => asset.starred = starred);
+      },
+      onSaveJpg: (asset.live != null || asset.jpg != null)
+          ? () async {
+              final client = await widget.state.ensureConnectedClient();
+              if (client != null) {
+                await _attachGpsToAssets([asset]);
+                _queue.enqueueAssets(
+                  [asset],
+                  pref: ExportFormatPref.jpgOrLive,
+                  attachGps: _queue.attachGpsEnabled,
+                  client: client,
+                  staClient: widget.state.staClient,
+                );
+              }
+            }
+          : null,
+      onSaveRaw: asset.hasRaw
+          ? () async {
+              final client = await widget.state.ensureConnectedClient();
+              if (client != null) {
+                _queue.enqueueAssets(
+                  [asset],
+                  pref: ExportFormatPref.rawOnly,
+                  attachGps: false,
+                  client: client,
+                  staClient: widget.state.staClient,
+                );
+              }
+            }
+          : null,
+      onSaveVideo: asset.isVideo
+          ? () async {
+              final client = await widget.state.ensureConnectedClient();
+              if (client != null) {
+                _queue.enqueueAssets(
+                  [asset],
+                  pref: ExportFormatPref.both,
+                  attachGps: false,
+                  client: client,
+                  staClient: widget.state.staClient,
+                );
+              }
+            }
+          : null,
+      onOpenDarkroom: (jpg, raw) {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => MobileFilmDarkroomPage(
+              filename: asset.displayName,
+              jpgBytes: jpg,
+              rawBytes: raw,
+              onSaved: (rec) {
+                _queue.ledger.add(rec);
+                unawaited(_queue.persistLedger());
+              },
+            ),
+          ),
+        );
+      },
+      onOpenSpektra: () async {
+        final path = await _ensureCachedFile(asset.raw ?? asset.primaryPart);
+        if (path != null) await AndroidPlatformBridge.openInExternalRawEditor(path);
+      },
+      onOpenVideoLut: asset.isVideo
+          ? () async {
+              final path = await _ensureCachedFile(asset.video!);
+              if (path == null || !mounted) return;
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => VideoLutPage(
+                    videoPath: path,
+                    filename: asset.video!.filename,
+                    onSaved: (rec) {
+                      _queue.ledger.add(rec);
+                      unawaited(_queue.persistLedger());
+                    },
+                  ),
+                ),
+              );
+            }
+          : null,
+    );
+  }
+
+  void _openPreview(CameraAsset asset, List<CameraAsset> scope) {
+    final idx = scope.indexWhere((a) => a.groupKey == asset.groupKey);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => GalleryPreviewModal(
+          assets: scope.isEmpty ? [asset] : scope,
+          initialIndex: idx >= 0 ? idx : 0,
+          pageBuilder: (_, item, pageIdx, pageTot) =>
+              _buildPreviewForAsset(item, pageIndex: pageIdx, pageTotal: pageTot),
+        ),
+      ),
+    );
+  }
+
+  void _openTransferQueueSheet() {
+    final t = IosGlassTokens.of(context);
+    showModalBottomSheet<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.85),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx2, setLocal) {
-          final t = IosGlassTokens.of(ctx2);
-          return Dialog(
-            backgroundColor: Colors.transparent,
-            insetPadding: const EdgeInsets.all(14),
-            child: IosGlassSurface(
-              radius: 26,
-              strong: true,
-              padding: const EdgeInsets.all(14),
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => AnimatedBuilder(
+        animation: _queue,
+        builder: (_, __) {
+          final pct = (_queue.currentProgress * 100).round();
+          final doneMb = (_queue.currentBytesDone / (1024 * 1024)).toStringAsFixed(1);
+          final totMb = (_queue.currentBytesTotal / (1024 * 1024)).toStringAsFixed(1);
+          return SafeArea(
+            child: Container(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.72),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+              decoration: BoxDecoration(
+                color: t.glassFillStrong,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      if (live != null) ...[
-                        const IosStatusPill(label: 'LIVE', color: Color(0xFFFFB020)),
-                        const SizedBox(width: 8),
-                      ],
-                      Expanded(
-                        child: Text(
-                          it.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: t.ink),
-                        ),
-                      ),
-                      IosGlassIconButton(
-                        icon: Icons.close_rounded,
-                        size: 32,
-                        onTap: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: AspectRatio(
-                      aspectRatio: 3 / 2,
-                      child: Container(
-                        color: Colors.black,
-                        child: playingLive && tempMp4Path != null && Platform.isAndroid
-                            ? AndroidView(
-                                viewType: 'com.halolab.z30/live_video_view',
-                                creationParams: {'path': tempMp4Path},
-                                creationParamsCodec: const StandardMessageCodec(),
-                              )
-                            : Image.memory(
-                                live?.stillJpegBytes ?? fullBytes!,
-                                fit: BoxFit.contain,
-                              ),
-                      ),
-                    ),
-                  ),
+                  Center(child: Container(width: 38, height: 4, decoration: BoxDecoration(color: t.inkMuted, borderRadius: BorderRadius.circular(2)))),
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      if (live != null && tempMp4Path != null) ...[
-                        Expanded(
-                          child: IosGlassButton(
-                            label: playingLive ? '看静帧' : '播放实况',
-                            icon: playingLive ? Icons.image_outlined : Icons.play_circle_fill_rounded,
-                            compact: true,
-                            onPressed: () => setLocal(() => playingLive = !playingLive),
-                          ),
+                      Text('传输队列详情', style: TextStyle(color: t.ink, fontSize: 16, fontWeight: FontWeight.w700)),
+                      const Spacer(),
+                      if (_queue.isProcessing || _queue.queue.isNotEmpty)
+                        TextButton(
+                          onPressed: _queue.cancelAll,
+                          child: Text('全部取消', style: TextStyle(color: t.danger, fontSize: 12.5, fontWeight: FontWeight.w600)),
                         ),
-                        const SizedBox(width: 8),
-                      ] else if (live != null) ...[
-                        Expanded(
-                          child: Text(
-                            '已识别实况 MP4（${(live.mp4Bytes.length / 1048576).toStringAsFixed(1)} MB），保存原文件后可在相册播放',
-                            style: TextStyle(fontSize: 11.5, color: t.inkSecondary),
-                          ),
+                      if (_queue.failedTasks.isNotEmpty && widget.state.client != null)
+                        TextButton(
+                          onPressed: () => _queue.retryFailed(widget.state.client!, staClient: widget.state.staClient),
+                          child: Text('重试失败', style: TextStyle(color: t.accent, fontSize: 12.5, fontWeight: FontWeight.w600)),
                         ),
-                        const SizedBox(width: 8),
-                      ],
-                      IosGlassButton(
-                        label: '无损存相册',
-                        icon: Icons.download_rounded,
-                        primary: true,
-                        compact: true,
-                        onPressed: () async {
-                          final saved = await AndroidPlatformBridge.saveMediaToGallery(it.name, fullBytes!);
-                          if (ctx2.mounted) {
-                            widget.state.showToast(
-                              saved != null ? '已保存完整实况原文件到 $saved' : '保存失败',
-                              isError: saved == null,
-                            );
-                          }
-                        },
-                      ),
                     ],
                   ),
+                  if (_queue.isProcessing && _queue.currentFilename != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: t.accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: t.accent.withValues(alpha: 0.35)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '正在传输：${_queue.currentFilename}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: t.ink, fontSize: 13, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              TextButton(
+                                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                                onPressed: _queue.cancelCurrent,
+                                child: Text('取消', style: TextStyle(color: t.danger, fontSize: 12)),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: _queue.currentBytesTotal > 0 ? _queue.currentProgress : null,
+                              minHeight: 6,
+                              backgroundColor: Colors.white12,
+                              color: t.accent,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Text('$pct%  ·  $doneMb / $totMb MB', style: TextStyle(color: t.inkSecondary, fontSize: 11.5)),
+                              const Spacer(),
+                              if (_queue.speedLabel.isNotEmpty)
+                                Text(_queue.speedLabel, style: TextStyle(color: t.accent, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  if (_queue.queue.isEmpty && _queue.failedTasks.isEmpty && !_queue.isProcessing)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 20),
+                      child: Center(child: Text('当前没有等待中的传输任务', style: TextStyle(color: t.inkMuted, fontSize: 12.5))),
+                    )
+                  else
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final item in _queue.queue)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(item.part.filename, style: TextStyle(color: t.ink, fontSize: 12.5)),
+                              subtitle: Text(
+                                '排队中 · ${(item.part.sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB',
+                                style: TextStyle(color: t.inkMuted, fontSize: 11),
+                              ),
+                              trailing: IconButton(
+                                icon: Icon(Icons.close_rounded, size: 18, color: t.inkSecondary),
+                                onPressed: () => _queue.cancelQueuedItem(item),
+                              ),
+                            ),
+                          for (final item in _queue.failedTasks)
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(item.part.filename, style: TextStyle(color: t.danger, fontSize: 12.5)),
+                              subtitle: Text(item.error ?? '传输失败', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: t.inkMuted, fontSize: 11)),
+                            ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -278,1119 +907,851 @@ class _TransferPageState extends State<TransferPage> {
     );
   }
 
-  Future<void> _ensureThumb(_PhotoItem it) async {
-    if (it.thumbLoaded || it.isVideo) return;
-    if (it.path == null) {
-      if (it.handle == null || _busy) return;
-      final client = widget.state.client;
-      if (client == null || !client.isConnected) return;
-      it.thumbLoaded = true;
-      _wifiThumbQueue.add(it);
-      _pumpWifiThumbs();
-      return;
-    }
-    if (_activeThumbJobs >= 3) return;
-    it.thumbLoaded = true;
-    _activeThumbJobs++;
-    final epoch = _thumbEpoch;
-    try {
-      final f = File(it.path!);
-      if (!f.existsSync()) return;
-      final bytes = await f.readAsBytes();
-      Uint8List? preview;
-      if (it.isRaw) {
-        preview = widget.state.nativeCore?.extractNefJpeg(bytes);
-      } else {
-        preview = bytes;
-      }
-      if (mounted && epoch == _thumbEpoch && preview != null) {
-        setState(() => it.thumb = preview);
-      }
-    } catch (_) {
-      // Leave graceful icon fallback on unreadable media
-    } finally {
-      _activeThumbJobs--;
-    }
-  }
-
-  Future<void> _pumpWifiThumbs() async {
-    if (_wifiThumbPumping) return;
-    _wifiThumbPumping = true;
-    final epoch = _thumbEpoch;
-    try {
-      while (_wifiThumbQueue.isNotEmpty && mounted && !_busy && epoch == _thumbEpoch) {
-        final client = widget.state.client;
-        if (client == null || !client.isConnected) {
-          _wifiThumbQueue.clear();
-          break;
-        }
-        final it = _wifiThumbQueue.removeAt(0);
-        if (it.handle == null || it.thumb != null) continue;
-        try {
-          final bytes = await client.getThumb(it.handle!);
-          if (mounted && epoch == _thumbEpoch && bytes.isNotEmpty) {
-            setState(() => it.thumb = bytes);
-          }
-        } catch (_) {
-          // Camera may reject thumb for unsupported formats; keep icon fallback.
-        }
-      }
-    } finally {
-      _wifiThumbPumping = false;
-    }
-  }
-
-  Future<void> _scanLocalCard() async {
-    final card = widget.state.activeCard;
-    if (card == null) {
-      setState(() => _status = '请先在「设备连接」选择 SD 卡或备份目录。');
-      return;
-    }
-    final dcim = Directory(card.dcimDir);
-    if (!dcim.existsSync()) {
-      setState(() => _status = '未找到 DCIM 目录：${card.dcimDir}');
-      return;
-    }
-    _thumbEpoch++;
-    _wifiThumbQueue.clear();
-    setState(() {
-      _busy = true;
-      _items.clear();
-      _status = '正在扫描 DCIM…';
-    });
-    try {
-      final exts = {'.jpg', '.jpeg', '.nef', '.mov', '.mp4'};
-      for (final entity in dcim.listSync(recursive: true)) {
-        if (entity is! File) continue;
-        final lower = entity.path.toLowerCase();
-        if (!exts.any(lower.endsWith)) continue;
-        final name = entity.path.split(Platform.pathSeparator).last;
-        _items.add(_PhotoItem(name: name, path: entity.path, bytes: entity.lengthSync(), handle: null));
-      }
-      _items.sort((a, b) => a.name.compareTo(b.name));
-      widget.state.log('SD 卡扫描完成：发现 ${_items.length} 个媒体文件');
-      setState(() => _status = '已发现 ${_items.length} 个媒体文件。');
-    } finally {
-      setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _openLocalLivePhoto() async {
-    try {
-      final picked = await FilePicker.platform.pickFiles(
-        dialogTitle: '选择实况照片 (LVP_*.JPG)',
-        type: FileType.custom,
-        allowedExtensions: ['jpg', 'jpeg', 'JPG', 'JPEG'],
-      );
-      final p = picked?.files.single.path;
-      if (p == null || !mounted) return;
-      final f = File(p);
-      final it = _PhotoItem(
-        name: p.split(Platform.pathSeparator).last,
-        path: p,
-        bytes: f.lengthSync(),
-        handle: null,
-      );
-      await _openMediaPreview(it);
-    } catch (e) {
-      if (mounted) widget.state.showToast('打开本地实况失败：$e', isError: true);
-    }
-  }
-
-  Future<void> _scanWifiCamera({bool forceAll = false}) async {
-    final client = widget.state.client;
-    if (client == null || !client.isConnected) {
-      setState(() => _status = '请先在「监看」页建立相机连接。');
-      widget.state.showToast('请先在「监看」页连接 Z30 相机', isError: true);
-      return;
-    }
-    _thumbEpoch++;
-    _wifiThumbQueue.clear();
-    setState(() {
-      _busy = true;
-      _progress = 0;
-      _items.clear();
-      _status = '正在读取相机存储介质…';
-    });
-    try {
-      final storages = await client.getStorageIds();
-      if (storages.isEmpty) {
-        setState(() => _status = '未检测到相机 SD 卡存储介质。');
-        return;
-      }
-      final allHandles = <int>[];
-      for (final sid in storages) {
-        final handles = await client.listAllObjectHandles(sid);
-        allHandles.addAll(handles);
-      }
-      if (allHandles.isEmpty) {
-        setState(() => _status = '相机 SD 卡中暂未发现可导入媒体文件。');
-        widget.state.log('相机枚举完成：0 个对象');
-        return;
-      }
-      // Sort handles descending numerically so newest files are always inspected first
-      // regardless of firmware ordering.
-      final ordered = [...allHandles]..sort((a, b) => b.compareTo(a));
-      final cap = forceAll ? 0 : widget.state.transferScanLimit;
-      final totalToInspect = cap <= 0 ? ordered.length : ordered.length.clamp(0, cap);
-      var liveCount = 0;
-      final dscByNum = <int, _PhotoItem>{};
-      final dscNumRe = RegExp(r'^DSC_(\d{4})\.(JPG|JPEG)$', caseSensitive: false);
-      for (var i = 0; i < totalToInspect; i++) {
-        if (!mounted) return;
-        final h = ordered[i];
-        try {
-          final info = await client.getObjectInfo(h);
-          if (!info.isAssociation && (info.isJpeg || info.isRaw || info.isVideo)) {
-            final item = _PhotoItem(
-              name: info.filename,
-              path: null,
-              bytes: info.compressedSize,
-              handle: h,
-              captureDate: info.captureDate,
+  void _openHistoryDrawer() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TransferHistoryDrawer(
+          ledger: _queue.ledger,
+          onPersist: _queue.persistLedger,
+          onOpenDarkroom: (rec) async {
+            if (rec.localCachePath.isEmpty || !File(rec.localCachePath).existsSync()) return;
+            final bytes = await File(rec.localCachePath).readAsBytes();
+            if (!mounted) return;
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => MobileFilmDarkroomPage(
+                  filename: rec.filename,
+                  jpgBytes: rec.format == 'NEF' ? null : bytes,
+                  rawBytes: rec.format == 'NEF' ? bytes : null,
+                  sourceFilePath: rec.localCachePath,
+                  onSaved: (saved) {
+                    _queue.ledger.add(saved);
+                    unawaited(_queue.persistLedger());
+                  },
+                ),
+              ),
             );
-            if (item.isLivePhoto) liveCount++;
-            final dm = dscNumRe.firstMatch(info.filename);
-            if (dm != null) {
-              final n = int.tryParse(dm.group(1)!);
-              if (n != null) dscByNum[n] = item;
-            }
-            _items.add(item);
-          }
-        } catch (_) {
-          // Skip unreadable handle and continue scanning remaining photos.
-        }
-        if (i % 8 == 0 || i == totalToInspect - 1) {
-          setState(() {
-            _progress = (i + 1) / totalToInspect;
-            _status = '总句柄 ${ordered.length} · 已扫 ${i + 1}/$totalToInspect · 发现 ${_items.length} 项（实况 $liveCount 张）';
-          });
-        }
-      }
-
-      // Probe hidden LVP_nnnn.JPG files via HaloLab WL.PATCH 0x9F86 (stock Z30 PTP hides them).
-      if (widget.state.supportsLiveRead && dscByNum.isNotEmpty) {
-        final nums = dscByNum.keys.toList()..sort();
-        // Discover active <NNN>NZ_30 folder numbers from DCIM root (fallback 100..105).
-        final folders = <int>[];
-        final folderRe = RegExp(r'^(\d{3})NZ_30$', caseSensitive: false);
-        try {
-          for (final sid in storages) {
-            final root = await client.getObjectHandles(sid, association: 0xFFFFFFFF);
-            for (final rh in root) {
-              final ri = await client.getObjectInfo(rh);
-              if (ri.isAssociation && ri.filename.toUpperCase() == 'DCIM') {
-                final subs = await client.getObjectHandles(sid, association: rh);
-                for (final sh in subs) {
-                  final si = await client.getObjectInfo(sh);
-                  final fm = folderRe.firstMatch(si.filename);
-                  if (fm != null) {
-                    final fn = int.tryParse(fm.group(1)!);
-                    if (fn != null) folders.add(fn);
-                  }
-                }
-              }
-            }
-          }
-        } catch (_) {}
-        if (folders.isEmpty) folders.addAll(const [103, 102, 101, 100]);
-        final seenLive = <String>{};
-        var start = nums.first;
-        final maxNum = nums.last;
-        while (start <= maxNum && mounted) {
-          final batchLen = (maxNum - start + 1).clamp(1, 256);
-          for (final fnum in folders) {
-            try {
-              final sizes = await client.statLiveBatch(fnum, start, batchLen);
-              for (var k = 0; k < sizes.length; k++) {
-                final sz = sizes[k];
-                if (sz <= 0) continue;
-                final fileNum = start + k;
-                final key = '$fnum:$fileNum';
-                if (!seenLive.add(key)) continue;
-                final padded = fileNum.toString().padLeft(4, '0');
-                final paired = dscByNum[fileNum];
-                _items.add(_PhotoItem(
-                  name: 'LVP_$padded.JPG',
-                  path: null,
-                  bytes: sz,
-                  handle: paired?.handle,
-                  captureDate: paired?.captureDate,
-                  liveFolder: fnum,
-                  liveNum: fileNum,
-                ));
-                liveCount++;
-              }
-            } catch (_) {}
-          }
-          start += batchLen;
-        }
-      }
-
-      String msg = '共 ${ordered.length} 个句柄，已扫 $totalToInspect 项，发现 ${_items.length} 个文件（实况 $liveCount 张）。';
-      if (liveCount == 0 && !widget.state.supportsLiveRead) {
-        msg += ' 当前固件尚未含 0x9F86 实况直读扩展，请刷入 m6-v20 WL.PATCH 后重启相机。';
-      } else if (liveCount == 0 && ordered.length > totalToInspect) {
-        msg += ' 未在当前范围发现 LVP_*，可切换「全部」重新扫描。';
-      }
-      widget.state.log('相机枚举完成：$msg');
-      setState(() => _status = msg);
-    } catch (e) {
-      setState(() => _status = '枚举失败：$e');
-      widget.state.log('相机枚举失败：$e');
-      widget.state.showToast('扫描相机照片失败：$e', isError: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _pickDest() async {
-    final path = await FilePicker.platform.getDirectoryPath(
-      dialogTitle: '选择本地导入目标目录',
-      initialDirectory: widget.state.lastTransferDestDir,
-    );
-    if (path != null) {
-      widget.state.setTransferDestDir(path);
-    }
-  }
-
-  Future<bool> _verifySameFile(File src, File dst) async {
-    if (!dst.existsSync()) return false;
-    final sl = await src.length();
-    final dl = await dst.length();
-    if (sl != dl) return false;
-    final core = widget.state.nativeCore;
-    if (core == null) return true;
-    final sb = await src.readAsBytes();
-    final db = await dst.readAsBytes();
-    return core.crc32(sb) == core.crc32(db);
-  }
-
-  Future<void> _startImport() async {
-    final isAndroid = Platform.isAndroid;
-    final target = widget.state.lastTransferDestDir;
-    if (!isAndroid && target == null) {
-      setState(() => _status = '请先选择保存目录。');
-      return;
-    }
-    final chosen = _filtered.where((e) => e.selected).toList();
-    if (chosen.isEmpty) {
-      setState(() => _status = '请至少勾选 1 个文件。');
-      return;
-    }
-
-    final keepOriginals = isAndroid ? true : widget.state.keepSdOriginals;
-    final hasLocal = chosen.any((e) => e.path != null);
-    if (!keepOriginals && hasLocal) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('确认导入后删除 SD 卡原素材'),
-          content: Text(
-            '你已取消勾选「保留 SD 卡原素材」。\n\n'
-            '程序将对 ${chosen.length} 个选中文件先执行拷贝，并逐个校验字节数与 CRC-32 完全一致后，'
-            '再删除 SD 卡上的本地原件（Wi-Fi 传输文件不会删除）。确定继续？',
-            style: TextStyle(fontSize: 13, height: 1.5, color: HaloColors.inkSecondary),
-          ),
-          actions: [
-            GlassButton(label: '取消', compact: true, onPressed: () => Navigator.pop(ctx, false)),
-            GlassButton(label: '校验并移动', danger: true, compact: true, onPressed: () => Navigator.pop(ctx, true)),
-          ],
+          },
+          onOpenVideoLut: (rec) {
+            if (rec.localCachePath.isEmpty || !File(rec.localCachePath).existsSync()) return;
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => VideoLutPage(
+                  videoPath: rec.localCachePath,
+                  filename: rec.filename,
+                  onSaved: (saved) {
+                    _queue.ledger.add(saved);
+                    unawaited(_queue.persistLedger());
+                  },
+                ),
+              ),
+            );
+          },
         ),
-      );
-      if (confirm != true) return;
-    }
-
-    _thumbEpoch++;
-    _wifiThumbQueue.clear();
-    widget.state.transferBusy = true;
-    if (!isAndroid && target != null) {
-      await Directory(target).create(recursive: true);
-    }
-    setState(() {
-      _busy = true;
-      _progress = 0;
-    });
-    var copied = 0;
-    var skipped = 0;
-    var deleted = 0;
-    final removedPaths = <String>{};
-    try {
-      for (var i = 0; i < chosen.length; i++) {
-        final it = chosen[i];
-        if (isAndroid) {
-          if (it.liveFolder != null && it.liveNum != null && widget.state.client != null) {
-            if (widget.state.client!.isUsb) {
-              setState(() {
-                _progress = i / chosen.length;
-                _status = 'USB 原生高速保存实况 ${i + 1}/${chosen.length}（${it.name}）…';
-              });
-              final dl = await AndroidPlatformBridge.usbDownloadLive(
-                folderNum: it.liveFolder!,
-                fileNum: it.liveNum!,
-                totalSize: it.bytes,
-                filename: it.name,
-                saveToGallery: true,
-              );
-              if (dl.saved != null) copied++;
-            } else {
-              final data = await widget.state.client!.readLiveFile(
-                it.liveFolder!,
-                it.liveNum!,
-                it.bytes,
-                onProgress: (got, total) {
-                  if (!mounted || total <= 0) return;
-                  final frac = got / total;
-                  setState(() {
-                    _progress = (i + frac) / chosen.length;
-                    _status = '正在读取实况 ${i + 1}/${chosen.length}（${it.name} ${(frac * 100).toInt()}%）';
-                  });
-                },
-              );
-              final saved = await AndroidPlatformBridge.saveMediaToGallery(it.name, data);
-              if (saved != null) copied++;
-            }
-          } else if (it.handle != null && widget.state.client != null) {
-            final data = await widget.state.client!.getObject(it.handle!);
-            final saved = await AndroidPlatformBridge.saveMediaToGallery(it.name, data);
-            if (saved != null) copied++;
-          }
-        } else {
-          final outPath = '$target${Platform.pathSeparator}${it.name}';
-          final dstFile = File(outPath);
-
-          if (dstFile.existsSync()) {
-            skipped++;
-            // Never delete source on name collision unless contents are strictly verified equal
-            if (!keepOriginals && it.path != null) {
-              final srcFile = File(it.path!);
-              if (await _verifySameFile(srcFile, dstFile)) {
-                await srcFile.delete();
-                deleted++;
-                removedPaths.add(it.path!);
-              }
-            }
-          } else if (it.path != null) {
-            final srcFile = File(it.path!);
-            await srcFile.copy(outPath);
-            copied++;
-            if (!keepOriginals) {
-              if (await _verifySameFile(srcFile, dstFile)) {
-                await srcFile.delete();
-                deleted++;
-                removedPaths.add(it.path!);
-              } else {
-                widget.state.log('校验未通过，已保留原文件：${it.name}');
-              }
-            }
-          } else if (it.handle != null && widget.state.client != null) {
-            final data = await widget.state.client!.getObject(it.handle!);
-            await dstFile.writeAsBytes(data);
-            copied++;
-          }
-        }
-        setState(() {
-          _progress = (i + 1) / chosen.length;
-          _status = isAndroid
-              ? '正在保存到手机相册：${i + 1}/${chosen.length}（已存 $copied）'
-              : '处理中：${i + 1}/${chosen.length}（新增 $copied · 跳过同名 $skipped'
-                  '${deleted > 0 ? ' · 已删原件 $deleted' : ''}）';
-        });
-      }
-      if (removedPaths.isNotEmpty) {
-        _items.removeWhere((e) => e.path != null && removedPaths.contains(e.path));
-      }
-      final destLabel = isAndroid ? '系统相册 Pictures/HaloLabZ30' : target!;
-      widget.state.log('传图完成：新增 $copied，跳过同名 $skipped，删除原件 $deleted → $destLabel');
-    } catch (e) {
-      setState(() => _status = '导入中断：$e');
-      widget.state.log('导入中断：$e');
-    } finally {
-      widget.state.transferBusy = false;
-      setState(() => _busy = false);
-    }
-  }
-
-  Widget _buildThumbWidget(_PhotoItem it, {double? width, double? height}) {
-    if (it.isVideo) {
-      return Container(
-        width: width,
-        height: height,
-        color: HaloColors.wellDark,
-        child: Center(child: Icon(Icons.videocam_outlined, color: HaloColors.warn, size: 22)),
-      );
-    }
-    if (it.thumb == null) {
-      _ensureThumb(it);
-      return Container(
-        width: width,
-        height: height,
-        color: HaloColors.wellDark,
-        child: Center(
-          child: Icon(
-            it.isRaw ? Icons.raw_on_rounded : Icons.image_outlined,
-            color: HaloColors.inkMuted,
-            size: 22,
-          ),
-        ),
-      );
-    }
-    return Image(
-      image: ResizeImage(MemoryImage(it.thumb!), width: 280),
-      width: width,
-      height: height,
-      fit: BoxFit.cover,
-      gaplessPlayback: true,
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final list = _filtered;
-    final selectedCount = list.where((e) => e.selected).length;
-    if (isMobileIosLayout(context)) {
-      return _buildMobileView(context, list, selectedCount);
-    }
-    final destDir = widget.state.lastTransferDestDir;
-    final keepOriginals = widget.state.keepSdOriginals;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 20, 12, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          StaggerReveal(
-            index: 0,
-            child: HaloPageHeader(
-              eyebrow: 'TRANSFER · INCREMENTAL ARCHIVE',
-              title: '传图归档',
-              subtitle: _status,
-              trailing: GlassBadge(label: '已选 $selectedCount / ${list.length}', dot: selectedCount > 0),
-            ),
-          ),
-          const SizedBox(height: 16),
-          StaggerReveal(
-            index: 1,
-            child: LiquidGlassPanel(
-              radius: 12,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (!Platform.isAndroid)
-                        GlassButton(
-                          label: '扫描 SD 卡',
-                          icon: Icons.sd_card_rounded,
-                          primary: true,
-                          onPressed: _busy ? null : _scanLocalCard,
-                        ),
-                      GlassButton(
-                        label: Platform.isAndroid ? '扫描相机照片' : '扫描 Wi-Fi',
-                        icon: Icons.wifi_rounded,
-                        primary: Platform.isAndroid,
-                        onPressed: _busy ? null : _scanWifiCamera,
-                      ),
-                      if (!Platform.isAndroid)
-                        GlassButton(
-                          label: destDir == null ? '选择保存目录' : destDir.split(Platform.pathSeparator).last,
-                          icon: Icons.drive_file_move_outlined,
-                          onPressed: _busy ? null : _pickDest,
-                        ),
-                      for (final pair in const [('ALL', '全部'), ('LIVE', '实况'), ('JPG', 'JPG'), ('NEF', 'NEF'), ('VIDEO', '视频')])
-                        GlassCapsule(
-                          label: pair.$2,
-                          selected: _filter == pair.$1,
-                          onTap: () => setState(() => _filter = pair.$1),
-                        ),
-                      for (final tp in const [('ALL', '全部时间'), ('TODAY', '今天'), ('WEEK', '本周')])
-                        GlassCapsule(
-                          label: tp.$2,
-                          selected: _timeFilter == tp.$1,
-                          onTap: () => setState(() => _timeFilter = tp.$1),
-                        ),
-                      GlassButton(
-                        label: Platform.isAndroid ? '存到相册 ($selectedCount)' : '导入选中 ($selectedCount)',
-                        icon: Icons.download_rounded,
-                        onPressed: _busy || selectedCount == 0 ? null : _startImport,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Divider(height: 1, color: HaloColors.hairline),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      if (!Platform.isAndroid) ...[
-                        SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: Checkbox(
-                            value: keepOriginals,
-                            activeColor: HaloColors.teal,
-                            checkColor: const Color(0xFF061615),
-                            side: BorderSide(color: HaloColors.hairlineStrong, width: 1.2),
-                            onChanged: (v) => widget.state.setKeepSdOriginals(v ?? true),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: GestureDetector(
-                            onTap: () => widget.state.setKeepSdOriginals(!keepOriginals),
-                            child: Text(
-                              '保留 SD 卡原素材（取消勾选后，将校验字节数与 CRC-32 一致再删除原件）',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: keepOriginals ? HaloColors.inkSecondary : HaloColors.warn,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ] else
-                        Expanded(
-                          child: Text(
-                            '保存到：系统相册 Pictures/HaloLabZ30',
-                            style: TextStyle(fontSize: 11.5, color: HaloColors.tealBright),
-                          ),
-                        ),
-                      const SizedBox(width: 8),
-                      GlassCapsule(
-                        label: '缩略图',
-                        icon: Icons.grid_view_rounded,
-                        selected: _gridMode,
-                        onTap: () => setState(() => _gridMode = true),
-                      ),
-                      const SizedBox(width: 6),
-                      GlassCapsule(
-                        label: '列表',
-                        icon: Icons.view_list_rounded,
-                        selected: !_gridMode,
-                        onTap: () => setState(() => _gridMode = false),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_busy) ...[
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(value: _progress > 0 ? _progress : null, minHeight: 4),
-            ),
-          ],
-          const SizedBox(height: 12),
-          Expanded(
-            child: StaggerReveal(
-              index: 2,
-              child: LiquidGlassPanel(
-                radius: 12,
-                padding: const EdgeInsets.all(10),
-                interactive: false,
-                child: list.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.photo_library_outlined, size: 38, color: HaloColors.inkMuted),
-                            SizedBox(height: 10),
-                            Text('暂无待导入媒体，点击上方「扫描 SD 卡」开始预览', style: TextStyle(color: HaloColors.inkSecondary)),
-                          ],
-                        ),
-                      )
-                    : _gridMode
-                        ? GridView.builder(
-                            itemCount: list.length,
-                            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 176,
-                              mainAxisSpacing: 10,
-                              crossAxisSpacing: 10,
-                              childAspectRatio: 0.94,
-                            ),
-                            itemBuilder: (_, i) {
-                              final it = list[i];
-                              final mb = (it.bytes / (1024 * 1024)).toStringAsFixed(1);
-                              final badgeColor = it.isRaw
-                                  ? HaloColors.tealBright
-                                  : it.isVideo
-                                      ? HaloColors.warn
-                                      : HaloColors.ok;
-                              return SpringPress(
-                                pressedScale: 0.97,
-                                onTap: () => setState(() => it.selected = !it.selected),
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(9),
-                                    color: HaloColors.surfaceSunken,
-                                    border: Border.all(
-                                      color: it.selected ? HaloColors.teal.withValues(alpha: 0.65) : HaloColors.hairline,
-                                      width: it.selected ? 1.3 : 1,
-                                    ),
-                                  ),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      Expanded(
-                                        child: Stack(
-                                          fit: StackFit.expand,
-                                          children: [
-                                            _buildThumbWidget(it),
-                                            Positioned(
-                                              top: 6,
-                                              left: 6,
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                                decoration: BoxDecoration(
-                                                  color: const Color(0xCC0D0E10),
-                                                  borderRadius: BorderRadius.circular(4),
-                                                ),
-                                                child: Text(it.ext, style: TextStyle(fontSize: 9.5, fontFamily: 'JetBrainsMono', color: badgeColor, fontWeight: FontWeight.w600)),
-                                              ),
-                                            ),
-                                            Positioned(
-                                              top: 6,
-                                              right: 6,
-                                              child: Icon(
-                                                it.selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                                                color: it.selected ? HaloColors.tealBright : Colors.white70,
-                                                size: 18,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-                                        child: Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                it.name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(fontSize: 11, color: HaloColors.ink),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Text('${mb}M', style: TextStyle(fontSize: 10, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted)),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          )
-                        : ListView.separated(
-                            itemCount: list.length,
-                            separatorBuilder: (_, __) => Divider(height: 1, indent: 12, endIndent: 12, color: HaloColors.hairline),
-                            itemBuilder: (_, i) {
-                              final it = list[i];
-                              final mb = (it.bytes / (1024 * 1024)).toStringAsFixed(2);
-                              final badgeColor = it.isRaw
-                                  ? HaloColors.tealBright
-                                  : it.isVideo
-                                      ? HaloColors.warn
-                                      : HaloColors.ok;
-                              return InkWell(
-                                borderRadius: BorderRadius.circular(8),
-                                onTap: () => setState(() => it.selected = !it.selected),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        it.selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                                        color: it.selected ? HaloColors.tealBright : HaloColors.inkMuted,
-                                        size: 17,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(5),
-                                        child: _buildThumbWidget(it, width: 42, height: 30),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(child: Text(it.name, style: const TextStyle(fontSize: 13))),
-                                      GlassBadge(label: it.ext, color: badgeColor),
-                                      const SizedBox(width: 12),
-                                      SizedBox(
-                                        width: 82,
-                                        child: Text(
-                                          '$mb MiB',
-                                          textAlign: TextAlign.right,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontFamily: 'JetBrainsMono',
-                                            color: HaloColors.inkSecondary,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMobileView(BuildContext context, List<_PhotoItem> list, int selectedCount) {
     final t = IosGlassTokens.of(context);
-    final pad = MediaQuery.paddingOf(context);
-    final allSelected = list.isNotEmpty && selectedCount == list.length;
+    final filtered = _filteredAssets;
+    final dateGroups = _groupByDate(filtered);
+    final selectedCount = _selectedAssets.length;
+    final skewDays = _skewBannerDismissed ? 0 : detectClockSkewDays(_assets);
+    final topPad = MediaQuery.paddingOf(context).top;
 
     return Stack(
       children: [
-        CustomScrollView(
-          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-          slivers: [
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(16, pad.top + 64, 16, 12),
-              sliver: SliverToBoxAdapter(
-                child: IosGlassSurface(
-                  radius: 22,
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: IosGlassButton(
-                              label: _busy ? '正在扫描…' : '扫描相机照片',
-                              icon: Icons.wifi_find_rounded,
-                              primary: true,
-                              loading: _busy && _items.isEmpty,
-                              expanded: true,
-                              onPressed: _busy ? null : () => _scanWifiCamera(),
+        Column(
+          children: [
+            SizedBox(height: topPad + 54),
+            // 3-layer clean top control card
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: IosGlassSurface(
+                radius: 22,
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Row 1: Refresh + Auto-Scan + Auto-Save + GPS + History + Select
+                    Row(
+                      children: [
+                        IosGlassButton(
+                          label: '刷新',
+                          icon: Icons.refresh_rounded,
+                          primary: true,
+                          compact: true,
+                          loading: _scanning,
+                          onPressed: _scanCamera,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                IosGlassChip(
+                                  label: _queue.autoScanEnabled ? '即拍即扫开' : '即拍即扫',
+                                  selected: _queue.autoScanEnabled,
+                                  onTap: () => setState(() => _queue.autoScanEnabled = !_queue.autoScanEnabled),
+                                ),
+                                const SizedBox(width: 5),
+                                GestureDetector(
+                                  onLongPress: () {
+                                    _queue.toggleAutoSave(_queue.autoSaveEnabled, includeRaw: !_queue.autoSaveIncludeRaw);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(_queue.autoSaveIncludeRaw ? '即拍即存：含 RAW' : '即拍即存：仅 JPG/实况')),
+                                    );
+                                  },
+                                  child: IosGlassChip(
+                                    label: _queue.autoSaveEnabled
+                                        ? (_queue.autoSaveIncludeRaw ? '即拍即存+RAW' : '即拍即存开')
+                                        : '即拍即存',
+                                    selected: _queue.autoSaveEnabled,
+                                    onTap: () => _queue.toggleAutoSave(!_queue.autoSaveEnabled),
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                IosGlassChip(
+                                  label: _queue.attachGpsEnabled ? 'GPS开' : 'GPS',
+                                  selected: _queue.attachGpsEnabled,
+                                  onTap: _toggleGps,
+                                ),
+                              ],
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          IosGlassButton(
-                            label: '本地实况',
-                            icon: Icons.motion_photos_on_rounded,
-                            compact: true,
-                            onPressed: _openLocalLivePhoto,
-                          ),
-                          if (list.isNotEmpty) ...[
-                            const SizedBox(width: 6),
-                            IosGlassButton(
-                              label: allSelected ? '全不选' : '全选',
-                              compact: true,
-                              onPressed: () {
-                                setState(() {
-                                  for (final it in list) {
-                                    it.selected = !allSelected;
-                                  }
-                                });
-                              },
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      // Scan count cap selector (50 / 100 / 200 / all)
-                      Row(
-                        children: [
-                          Text('扫描数量', style: TextStyle(fontSize: 11.5, color: t.inkSecondary, fontWeight: FontWeight.w600)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  for (final opt in const [
-                                    (50, '前 50'),
-                                    (100, '前 100'),
-                                    (200, '前 200'),
-                                    (0, '全部'),
-                                  ])
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 6),
-                                      child: IosGlassChip(
-                                        label: opt.$2,
-                                        selected: widget.state.transferScanLimit == opt.$1,
-                                        onTap: () => widget.state.setTransferScanLimit(opt.$1),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Text('拍摄时间', style: TextStyle(fontSize: 11.5, color: t.inkSecondary, fontWeight: FontWeight.w600)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  for (final tp in const [
-                                    ('ALL', '全部时间'),
-                                    ('TODAY', '今天'),
-                                    ('WEEK', '本周'),
-                                  ])
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 6),
-                                      child: IosGlassChip(
-                                        label: tp.$2,
-                                        selected: _timeFilter == tp.$1,
-                                        onTap: () => setState(() => _timeFilter = tp.$1),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
+                        ),
+                        const SizedBox(width: 4),
+                        Stack(
+                          clipBehavior: Clip.none,
                           children: [
-                            for (final pair in const [
-                              ('ALL', '全部'),
-                              ('LIVE', '实况'),
-                              ('JPG', 'JPG'),
-                              ('NEF', 'NEF RAW'),
-                              ('VIDEO', '视频'),
-                            ])
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: IosGlassChip(
-                                  label: pair.$2,
-                                  selected: _filter == pair.$1,
-                                  onTap: () => setState(() => _filter = pair.$1),
+                            IosGlassIconButton(
+                              icon: Icons.history_rounded,
+                              size: 32,
+                              tooltip: '传输记录',
+                              onTap: _openHistoryDrawer,
+                            ),
+                            if (_queue.ledger.todayCount() > 0)
+                              Positioned(
+                                right: -2,
+                                top: -2,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                  decoration: BoxDecoration(color: t.ok, borderRadius: BorderRadius.circular(10)),
+                                  child: Text(
+                                    '${_queue.ledger.todayCount()}',
+                                    style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w700),
+                                  ),
                                 ),
                               ),
                           ],
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        _status,
-                        style: TextStyle(fontSize: 12, color: t.inkSecondary),
-                      ),
-                      if (_busy) ...[
-                        const SizedBox(height: 8),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: LinearProgressIndicator(
-                            value: _progress > 0 ? _progress : null,
-                            minHeight: 4,
-                            color: t.accent,
-                            backgroundColor: t.borderBottom,
-                          ),
+                        const SizedBox(width: 2),
+                        TextButton(
+                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 8)),
+                          onPressed: () => setState(() {
+                            _selectionMode = !_selectionMode;
+                            if (!_selectionMode) {
+                              for (final a in _assets) {
+                                a.selected = false;
+                              }
+                            }
+                          }),
+                          child: Text(_selectionMode ? '完成' : '选择', style: TextStyle(color: t.accent, fontWeight: FontWeight.w600)),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 8),
+                    // Row 2: RollPort View Mode (全部/按月/日历) + Range chips + Grid Density + Sort
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final vm in _GalleryViewMode.values) ...[
+                                  IosGlassChip(
+                                    label: vm.label,
+                                    selected: _viewMode == vm && _focusedDayKey == null && _focusedMonthKey == null,
+                                    onTap: () => setState(() {
+                                      _viewMode = vm;
+                                      _focusedDayKey = null;
+                                      _focusedMonthKey = null;
+                                      if (vm == _GalleryViewMode.calendar && _assets.isNotEmpty) {
+                                        final latest = _assets.firstWhere((a) => a.captureDate != null, orElse: () => _assets.first).captureDate;
+                                        if (latest != null) _calendarMonth = DateTime(latest.year, latest.month);
+                                      }
+                                    }),
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                                const SizedBox(width: 4),
+                                for (final r in [ScanRange.today, ScanRange.last3Days, ScanRange.thisWeek, ScanRange.recent100]) ...[
+                                  IosGlassChip(
+                                    label: r.label,
+                                    selected: _scanRange == r && _viewMode == _GalleryViewMode.all,
+                                    onTap: () {
+                                      final next = _scanRange == r ? ScanRange.all : r;
+                                      setState(() {
+                                        _viewMode = _GalleryViewMode.all;
+                                        _focusedDayKey = null;
+                                        _focusedMonthKey = null;
+                                        _scanRange = next;
+                                      });
+                                      if (widget.state.isWifiConnected && !_scanning) {
+                                        unawaited(_scanCamera());
+                                      }
+                                    },
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        IosGlassChip(
+                          label: '$_gridColumns列',
+                          selected: false,
+                          onTap: () => setState(() => _gridColumns = _gridColumns == 3 ? 4 : (_gridColumns == 4 ? 2 : 3)),
+                        ),
+                        const SizedBox(width: 5),
+                        IosGlassChip(
+                          label: _sortNewestFirst ? '最新↓' : '最早↑',
+                          selected: false,
+                          onTap: () => setState(() => _sortNewestFirst = !_sortNewestFirst),
+                        ),
+                      ],
+                    ),
+                    if (_focusedDayKey != null || _focusedMonthKey != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Icon(Icons.calendar_today_rounded, size: 13, color: t.accent),
+                          const SizedBox(width: 5),
+                          Text(
+                            _focusedDayKey != null ? '仅看 $_focusedDayKey' : '仅看 $_focusedMonthKey 月',
+                            style: TextStyle(color: t.accent, fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          const Spacer(),
+                          GestureDetector(
+                            onTap: () => setState(() {
+                              _focusedDayKey = null;
+                              _focusedMonthKey = null;
+                            }),
+                            child: Text('返回全部', style: TextStyle(color: t.inkSecondary, fontSize: 11.5)),
+                          ),
+                        ],
+                      ),
                     ],
-                  ),
+                    if (skewDays > 1) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: t.warn.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '相机日期与手机相差 $skewDays 天，「今天」已自动按相机最近拍摄日对齐',
+                                style: TextStyle(color: t.warn, fontSize: 11),
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => setState(() => _skewBannerDismissed = true),
+                              child: Icon(Icons.close, size: 14, color: t.warn),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    // Row 3: Media filter chips + explicit Save-Untransferred button
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final f in _MediaFilter.values) ...[
+                                  IosGlassChip(
+                                    label: f.label,
+                                    selected: _filter == f,
+                                    onTap: () => setState(() => _filter = f),
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        IosGlassButton(
+                          label: _filter == _MediaFilter.starred ? '保存精选' : '保存未传',
+                          icon: Icons.download_rounded,
+                          compact: true,
+                          onPressed: _enqueueAllUntransferred,
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
-            if (list.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Padding(
-                  padding: EdgeInsets.only(bottom: pad.bottom + 120),
-                  child: Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.photo_library_outlined, size: 46, color: t.inkMuted),
-                        const SizedBox(height: 12),
-                        Text(
-                          '暂无照片，点上方「扫描相机照片」拉取 Z30 相册',
-                          style: TextStyle(fontSize: 13, color: t.inkSecondary),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              )
-            else
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, pad.bottom + 170),
-                sliver: SliverGrid(
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 0.92,
-                  ),
-                  delegate: SliverChildBuilderDelegate(
-                    (_, i) {
-                      final it = list[i];
-                      final badgeColor = it.isRaw
-                          ? t.accent
-                          : it.isVideo
-                              ? t.warn
-                              : t.ok;
-                      return IosSpringTap(
-                        pressedScale: 0.94,
-                        onTap: () => _openMediaPreview(it),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            color: t.glassFillSunken,
-                            border: Border.all(
-                              color: it.selected ? t.accent : t.borderBottom,
-                              width: it.selected ? 1.8 : 1.0,
-                            ),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              _buildThumbWidget(it),
-                              Positioned(
-                                left: 5,
-                                top: 5,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: it.isLivePhoto
-                                        ? const Color(0xEEFFB020)
-                                        : Colors.black.withValues(alpha: 0.62),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    it.isLivePhoto ? 'LIVE' : it.ext,
-                                    style: TextStyle(
-                                      fontSize: 9.5,
-                                      fontFamily: 'JetBrainsMono',
-                                      fontWeight: FontWeight.w700,
-                                      color: it.isLivePhoto ? Colors.black : badgeColor,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                right: 0,
-                                top: 0,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () => setState(() => it.selected = !it.selected),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(6),
-                                    child: Icon(
-                                      it.selected
-                                          ? Icons.check_circle_rounded
-                                          : Icons.radio_button_unchecked_rounded,
-                                      size: 22,
-                                      color: it.selected ? t.accentBright : Colors.white70,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              if (it.isLivePhoto)
-                                Positioned(
-                                  right: 5,
-                                  bottom: 24,
-                                  child: Container(
-                                    padding: const EdgeInsets.all(4),
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: Colors.black.withValues(alpha: 0.65),
-                                    ),
-                                    child: const Icon(Icons.play_arrow_rounded, size: 15, color: Colors.white),
-                                  ),
-                                ),
-                              Positioned(
-                                left: 0,
-                                right: 0,
-                                bottom: 0,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        Colors.transparent,
-                                        Colors.black.withValues(alpha: 0.72),
-                                      ],
-                                    ),
-                                  ),
-                                  child: Text(
-                                    it.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 10, color: Colors.white),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                    childCount: list.length,
-                  ),
+            if (_statusMsg != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(_statusMsg!, style: TextStyle(color: t.inkMuted, fontSize: 11)),
                 ),
               ),
+            // RollPort-inspired multi-view gallery (All Date-Grouped / By Month Covers / Shooting Calendar)
+            Expanded(
+              child: filtered.isEmpty && _viewMode == _GalleryViewMode.all
+                  ? Center(
+                      child: Text(
+                        _assets.isEmpty ? '连上 Z30 后自动拉取最新作品，或点击「刷新」' : '当前筛选下无匹配作品',
+                        style: TextStyle(color: t.inkMuted, fontSize: 13),
+                      ),
+                    )
+                  : _viewMode == _GalleryViewMode.byMonth
+                      ? _buildMonthCoverGrid(t, filtered)
+                      : _viewMode == _GalleryViewMode.calendar
+                          ? _buildCalendarView(t, _assets)
+                          : CustomScrollView(
+                              slivers: [
+                                for (final grp in dateGroups) ...[
+                                  SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(14, 12, 12, 6),
+                                      child: Row(
+                                        children: [
+                                          Text(
+                                            grp.label,
+                                            style: TextStyle(color: t.ink, fontSize: 13.5, fontWeight: FontWeight.w700),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            '${grp.assets.length} 组',
+                                            style: TextStyle(color: t.inkMuted, fontSize: 11.5),
+                                          ),
+                                          if (_selectionMode) ...[
+                                            const SizedBox(width: 6),
+                                            Text('· 可滑动框选', style: TextStyle(color: t.accent.withValues(alpha: 0.8), fontSize: 10.5)),
+                                          ],
+                                          const Spacer(),
+                                          GestureDetector(
+                                            onTap: () {
+                                              setState(() {
+                                                final allSel = grp.assets.every((a) => a.selected);
+                                                for (final a in grp.assets) {
+                                                  a.selected = !allSel;
+                                                }
+                                                if (!allSel) _selectionMode = true;
+                                              });
+                                            },
+                                            child: Text(
+                                              grp.assets.every((a) => a.selected) ? '取消当天' : '全选当天',
+                                              style: TextStyle(color: t.accent, fontSize: 12, fontWeight: FontWeight.w600),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  SliverToBoxAdapter(
+                                    child: _buildSelectableDayGrid(t, grp.assets, filtered),
+                                  ),
+                                ],
+                                const SliverToBoxAdapter(child: SizedBox(height: 150)),
+                              ],
+                            ),
+            ),
           ],
         ),
-        if (list.isNotEmpty)
+        // Bottom floating smart bar
+        if (selectedCount > 0)
           Positioned(
-            left: 16,
-            right: 16,
-            bottom: pad.bottom + 84,
+            left: 12,
+            right: 12,
+            bottom: 92,
             child: IosGlassSurface(
               radius: 22,
               strong: true,
-              highlight: selectedCount > 0,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Row(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '已选 $selectedCount / ${list.length}',
-                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: t.ink),
+                  Row(
+                    children: [
+                      for (final p in ExportFormatPref.values) ...[
+                        IosGlassChip(
+                          label: p.label,
+                          selected: _exportPref == p,
+                          onTap: () => setState(() => _exportPref = p),
                         ),
+                        const SizedBox(width: 6),
+                      ],
+                      const Spacer(),
+                      IosGlassChip(
+                        label: _queue.attachGpsEnabled ? '定位开' : '定位',
+                        selected: _queue.attachGpsEnabled,
+                        onTap: _toggleGps,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: IosGlassButton(
+                      label: '保存到本地 ($selectedCount)',
+                      icon: Icons.download_done_rounded,
+                      primary: true,
+                      onPressed: _exportSelected,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else if (_queue.isProcessing || _queue.failedTasks.isNotEmpty)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 94,
+            child: GestureDetector(
+              onTap: _openTransferQueueSheet,
+              child: IosGlassSurface(
+                radius: 20,
+                strong: true,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (_queue.isProcessing)
+                          SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: t.accent))
+                        else
+                          Icon(Icons.error_outline, size: 16, color: t.danger),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _queue.isProcessing
+                                ? '正在传 ${_queue.currentFilename ?? ""} · ${(_queue.currentProgress * 100).round()}%${_queue.speedLabel.isNotEmpty ? ' · ${_queue.speedLabel}' : ''}'
+                                : '${_queue.failedTasks.length} 项失败，点击查看队列',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: t.ink, fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
                         Text(
-                          '直存系统相册 Pictures/HaloLabZ30',
-                          style: TextStyle(fontSize: 11, color: t.inkSecondary),
+                          _queue.isProcessing ? '详情 ▸' : '重试 ▸',
+                          style: TextStyle(color: t.accent, fontSize: 11.5, fontWeight: FontWeight.w700),
                         ),
                       ],
                     ),
-                  ),
-                  IosGlassButton(
-                    label: '存到相册',
-                    icon: Icons.download_rounded,
-                    primary: true,
-                    loading: _busy,
-                    onPressed: _busy || selectedCount == 0 ? null : _startImport,
-                  ),
-                ],
+                    if (_queue.isProcessing) ...[
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(3),
+                        child: LinearProgressIndicator(
+                          value: _queue.currentBytesTotal > 0 ? _queue.currentProgress : null,
+                          minHeight: 4,
+                          backgroundColor: Colors.white12,
+                          color: t.accent,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildSelectableDayGrid(IosGlassTokens t, List<CameraAsset> dayAssets, List<CameraAsset> previewScope) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: LayoutBuilder(
+        builder: (_, constraints) {
+          const spacing = 6.0;
+          final cols = _gridColumns;
+          final tileSize = (constraints.maxWidth - spacing * (cols - 1)) / cols;
+          int? hitIndex(Offset local) {
+            if (local.dx < 0 || local.dy < 0 || tileSize <= 0) return null;
+            final col = (local.dx / (tileSize + spacing)).floor();
+            final row = (local.dy / (tileSize + spacing)).floor();
+            if (col < 0 || col >= cols || row < 0) return null;
+            final idx = row * cols + col;
+            return (idx >= 0 && idx < dayAssets.length) ? idx : null;
+          }
+
+          return GestureDetector(
+            onHorizontalDragStart: _selectionMode
+                ? (d) {
+                    _dragTouchedKeys.clear();
+                    final idx = hitIndex(d.localPosition);
+                    if (idx != null) {
+                      final a = dayAssets[idx];
+                      _dragSelectTarget = !a.selected;
+                      _dragTouchedKeys.add(a.groupKey);
+                      setState(() => a.selected = _dragSelectTarget);
+                    }
+                  }
+                : null,
+            onHorizontalDragUpdate: _selectionMode
+                ? (d) {
+                    final idx = hitIndex(d.localPosition);
+                    if (idx != null) {
+                      final a = dayAssets[idx];
+                      if (_dragTouchedKeys.add(a.groupKey) && a.selected != _dragSelectTarget) {
+                        setState(() => a.selected = _dragSelectTarget);
+                      }
+                    }
+                  }
+                : null,
+            onHorizontalDragEnd: _selectionMode ? (_) => _dragTouchedKeys.clear() : null,
+            child: GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: dayAssets.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: cols,
+                mainAxisSpacing: spacing,
+                crossAxisSpacing: spacing,
+              ),
+              itemBuilder: (_, idx) {
+                final asset = dayAssets[idx];
+                return _buildAssetCard(
+                  t,
+                  asset,
+                  onTap: _selectionMode
+                      ? () => setState(() => asset.selected = !asset.selected)
+                      : () => _openPreview(asset, previewScope),
+                );
+              },
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildMonthCoverGrid(IosGlassTokens t, List<CameraAsset> list) {
+    final map = <String, List<CameraAsset>>{};
+    for (final a in list) {
+      final dt = a.captureDate;
+      final k = dt == null ? '未记录时间' : '${dt.year}-${dt.month.toString().padLeft(2, '0')}';
+      map.putIfAbsent(k, () => []).add(a);
+    }
+    final keys = map.keys.toList();
+    if (keys.isEmpty) {
+      return Center(child: Text('暂无月份封面', style: TextStyle(color: t.inkMuted)));
+    }
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 140),
+      itemCount: keys.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: 1.08,
+      ),
+      itemBuilder: (_, idx) {
+        final k = keys[idx];
+        final items = map[k]!;
+        final cover = items.first;
+        final thumb = _thumbs[cover.primaryPart.handle];
+        if (thumb == null) unawaited(_loadThumb(cover));
+        return GestureDetector(
+          onTap: () => setState(() {
+            _focusedMonthKey = k == '未记录时间' ? null : k;
+            _focusedDayKey = null;
+            _viewMode = _GalleryViewMode.all;
+          }),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Container(
+                  color: t.glassFillSunken,
+                  child: thumb != null ? Image.memory(thumb, fit: BoxFit.cover) : Icon(Icons.photo_library_outlined, color: t.inkMuted, size: 32),
+                ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.transparent, Colors.black.withValues(alpha: 0.78)],
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 10,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(k, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w800)),
+                      Text('${items.length} 组作品', style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildCalendarView(IosGlassTokens t, List<CameraAsset> all) {
+    final dayMap = <String, List<CameraAsset>>{};
+    for (final a in all) {
+      final dt = a.captureDate;
+      if (dt == null) continue;
+      final k = '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+      dayMap.putIfAbsent(k, () => []).add(a);
+    }
+    final y = _calendarMonth.year;
+    final m = _calendarMonth.month;
+    final firstDay = DateTime(y, m, 1);
+    final daysInMonth = DateTime(y, m + 1, 0).day;
+    final leadBlanks = firstDay.weekday - 1;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 140),
+      children: [
+        IosGlassSurface(
+          radius: 20,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  IosGlassIconButton(
+                    icon: Icons.chevron_left_rounded,
+                    size: 32,
+                    onTap: () => setState(() => _calendarMonth = DateTime(y, m - 1)),
+                  ),
+                  Expanded(
+                    child: Center(
+                      child: Text(
+                        '$y 年 ${m.toString().padLeft(2, '0')} 月 拍摄日历',
+                        style: TextStyle(color: t.ink, fontSize: 15, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                  IosGlassIconButton(
+                    icon: Icons.chevron_right_rounded,
+                    size: 32,
+                    onTap: () => setState(() => _calendarMonth = DateTime(y, m + 1)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  for (final w in const ['一', '二', '三', '四', '五', '六', '日'])
+                    Expanded(
+                      child: Center(
+                        child: Text(w, style: TextStyle(color: t.inkMuted, fontSize: 11, fontWeight: FontWeight.w600)),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: leadBlanks + daysInMonth,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 7,
+                  mainAxisSpacing: 6,
+                  crossAxisSpacing: 6,
+                  childAspectRatio: 0.9,
+                ),
+                itemBuilder: (_, idx) {
+                  if (idx < leadBlanks) return const SizedBox.shrink();
+                  final day = idx - leadBlanks + 1;
+                  final key = '$y-${m.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+                  final hits = dayMap[key];
+                  final hasPhotos = hits != null && hits.isNotEmpty;
+                  return GestureDetector(
+                    onTap: hasPhotos
+                        ? () => setState(() {
+                              _focusedDayKey = key;
+                              _focusedMonthKey = null;
+                              _viewMode = _GalleryViewMode.all;
+                            })
+                        : null,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: hasPhotos ? t.accent.withValues(alpha: 0.22) : Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                        border: hasPhotos ? Border.all(color: t.accent.withValues(alpha: 0.7)) : null,
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            '$day',
+                            style: TextStyle(
+                              color: hasPhotos ? Colors.white : t.inkMuted.withValues(alpha: 0.6),
+                              fontSize: 12.5,
+                              fontWeight: hasPhotos ? FontWeight.w700 : FontWeight.w400,
+                            ),
+                          ),
+                          if (hasPhotos)
+                            Text(
+                              '${hits.length}',
+                              style: TextStyle(color: t.accent, fontSize: 9.5, fontWeight: FontWeight.w700),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAssetCard(
+    IosGlassTokens t,
+    CameraAsset asset, {
+    int? burstCount,
+    required VoidCallback onTap,
+  }) {
+    final handle = asset.primaryPart.handle;
+    final thumb = _thumbs[handle];
+    if (thumb == null) {
+      unawaited(_loadThumb(asset));
+    }
+    final transferred = _queue.ledger.isTransferred(asset);
+
+    return GestureDetector(
+      onTap: onTap,
+      onLongPress: () {
+        if (!_selectionMode) {
+          setState(() {
+            _selectionMode = true;
+            asset.selected = true;
+          });
+        }
+      },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Container(
+              color: t.glassFillSunken,
+              child: thumb != null
+                  ? Image.memory(thumb, fit: BoxFit.cover)
+                  : asset.isVideo
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.play_circle_outline_rounded, size: 28, color: t.accent),
+                              const SizedBox(height: 3),
+                              Text(
+                                '${(asset.totalBytes / (1024 * 1024)).toStringAsFixed(0)} MB',
+                                style: TextStyle(color: t.inkMuted, fontSize: 10, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
+                        )
+                      : Center(
+                          child: Text(
+                            asset.badgeText,
+                            style: TextStyle(color: t.inkMuted, fontSize: 10, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+            ),
+            // Top-left format badge
+            Positioned(
+              left: 5,
+              top: 5,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  burstCount != null ? '连拍 ×$burstCount' : asset.badgeText,
+                  style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+            // Top-right selection circle (hidden when not in selection mode for a clean gallery)
+            if (_selectionMode || asset.selected)
+              Positioned(
+                right: 5,
+                top: 5,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() {
+                    asset.selected = !asset.selected;
+                    if (asset.selected) _selectionMode = true;
+                  }),
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: asset.selected ? t.accent : Colors.black38,
+                      border: Border.all(color: Colors.white, width: 1.5),
+                    ),
+                    child: asset.selected ? const Icon(Icons.check, size: 13, color: Colors.black) : null,
+                  ),
+                ),
+              ),
+            // Bottom-left starred heart indicator
+            if (asset.starred)
+              Positioned(
+                left: 5,
+                bottom: 5,
+                child: Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+                  child: const Icon(Icons.favorite_rounded, size: 11, color: Color(0xFFFF5C7C)),
+                ),
+              ),
+            // Bottom-right transferred check
+            if (transferred)
+              Positioned(
+                right: 5,
+                bottom: 5,
+                child: Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: const BoxDecoration(color: Color(0xCC059669), shape: BoxShape.circle),
+                  child: const Icon(Icons.check, size: 11, color: Colors.white),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

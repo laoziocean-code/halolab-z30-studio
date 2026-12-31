@@ -22,7 +22,11 @@ void main() {
   test('extended slot whitelist bounds', () {
     expect(WlExtKind.np3DirectIsp.isValidSlot(1), isTrue);
     expect(WlExtKind.np3DirectIsp.isValidSlot(16), isTrue);
-    expect(WlExtKind.np3DirectIsp.isValidSlot(17), isFalse);
+    expect(WlExtKind.np3DirectIsp.isValidSlot(32), isTrue);
+    expect(WlExtKind.np3DirectIsp.isValidSlot(33), isFalse);
+    expect(WlExtKind.photoLut.isValidSlot(1), isTrue);
+    expect(WlExtKind.photoLut.isValidSlot(32), isTrue);
+    expect(WlExtKind.photoLut.isValidSlot(33), isFalse);
     expect(WlExtKind.poseBin.isValidSlot(0), isTrue);
     expect(WlExtKind.poseBin.isValidSlot(1), isFalse);
   });

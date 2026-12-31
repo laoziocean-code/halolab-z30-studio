@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:z30_ptpip/z30_ptpip.dart';
 
+import '../core/android_platform.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
+import '../widgets/camera_quick_tune_sheet.dart';
 import '../widgets/ios_liquid_glass.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/pose_painter.dart';
@@ -21,7 +25,17 @@ class ConnectPage extends StatefulWidget {
 
 class _ConnectPageState extends State<ConnectPage> {
   late final TextEditingController _ipCtrl;
+  late final TextEditingController _staIpCtrl;
   String? _error;
+
+  // 5 GHz STA discovery & config editor state
+  bool _showManualIp = false;
+  bool _showStaConfigCard = false;
+  bool _showQsPhoneCard = false;
+  bool _writingStaConf = false;
+  bool _writingQsPhones = false;
+  late List<({TextEditingController ssid, TextEditingController psk, TextEditingController name})> _staRows;
+  late List<({TextEditingController mac, TextEditingController name})> _qsRows;
 
   // Nikon Z30 Live View real-time monitor state
   bool _liveStarting = false;
@@ -67,6 +81,35 @@ class _ConnectPageState extends State<ConnectPage> {
   void initState() {
     super.initState();
     _ipCtrl = TextEditingController(text: widget.state.cameraHost);
+    _staIpCtrl = TextEditingController(text: widget.state.staHost);
+    _staRows = widget.state.staWifiConfigs
+        .take(4)
+        .map((e) => (
+              ssid: TextEditingController(text: e['ssid'] ?? ''),
+              psk: TextEditingController(text: e['psk'] ?? ''),
+              name: TextEditingController(text: e['name'] ?? ''),
+            ))
+        .toList();
+    if (_staRows.isEmpty) {
+      _staRows.add((
+        ssid: TextEditingController(),
+        psk: TextEditingController(),
+        name: TextEditingController(text: 'Phone5G'),
+      ));
+    }
+    _qsRows = widget.state.qsPhones
+        .take(7)
+        .map((e) => (
+              mac: TextEditingController(text: e['mac'] ?? ''),
+              name: TextEditingController(text: e['name'] ?? ''),
+            ))
+        .toList();
+    if (_qsRows.isEmpty) {
+      _qsRows.add((
+        mac: TextEditingController(),
+        name: TextEditingController(text: 'Meizu21'),
+      ));
+    }
   }
 
   @override
@@ -86,26 +129,143 @@ class _ConnectPageState extends State<ConnectPage> {
     _liveFrameNotifier.dispose();
     _liveFpsNotifier.dispose();
     _ipCtrl.dispose();
+    _staIpCtrl.dispose();
+    for (final r in _staRows) {
+      r.ssid.dispose();
+      r.psk.dispose();
+      r.name.dispose();
+    }
+    for (final r in _qsRows) {
+      r.mac.dispose();
+      r.name.dispose();
+    }
     super.dispose();
   }
 
-  Future<void> _connectUsb() async {
+  Future<void> _connectManual() async {
     await _stopLiveView(silent: true);
+    final ip = _staIpCtrl.text.trim();
+    if (ip.isEmpty) {
+      setState(() => _error = '请输入相机 IP 地址');
+      return;
+    }
     setState(() {
       _error = null;
       _liveError = null;
     });
     try {
-      await widget.state.connectUsb();
+      if (ip == '192.168.1.1') {
+        await widget.state.connectWifi(ip);
+      } else {
+        await widget.state.connectSta(ip);
+      }
       if (mounted && widget.state.isWifiConnected) {
         HapticFeedback.mediumImpact();
-        widget.state.showToast('USB-C 有线连接已就绪（零断连）');
+        widget.state.showToast('已连接 Z30 ($ip)');
         Future<void>.delayed(const Duration(seconds: 2), () {
           if (mounted) widget.state.clearToast();
         });
       }
     } catch (e) {
-      setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
+  Future<void> _triggerAutoProbe() async {
+    setState(() => _error = null);
+    widget.state.resumeAutoConnect();
+    await widget.state.probeAutoConnectOnce();
+  }
+
+  Future<void> _shutdownSta() async {
+    await _stopLiveView(silent: true);
+    await widget.state.shutdownAndDisconnectSta();
+    if (mounted) {
+      widget.state.showToast('已通知 Z30 关闭 5 GHz STA 省电');
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        if (mounted) widget.state.clearToast();
+      });
+    }
+  }
+
+  List<Map<String, String>> _collectStaRows() => _staRows
+      .map((r) => {'ssid': r.ssid.text.trim(), 'psk': r.psk.text.trim(), 'name': r.name.text.trim()})
+      .toList();
+
+  List<Map<String, String>> _collectQsRows() =>
+      _qsRows.map((r) => {'mac': r.mac.text.trim(), 'name': r.name.text.trim()}).toList();
+
+  Future<void> _pushStaWifiConf() async {
+    if (_writingStaConf) return;
+    final items = _collectStaRows();
+    widget.state.setStaWifiConfigs(items);
+    final conf = widget.state.formatStaWifiConf(items);
+    if (conf.isEmpty) {
+      widget.state.showToast('请至少填写 1 组 Wi-Fi 名称（SSID）', isError: true);
+      return;
+    }
+    setState(() => _writingStaConf = true);
+    try {
+      final err = await widget.state.checkExtWriteReady();
+      if (err != null) {
+        widget.state.showToast(err, isError: true);
+        return;
+      }
+      if (!widget.state.supportsExtKind(WlExtKind.staWifiConf)) {
+        widget.state.showToast('当前相机固件不支持写入 STA_WIFI.CONF (kind 8)，请先推送 v35 WL.PATCH', isError: true);
+        return;
+      }
+      final bytes = Uint8List.fromList(utf8.encode(conf));
+      await widget.state.client!.writeExtFile(WlExtKind.staWifiConf, 0, bytes);
+      widget.state.log('已写入 A:\\Z30\\STA_WIFI.CONF (${bytes.length} B)');
+      widget.state.showToast('已写入 STA_WIFI.CONF 到相机 SD 卡');
+    } catch (e) {
+      widget.state.showToast('写入 STA_WIFI.CONF 失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _writingStaConf = false);
+      Future<void>.delayed(const Duration(seconds: 3), () {
+        if (mounted) widget.state.clearToast();
+      });
+    }
+  }
+
+  Future<void> _pushQsPhonesTxt() async {
+    if (_writingQsPhones) return;
+    final items = _collectQsRows();
+    widget.state.setQsPhones(items);
+    String txt;
+    try {
+      txt = widget.state.formatQsPhonesTxt(items);
+    } on FormatException catch (e) {
+      widget.state.showToast(e.message, isError: true);
+      return;
+    }
+    if (txt.isEmpty) {
+      widget.state.showToast('请至少填写 1 台手机的蓝牙 MAC 地址', isError: true);
+      return;
+    }
+    setState(() => _writingQsPhones = true);
+    try {
+      final err = await widget.state.checkExtWriteReady();
+      if (err != null) {
+        widget.state.showToast(err, isError: true);
+        return;
+      }
+      if (!widget.state.supportsExtKind(WlExtKind.qsPhonesTxt)) {
+        widget.state.showToast('当前相机固件不支持写入 PHONE.TXT (kind 9)，请先推送 v35 WL.PATCH', isError: true);
+        return;
+      }
+      final bytes = Uint8List.fromList(utf8.encode(txt));
+      await widget.state.client!.writeExtFile(WlExtKind.qsPhonesTxt, 0, bytes);
+      widget.state.log('已写入 A:\\Z30\\PHONE.TXT (${bytes.length} B)');
+      widget.state.showToast('已写入 PHONE.TXT 到相机 SD 卡');
+    } catch (e) {
+      widget.state.showToast('写入 PHONE.TXT 失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _writingQsPhones = false);
+      Future<void>.delayed(const Duration(seconds: 3), () {
+        if (mounted) widget.state.clearToast();
+      });
     }
   }
 
@@ -138,6 +298,14 @@ class _ConnectPageState extends State<ConnectPage> {
     if (client == null || !client.isConnected) {
       setState(() => _liveError = '请先连接相机 Wi-Fi');
       return;
+    }
+    if (widget.state.isStaConnected) {
+      final sc = widget.state.staClient;
+      if (sc == null || (!sc.supportsLvJpeg && !sc.supportsLvMirror)) {
+        setState(() => _liveError = '当前相机固件版本不支持 5GHz 实时取景，请先升级至 v43 WL.PATCH 后重启相机');
+        widget.state.showToast('请先升级至 v43 WL.PATCH 以开启 5GHz 实时取景', isError: true);
+        return;
+      }
     }
     if (_liveRunning || _liveStarting) return;
     setState(() {
@@ -541,6 +709,175 @@ class _ConnectPageState extends State<ConnectPage> {
     );
   }
 
+  void _showConnectionGuideSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final t = IosGlassTokens.of(ctx);
+        Widget methodCard({
+          required IconData icon,
+          required String title,
+          required String badge,
+          required Color badgeColor,
+          required List<String> steps,
+        }) {
+          return Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: t.glassFillSunken,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: t.borderBottom),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(icon, size: 16, color: badgeColor),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(title, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: t.ink)),
+                    ),
+                    IosStatusPill(label: badge, color: badgeColor, dot: false),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                for (final line in steps)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Text(line, style: TextStyle(fontSize: 11.5, color: t.inkSecondary, height: 1.4)),
+                  ),
+              ],
+            ),
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: IosGlassSurface(
+              radius: 26,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: t.inkMuted.withValues(alpha: 0.4),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Icon(Icons.error_outline_rounded, size: 18, color: t.accent),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Z30 连接方式与防断连教程',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: t.ink),
+                          ),
+                        ),
+                        IosGlassIconButton(
+                          icon: Icons.close_rounded,
+                          size: 30,
+                          onTap: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '三种连接方式现已全部支持实时取景、传图、立即生效、姿势框与 i 键编辑：',
+                      style: TextStyle(fontSize: 11.5, color: t.inkSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    methodCard(
+                      icon: Icons.bolt_rounded,
+                      title: '1. 5GHz 个人热点直连（STA）',
+                      badge: '推荐 · 极速',
+                      badgeColor: t.accent,
+                      steps: const [
+                        '• 先打开手机 5GHz 个人热点（不影响手机 5G 上网）。',
+                        '• 首次使用在下方「5GHz STA 热点配置」填入热点名与密码并保存。',
+                        '• 相机开机约 3 秒自动连入，或进入回放按 i 键立即唤醒直连。',
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    methodCard(
+                      icon: Icons.usb_rounded,
+                      title: '2. USB-C 有线直连',
+                      badge: '最稳 · 零配网',
+                      badgeColor: t.ok,
+                      steps: const [
+                        '• 用双头 Type-C 数据线直连手机与 Z30，打开相机电源。',
+                        '• 系统弹出 USB 权限提示时点「允许」，App 自动感应秒连。',
+                        '• 适合户外无热点、批量导 RAW / 大视频或给相机热更补丁。',
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    methodCard(
+                      icon: Icons.wifi_rounded,
+                      title: '3. 相机自带 Wi-Fi 热点（AP）',
+                      badge: '备用 · 无需热点',
+                      badgeColor: t.warn,
+                      steps: const [
+                        '• 在 Z30 菜单开启「连接至智能设备 → Wi-Fi 连接」。',
+                        '• 手机 Wi-Fi 连上 Nikon_Z30 开头热点，返回 App 自动直连。',
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    methodCard(
+                      icon: Icons.shield_outlined,
+                      title: '切其他应用不断连小贴士',
+                      badge: '强烈建议',
+                      badgeColor: t.accent,
+                      steps: const [
+                        '• App 已开启常驻保活通知 + Wi-Fi 锁，切微信/相册默认不断连。',
+                        '• 魅族/安卓系统若仍杀后台，请点下方按钮把本应用设为「电池无限制」，同时把相机「c3 待机定时器」调长。',
+                      ],
+                    ),
+                    if (Platform.isAndroid) ...[
+                      const SizedBox(height: 12),
+                      IosGlassButton(
+                        label: '一键开启「后台电池无限制」防断连',
+                        icon: Icons.battery_saver_rounded,
+                        primary: true,
+                        expanded: true,
+                        onPressed: () async {
+                          Navigator.of(ctx).pop();
+                          final status = await AndroidPlatformBridge.openBatteryOptimizationSettings();
+                          if (!mounted) return;
+                          final msg = switch (status) {
+                            'already_ignored_opened_details' =>
+                              '系统电池白名单已开启！已为你打开应用详情页，魅族手机请在「耗电管理」确认勾选允许后台高耗电',
+                            'requested' => '已弹出电池无限制授权窗口，请选择「允许」',
+                            'opened_details' => '已打开应用详情页，请在「电池 / 耗电管理」中设为无限制 / 允许后台运行',
+                            _ => '无法自动跳转系统设置，请手动在手机「设置 → 应用管理 → HaloLab Z30 → 耗电管理」中允许后台运行',
+                          };
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(msg), duration: const Duration(seconds: 4)),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildMobileView(BuildContext context, StudioState s) {
     final t = IosGlassTokens.of(context);
     final connected = s.isWifiConnected;
@@ -572,9 +909,15 @@ class _ConnectPageState extends State<ConnectPage> {
                           ),
                           const SizedBox(height: 10),
                           Text(
-                            connected
-                                ? '相机已连接，点击下方「开启实时取景」即可监看与遥控拍照'
-                                : '连上 Nikon_Z30 热点或插 USB-C 数据线后点击连接',
+                            s.isStaConnected
+                                ? ((s.staClient?.isUsingJpegLiveView ?? false)
+                                    ? '5 GHz 高速高清取景就绪 (硬件 JPEG)\n开启后机身屏熄灭，支持手机遥控 AF 与快门'
+                                    : ((s.staClient?.supportsLvMirror ?? false)
+                                        ? '5 GHz 同屏镜像就绪，点下方开启监看\n（机身屏幕常亮，可照常拍照与录实况）'
+                                        : '当前为 5 GHz STA 模式\n更新至 v43 WL.PATCH 即可开启 5GHz 双模式取景'))
+                                : (connected
+                                    ? '相机已连接，点击下方「开启实时取景」即可监看与遥控拍照'
+                                    : '连上 5 GHz STA 热点、Nikon_Z30 或插 USB-C 数据线后连接'),
                             textAlign: TextAlign.center,
                             style: const TextStyle(fontSize: 12.5, color: Color(0xFFB0BCCB), height: 1.45),
                           ),
@@ -663,7 +1006,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   ),
                 ),
               ),
-            if (_liveRunning)
+            if (_liveRunning && (!s.isStaConnected || ((s.staClient?.isUsingJpegLiveView ?? false) && (s.staClient?.supportsRemoteCtrl ?? false))))
               Positioned(
                 right: 10,
                 bottom: 10,
@@ -717,6 +1060,31 @@ class _ConnectPageState extends State<ConnectPage> {
                 top: 10,
                 child: Row(
                   children: [
+                    if (s.isStaConnected && s.staClient != null) ...[
+                      IosGlassChip(
+                        label: s.staClient!.liveViewModeHint,
+                        selected: s.staClient!.autoFallbackToMirror,
+                        onTap: () => setState(() {
+                          s.staClient!.autoFallbackToMirror = false;
+                        }),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    if (s.isStaConnected && s.staClient != null && !s.staClient!.isUsingJpegLiveView) ...[
+                      IosGlassChip(
+                        label: switch (s.staClient!.liveViewScale) {
+                          3 => '极速',
+                          1 => '高清',
+                          _ => '流畅',
+                        },
+                        selected: s.staClient!.liveViewScale == 1,
+                        onTap: () => setState(() {
+                          final cur = s.staClient!.liveViewScale;
+                          s.staClient!.liveViewScale = cur == 3 ? 2 : (cur == 2 ? 1 : 3);
+                        }),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     IosGlassIconButton(
                       icon: Icons.rotate_right_rounded,
                       size: 34,
@@ -771,6 +1139,8 @@ class _ConnectPageState extends State<ConnectPage> {
                   Expanded(
                     child: Text(
                       _liveRunning ? '实时取景监看' : 'Z30 无线取景器',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: t.ink),
                     ),
                   ),
@@ -782,8 +1152,37 @@ class _ConnectPageState extends State<ConnectPage> {
                         color: t.ok,
                       ),
                     ),
-                  if (_liveRunning) ...[
-                    const SizedBox(width: 5),
+                ],
+              ),
+              if (_liveRunning) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    if (s.isStaConnected && s.staClient != null) ...[
+                      IosGlassChip(
+                        label: s.staClient!.liveViewModeHint,
+                        selected: s.staClient!.autoFallbackToMirror,
+                        onTap: () => setState(() {
+                          s.staClient!.autoFallbackToMirror = false;
+                        }),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    if (s.isStaConnected && s.staClient != null && !s.staClient!.isUsingJpegLiveView) ...[
+                      IosGlassChip(
+                        label: switch (s.staClient!.liveViewScale) {
+                          3 => '极速',
+                          1 => '高清',
+                          _ => '流畅',
+                        },
+                        selected: s.staClient!.liveViewScale == 1,
+                        onTap: () => setState(() {
+                          final cur = s.staClient!.liveViewScale;
+                          s.staClient!.liveViewScale = cur == 3 ? 2 : (cur == 2 ? 1 : 3);
+                        }),
+                      ),
+                    ],
+                    const Spacer(),
                     IosGlassIconButton(
                       icon: Icons.rotate_right_rounded,
                       size: 30,
@@ -815,8 +1214,8 @@ class _ConnectPageState extends State<ConnectPage> {
                       onTap: _enterFullScreen,
                     ),
                   ],
-                ],
-              ),
+                ),
+              ],
               const SizedBox(height: 10),
               Center(
                 child: ConstrainedBox(
@@ -847,12 +1246,52 @@ class _ConnectPageState extends State<ConnectPage> {
                 const SizedBox(height: 8),
                 Text(_liveError!, style: TextStyle(fontSize: 12, color: t.danger)),
               ],
+              if (s.isStaConnected && s.staClient != null && s.staClient!.supportsLvJpeg) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: IosGlassChip(
+                        label: '高速高清 (JPEG)',
+                        selected: s.staClient!.preferJpegLiveView,
+                        onTap: () async {
+                          if (s.staClient!.preferJpegLiveView) return;
+                          final was = _liveRunning;
+                          if (was) await _stopLiveView(silent: true);
+                          if (!mounted) return;
+                          setState(() => s.staClient!.preferJpegLiveView = true);
+                          if (was) await _startLiveView();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: IosGlassChip(
+                        label: '同屏镜像 (亮屏)',
+                        selected: !s.staClient!.preferJpegLiveView,
+                        onTap: () async {
+                          if (!s.staClient!.preferJpegLiveView) return;
+                          final was = _liveRunning;
+                          if (was) await _stopLiveView(silent: true);
+                          if (!mounted) return;
+                          setState(() => s.staClient!.preferJpegLiveView = false);
+                          if (was) await _startLiveView();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
                     child: IosGlassButton(
-                      label: _liveRunning ? '停止实时取景' : '开启实时取景',
+                      label: s.isStaConnected
+                          ? ((s.staClient?.isUsingJpegLiveView ?? false)
+                              ? (_liveRunning ? '停止高速取景' : '开启高速取景')
+                              : (_liveRunning ? '停止同屏镜像' : '开启同屏镜像'))
+                          : (_liveRunning ? '停止实时取景' : '开启实时取景'),
                       icon: _liveRunning ? Icons.stop_rounded : Icons.play_arrow_rounded,
                       primary: connected && !_liveRunning,
                       danger: _liveRunning,
@@ -863,7 +1302,7 @@ class _ConnectPageState extends State<ConnectPage> {
                           : null,
                     ),
                   ),
-                  if (connected) ...[
+                  if (connected && (!s.isStaConnected || ((s.staClient?.isUsingJpegLiveView ?? false) && (s.staClient?.supportsRemoteCtrl ?? false)))) ...[
                     const SizedBox(width: 8),
                     IosGlassButton(
                       label: 'AF',
@@ -882,163 +1321,453 @@ class _ConnectPageState extends State<ConnectPage> {
                   ],
                 ],
               ),
+              if (connected && s.client != null && (s.staClient?.supportsParamCtrl == true || s.cameraCaps?['param_ctrl'] == true)) ...[
+                const SizedBox(height: 10),
+                HomeQuickCapsulesBar(staClient: s.client!),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        // 2. Minimalist Connection Bar (connected -> ultra-compact 1-row bar; disconnected -> clean 2-button card)
+        if (connected)
+          IosGlassSurface(
+            radius: 20,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            highlight: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      s.isStaConnected
+                          ? Icons.bolt_rounded
+                          : (s.isUsbConnected ? Icons.usb_rounded : Icons.wifi_rounded),
+                      size: 16,
+                      color: t.ok,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        s.isStaConnected
+                            ? '5GHz STA · ${s.staHost}'
+                            : (s.isUsbConnected ? 'USB-C 已直连' : 'AP · ${s.cameraHost}'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: t.ink),
+                      ),
+                    ),
+                    if (!hasExt) ...[
+                      IosGlassButton(
+                        label: '热更补丁',
+                        compact: true,
+                        onPressed: () => s.requestTabJump(3),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    if (s.isStaConnected) ...[
+                      IosGlassIconButton(
+                        icon: Icons.power_settings_new_rounded,
+                        size: 32,
+                        tooltip: '关闭相机 STA 省电并断开',
+                        onTap: _shutdownSta,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    IosGlassIconButton(
+                      icon: Icons.error_outline_rounded,
+                      size: 32,
+                      tooltip: '连接方式与防断连教程',
+                      onTap: _showConnectionGuideSheet,
+                    ),
+                    const SizedBox(width: 6),
+                    IosGlassButton(
+                      label: '断开',
+                      danger: true,
+                      compact: true,
+                      onPressed: _disconnect,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          )
+        else
+          IosGlassSurface(
+            radius: 22,
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.sensors_rounded, size: 17, color: t.accent),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        s.autoConnectStatus,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: t.ink),
+                      ),
+                    ),
+                    IosStatusPill(
+                      label: s.autoConnectPaused ? '已暂停' : '自动感应',
+                      color: s.autoConnectPaused ? t.inkMuted : t.accent,
+                    ),
+                    const SizedBox(width: 6),
+                    IosGlassIconButton(
+                      icon: Icons.error_outline_rounded,
+                      size: 30,
+                      tooltip: '连接方式与防断连教程',
+                      onTap: _showConnectionGuideSheet,
+                    ),
+                  ],
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 6),
+                  Text(_error!, style: TextStyle(fontSize: 11.5, color: t.danger, height: 1.35)),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: IosGlassButton(
+                        label: s.autoConnectPaused ? '恢复直连' : '立即连接 Z30',
+                        icon: Icons.radar_rounded,
+                        primary: true,
+                        loading: s.wifiConnecting,
+                        expanded: true,
+                        onPressed: _triggerAutoProbe,
+                      ),
+                    ),
+                    if (Platform.isAndroid) ...[
+                      const SizedBox(width: 8),
+                      IosGlassButton(
+                        label: '5G 热点',
+                        icon: Icons.settings_input_antenna_rounded,
+                        compact: true,
+                        onPressed: AndroidPlatformBridge.openHotspotSettings,
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 8),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _showManualIp = !_showManualIp),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('手动 IP / 首次配网', style: TextStyle(fontSize: 11.5, color: t.inkMuted)),
+                      Icon(
+                        _showManualIp ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: t.inkMuted,
+                      ),
+                    ],
+                  ),
+                ),
+                AnimatedCrossFade(
+                  duration: const Duration(milliseconds: 200),
+                  crossFadeState: _showManualIp ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+                  firstChild: const SizedBox.shrink(),
+                  secondChild: Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _staIpCtrl,
+                            keyboardType: TextInputType.url,
+                            style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 13.5, color: t.ink),
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              hintText: '10.99.238.226 或 192.168.1.1',
+                              prefixIcon: Icon(Icons.lan_rounded, size: 16),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IosGlassButton(
+                          label: '连接',
+                          compact: true,
+                          loading: s.wifiConnecting,
+                          onPressed: _connectManual,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 14),
+        // 2b. STA_WIFI.CONF visual editor card (up to 4 networks)
+        IosGlassSurface(
+          radius: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _showStaConfigCard = !_showStaConfigCard),
+                child: Row(
+                  children: [
+                    Icon(Icons.wifi_password_rounded, size: 17, color: t.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '5 GHz STA 热点配置（STA_WIFI.CONF）',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink),
+                      ),
+                    ),
+                    Text('${_staRows.length}/4', style: TextStyle(fontSize: 11.5, color: t.inkMuted)),
+                    const SizedBox(width: 4),
+                    Icon(
+                      _showStaConfigCard ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: t.inkMuted,
+                    ),
+                  ],
+                ),
+              ),
+              AnimatedCrossFade(
+                duration: const Duration(milliseconds: 220),
+                crossFadeState: _showStaConfigCard ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+                firstChild: const SizedBox.shrink(),
+                secondChild: Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        '受 Android 隐私限制，App 无法直接读取系统个人热点密码；点「热点设置」看一眼后在此填一次即可永久记住（最多 4 组），频段请选 5 GHz、安全模式选 WPA2-PSK。',
+                        style: TextStyle(fontSize: 11.5, color: t.inkSecondary, height: 1.4),
+                      ),
+                      const SizedBox(height: 8),
+                      for (var i = 0; i < _staRows.length; i++) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            color: t.glassFillSunken,
+                            border: Border.all(color: t.borderBottom),
+                          ),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Text('网络 ${i + 1}',
+                                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: t.accent)),
+                                  const Spacer(),
+                                  if (_staRows.length > 1)
+                                    GestureDetector(
+                                      onTap: () {
+                                        final removed = _staRows.removeAt(i);
+                                        removed.ssid.dispose();
+                                        removed.psk.dispose();
+                                        removed.name.dispose();
+                                        setState(() {});
+                                      },
+                                      child: Icon(Icons.delete_outline_rounded, size: 17, color: t.danger),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              TextField(
+                                controller: _staRows[i].ssid,
+                                style: TextStyle(fontSize: 13, color: t.ink),
+                                decoration: const InputDecoration(isDense: true, hintText: 'Wi-Fi 名称 (SSID)'),
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    flex: 3,
+                                    child: TextField(
+                                      controller: _staRows[i].psk,
+                                      style: TextStyle(fontSize: 13, color: t.ink),
+                                      decoration: const InputDecoration(isDense: true, hintText: '密码 (PSK)'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    flex: 2,
+                                    child: TextField(
+                                      controller: _staRows[i].name,
+                                      style: TextStyle(fontSize: 13, color: t.ink),
+                                      decoration: const InputDecoration(isDense: true, hintText: '备注'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (_staRows.length < 4)
+                            IosGlassButton(
+                              label: '添加一组',
+                              icon: Icons.add_rounded,
+                              compact: true,
+                              onPressed: () => setState(() => _staRows.add((
+                                    ssid: TextEditingController(),
+                                    psk: TextEditingController(),
+                                    name: TextEditingController(),
+                                  ))),
+                            ),
+                          if (Platform.isAndroid)
+                            IosGlassButton(
+                              label: '热点设置',
+                              icon: Icons.settings_input_antenna_rounded,
+                              compact: true,
+                              onPressed: AndroidPlatformBridge.openHotspotSettings,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      IosGlassButton(
+                        label: '一键写入相机',
+                        icon: Icons.upload_rounded,
+                        primary: true,
+                        expanded: true,
+                        loading: _writingStaConf,
+                        onPressed: _pushStaWifiConf,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ),
         const SizedBox(height: 14),
-        // 2. Wi-Fi / USB-C OTG Connection Card
+        // 2c. Quick Share PHONE.TXT binding card (up to 7 phones)
         IosGlassSurface(
-          radius: 24,
-          padding: const EdgeInsets.all(16),
-          highlight: connected,
+          radius: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Icon(
-                    s.isUsbConnected
-                        ? Icons.usb_rounded
-                        : (connected ? Icons.wifi_rounded : Icons.wifi_find_rounded),
-                    size: 18,
-                    color: connected ? t.ok : t.accent,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      s.preferUsbMode ? 'USB-C 有线直连' : '相机 Wi-Fi 直连',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink),
-                    ),
-                  ),
-                  IosStatusPill(
-                    label: s.isUsbConnected
-                        ? 'USB OTG'
-                        : (connected ? '${s.cameraHost}:15740' : '待连接'),
-                    color: connected ? t.ok : t.inkMuted,
-                  ),
-                ],
-              ),
-              if (Platform.isAndroid) ...[
-                const SizedBox(height: 10),
-                IosGlassSegmentedControl<bool>(
-                  value: s.preferUsbMode,
-                  items: const [
-                    (value: false, label: 'Wi-Fi 无线', icon: Icons.wifi_rounded),
-                    (value: true, label: 'USB 有线 (更稳)', icon: Icons.usb_rounded),
-                  ],
-                  onChanged: (useUsb) {
-                    setState(() => _error = null);
-                    s.setPreferUsbMode(useUsb);
-                  },
-                ),
-              ],
-              const SizedBox(height: 12),
-              if (!s.preferUsbMode)
-                Row(
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _showQsPhoneCard = !_showQsPhoneCard),
+                child: Row(
                   children: [
+                    Icon(Icons.quick_contacts_dialer_rounded, size: 17, color: t.accent),
+                    const SizedBox(width: 8),
                     Expanded(
-                      child: TextField(
-                        controller: _ipCtrl,
-                        keyboardType: TextInputType.url,
-                        style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 14, color: t.ink),
-                        decoration: const InputDecoration(
-                          hintText: '192.168.1.1',
-                          prefixIcon: Icon(Icons.router_rounded, size: 17),
-                        ),
+                      child: Text(
+                        'Quick Share 手机绑定（PHONE.TXT）',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    IosGlassChip(
-                      label: '热点默认',
-                      selected: _ipCtrl.text.trim() == '192.168.1.1',
-                      onTap: () => setState(() => _ipCtrl.text = '192.168.1.1'),
+                    Text('${_qsRows.length}/7', style: TextStyle(fontSize: 11.5, color: t.inkMuted)),
+                    const SizedBox(width: 4),
+                    Icon(
+                      _showQsPhoneCard ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: t.inkMuted,
                     ),
                   ],
-                )
-              else
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(11),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    color: t.glassFillSunken,
-                    border: Border.all(color: t.borderBottom),
-                  ),
-                  child: Text(
-                    s.isUsbConnected
-                        ? '已通过 Type-C 有线直连：${s.usbDeviceLabel ?? "Nikon Z30"}（低延迟零断连，传图/推送/取景全功能可用）'
-                        : '用支持数据传输的 Type-C 线直连手机与 Z30 机身 USB 口并开机，点击下方按钮并允许系统 USB 授权即可连接。',
-                    style: TextStyle(fontSize: 12, color: t.inkSecondary, height: 1.4),
-                  ),
                 ),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(_error!, style: TextStyle(fontSize: 12, color: t.danger)),
-              ],
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: IosGlassButton(
-                      label: s.preferUsbMode
-                          ? (s.isUsbConnected ? '重新连接 USB' : '连接 USB 相机')
-                          : (connected ? '重新连接' : '连接 Z30 相机'),
-                      icon: s.preferUsbMode ? Icons.usb_rounded : Icons.link_rounded,
-                      primary: !connected,
-                      loading: s.wifiConnecting,
-                      expanded: true,
-                      onPressed: s.preferUsbMode ? _connectUsb : _connect,
-                    ),
-                  ),
-                  if (connected) ...[
-                    const SizedBox(width: 8),
-                    IosGlassButton(
-                      label: '断开',
-                      icon: Icons.link_off_rounded,
-                      danger: true,
-                      onPressed: _disconnect,
-                    ),
-                  ],
-                ],
               ),
-              if (connected) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    color: (hasExt ? t.ok : t.warn).withValues(alpha: t.isLight ? 0.10 : 0.14),
-                    border: Border.all(color: (hasExt ? t.ok : t.warn).withValues(alpha: 0.35)),
-                  ),
-                  child: Row(
+              AnimatedCrossFade(
+                duration: const Duration(milliseconds: 220),
+                crossFadeState: _showQsPhoneCard ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+                firstChild: const SizedBox.shrink(),
+                secondChild: Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(
-                        hasExt ? Icons.verified_rounded : Icons.info_outline_rounded,
-                        size: 18,
-                        color: hasExt ? t.ok : t.warn,
+                      Text(
+                        '填入手机蓝牙 MAC（格式 AA:BB:CC:DD:EE:FF）和英文/数字备注名，机内回放按 i 即可直接 Quick Share 发原图。',
+                        style: TextStyle(fontSize: 11.5, color: t.inkSecondary, height: 1.4),
                       ),
-                      const SizedBox(width: 9),
-                      Expanded(
-                        child: Text(
-                          hasExt
-                              ? 'HaloLab 无线写入扩展已就绪 (${s.cameraCaps!['tag'] ?? '0x9F80'})，支持秒推云创 / 姿势 / 快门音'
-                              : '未检测到 0x9F80 无线写入扩展：传图与实时取景可用，推送云创需先热更 WL.PATCH',
-                          style: TextStyle(fontSize: 12, height: 1.4, color: t.ink),
-                        ),
-                      ),
-                      if (!hasExt) ...[
-                        const SizedBox(width: 6),
-                        IosGlassButton(
-                          label: '热更',
-                          compact: true,
-                          onPressed: () => s.requestTabJump(3),
+                      const SizedBox(height: 8),
+                      for (var i = 0; i < _qsRows.length; i++) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: TextField(
+                                  controller: _qsRows[i].mac,
+                                  style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12.5, color: t.ink),
+                                  decoration: InputDecoration(isDense: true, hintText: 'AA:BB:CC:DD:EE:FF'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 2,
+                                child: TextField(
+                                  controller: _qsRows[i].name,
+                                  style: TextStyle(fontSize: 13, color: t.ink),
+                                  decoration: const InputDecoration(isDense: true, hintText: '名称如 Meizu21'),
+                                ),
+                              ),
+                              if (_qsRows.length > 1) ...[
+                                const SizedBox(width: 4),
+                                GestureDetector(
+                                  onTap: () {
+                                    final removed = _qsRows.removeAt(i);
+                                    removed.mac.dispose();
+                                    removed.name.dispose();
+                                    setState(() {});
+                                  },
+                                  child: Icon(Icons.delete_outline_rounded, size: 17, color: t.danger),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ],
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (_qsRows.length < 7)
+                            IosGlassButton(
+                              label: '添加手机',
+                              icon: Icons.add_rounded,
+                              compact: true,
+                              onPressed: () => setState(() => _qsRows.add((
+                                    mac: TextEditingController(),
+                                    name: TextEditingController(),
+                                  ))),
+                            ),
+                          if (Platform.isAndroid)
+                            IosGlassButton(
+                              label: '蓝牙设置',
+                              icon: Icons.bluetooth_rounded,
+                              compact: true,
+                              onPressed: AndroidPlatformBridge.openBluetoothInfoSettings,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      IosGlassButton(
+                        label: '一键写入相机',
+                        icon: Icons.upload_rounded,
+                        primary: true,
+                        expanded: true,
+                        loading: _writingQsPhones,
+                        onPressed: _pushQsPhonesTxt,
+                      ),
                     ],
                   ),
                 ),
-              ],
+              ),
             ],
           ),
         ),

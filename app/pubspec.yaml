@@ -1,7 +1,7 @@
 name: halolab_z30_studio
 description: HaloLab Z30 Studio — Cross-platform companion app for Nikon Z30 (C 1.20).
 publish_to: none
-version: 0.3.0+11
+version: 0.4.0+12
 
 environment:
   sdk: ^3.4.0
@@ -35,6 +35,8 @@ flutter:
     - assets/presets/sample_preview.jpg
     - assets/presets/np3/
     - assets/presets/film/
+    - assets/presets/video_lut/
+    - assets/sponsor/
     - assets/presets_library/library_manifest.json
     - assets/presets_library/np3/
     - assets/presets_library/film/

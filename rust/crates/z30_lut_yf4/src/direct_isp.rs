@@ -29,16 +29,53 @@ pub const Z30_STD_A6_33: [f64; 33] = [
 ];
 
 /// EXPEED 6 32-sector HSL hardware quadrant indexing: CCW hue index `h=0..31` -> hw sector `k=0..31`.
+/// Verified on Z30 hardware (B04 orthogonal HS01 probe + Call It Love / Pmango / Fabio):
+/// Q1/Q3 reversed quadrants mirror via 2's-complement (24 - idx, 16 - idx), placing the four
+/// cardinal axes at hw=8 (0 deg), hw=24 (90 deg), hw=0 (180 deg), hw=16 (270 deg).
 pub const HSL_HUE_TO_HW: [usize; 32] = [
-    24, 25, 26, 27, 28, 29, 30, 31, // Q0:   0.. 90 deg
-    23, 22, 21, 20, 19, 18, 17, 16, // Q1:  90..180 deg
-    0, 1, 2, 3, 4, 5, 6, 7, // Q2: 180..270 deg
-    15, 14, 13, 12, 11, 10, 9, 8, // Q3: 270..360 deg
+    8, 25, 26, 27, 28, 29, 30, 31, // Q0:   0.. 90 deg (Cb_709 >= 0, Cr_709 >= 0)
+    24, 23, 22, 21, 20, 19, 18, 17, // Q1:  90..180 deg (Cb_709 <  0, Cr_709 >= 0)
+    0, 1, 2, 3, 4, 5, 6, 7, // Q2: 180..270 deg (Cb_709 <  0, Cr_709 <  0)
+    16, 15, 14, 13, 12, 11, 10, 9, // Q3: 270..360 deg (Cb_709 >= 0, Cr_709 <  0)
 ];
 
 const HSL_EF_GAIN: f64 = 1.18;
-const HSL_PHASE_OFFSET: f64 = -0.75;
+const HSL_PHASE_OFFSET: f64 = 0.0;
 const HSL_MAX_NORM: f64 = 1.50;
+
+/// Maps BT.601 chroma `(cb, cr)` to EXPEED 6 32-sector CCW interpolation indices `(h0, h1, fr)`.
+///
+/// EXPEED 6 indexes the 32-sector HSL table on unnormalized BT.709 colour-difference axes
+/// `(B - Y_709, R - Y_709)` using the per-quadrant L1 ratio `|Cr| / (|Cb| + |Cr|)` with zero
+/// phase offset:
+///   B - Y_709 = 1.890188 * cb + 0.212685 * cr
+///   R - Y_709 = 0.118188 * cb + 1.614685 * cr
+#[inline]
+pub fn hsl_sector_index(cb: f64, cr: f64) -> (usize, usize, f64) {
+    let cb7 = 1.890188 * cb + 0.212685 * cr;
+    let cr7 = 0.118188 * cb + 1.614685 * cr;
+    let acb = cb7.abs();
+    let acr = cr7.abs();
+    let denom = acb + acr;
+    let u = if denom > 1e-12 { acr / denom } else { 0.0 };
+    let q = if cr7 >= 0.0 {
+        if cb7 >= 0.0 {
+            0
+        } else {
+            1
+        }
+    } else if cb7 < 0.0 {
+        2
+    } else {
+        3
+    };
+    let frac_q = if (q & 1) == 0 { u } else { 1.0 - u };
+    let hf = (q as f64 * 8.0 + frac_q * 8.0 + HSL_PHASE_OFFSET).rem_euclid(HSL_SECTORS as f64);
+    let h0 = (hf.floor() as usize) % HSL_SECTORS;
+    let h1 = (h0 + 1) % HSL_SECTORS;
+    let fr = hf - hf.floor();
+    (h0, h1, fr)
+}
 
 /// Quantized hardware Direct-ISP blocks ready to pack into either 1 KB `.YF4` or DLTP v5 header.
 #[derive(Debug, Clone)]
@@ -209,15 +246,7 @@ fn forward_rgb65_hsl(
     let (mut y, mut cb, mut cr, y_raw) = forward_stage12_ycc(pre, c65, cmat6);
     if let Some(sec) = hw_sectors_q8 {
         let g0 = interp_uniform(y_raw, &Z30_STD_A6_33);
-        let mut ang = cr.atan2(cb);
-        if ang < 0.0 {
-            ang += 2.0 * PI;
-        }
-        let mut hf = ang * (HSL_SECTORS as f64 / (2.0 * PI)) + HSL_PHASE_OFFSET;
-        hf = hf.rem_euclid(HSL_SECTORS as f64);
-        let h0 = (hf.floor() as usize) % HSL_SECTORS;
-        let h1 = (h0 + 1) % HSL_SECTORS;
-        let fr = hf - hf.floor();
+        let (h0, h1, fr) = hsl_sector_index(cb, cr);
         let s0 = sec[HSL_HUE_TO_HW[h0]];
         let s1 = sec[HSL_HUE_TO_HW[h1]];
         let a = (s0[0] as f64 * (1.0 - fr) + s1[0] as f64 * fr) / 256.0;
@@ -543,15 +572,7 @@ pub fn compile_direct_isp_blocks(lut: &CubeLut3D, direct_isp_mode: bool) -> Dire
             cr_arr[i] = cr;
             y2c_arr[i] = ys;
 
-            let mut ang = cr.atan2(cb);
-            if ang < 0.0 {
-                ang += 2.0 * PI;
-            }
-            let hf = (ang * (HSL_SECTORS as f64 / (2.0 * PI)) + HSL_PHASE_OFFSET)
-                .rem_euclid(HSL_SECTORS as f64);
-            let h0 = (hf.floor() as usize) % HSL_SECTORS;
-            let h1 = (h0 + 1) % HSL_SECTORS;
-            let fr = hf - hf.floor();
+            let (h0, h1, fr) = hsl_sector_index(cb, cr);
             h0_arr[i] = h0;
             h1_arr[i] = h1;
             fr_arr[i] = fr;
@@ -709,7 +730,7 @@ pub fn compile_direct_isp_blocks(lut: &CubeLut3D, direct_isp_mode: bool) -> Dire
 
     let n_chr = rgb_pre.len();
     let n_neu = 33usize;
-    let n_res = 3 * n_chr + 3 * n_neu + 2 * n_neu + 90 + 6 + 9 + 4 + 5;
+    let n_res = 3 * n_chr + 3 * n_neu + 2 * n_neu + 90 + 6 + 9 + 4 + 5 + 3;
 
     let eval_residuals = |p: &[f64; NP], sectors: Option<&[[i16; 4]; 32]>, out: &mut Vec<f64>| {
         out.clear();
@@ -735,9 +756,10 @@ pub fn compile_direct_isp_blocks(lut: &CubeLut3D, direct_isp_mode: bool) -> Dire
             let da = pred[1] - neut_lab[i][1];
             let db = pred[2] - neut_lab[i][2];
             let (wl, wc, wh, ch, sh) = neut_w[i];
-            out.push(dl * wl * 10.0);
-            out.push((da * ch + db * sh) * wc * 10.0);
-            out.push((-da * sh + db * ch) * wh * 10.0);
+            let nw = if i < 4 { 18.0 } else { 10.0 };
+            out.push(dl * wl * nw);
+            out.push((da * ch + db * sh) * wc * nw);
+            out.push((-da * sh + db * ch) * wh * nw);
         }
         for i in 0..n_neu {
             let pred0 = srgb_to_lab(forward_rgb65_hsl(neut_pre[i], &c65, &cmat6, &y2c5, None));
@@ -764,6 +786,10 @@ pub fn compile_direct_isp_blocks(lut: &CubeLut3D, direct_isp_mode: bool) -> Dire
         }
         for k in 0..5 {
             out.push((p[105 + k] - 1.0) * 8.0);
+        }
+        // PR #107 black-point anchor: pin j=0 of all 3 RGB curves toward blk_pre to prevent blue/purple shadow lift.
+        for ch in 0..3 {
+            out.push((p[6 + ch * 33] - blk_pre) * 160.0);
         }
     };
 
@@ -821,6 +847,7 @@ pub fn compile_direct_isp_blocks(lut: &CubeLut3D, direct_isp_mode: bool) -> Dire
             let o_n0 = o_nd + 3 * n_neu;
             let o_bend = o_n0 + 2 * n_neu;
             let o_stoe = o_bend + 90 + 6;
+            let o_blk = o_stoe + 9 + 4 + 5;
 
             for ch in 0..3 {
                 for parity in 0..2 {
@@ -872,6 +899,7 @@ pub fn compile_direct_isp_blocks(lut: &CubeLut3D, direct_isp_mode: bool) -> Dire
                         jac[(6 + ch * 33 + j) * n_res + row] = coef;
                     }
                 }
+                jac[(6 + ch * 33) * n_res + o_blk + ch] = 160.0;
             }
 
             // Form normal equations J^T J and -J^T r.
@@ -942,7 +970,24 @@ pub fn compile_direct_isp_blocks(lut: &CubeLut3D, direct_isp_mode: bool) -> Dire
     let p2 = lm_fit(p1, Some(&sec1), 8);
     let sec2 = solve_hs(&p2);
 
-    let c65_final = params_to_c65(&p2);
+    let mut c65_final = params_to_c65(&p2);
+    // Final PR #107 shadow toe guard: if source LUT's pure black is neutral, clamp any residual
+    // optimizer chroma divergence on RG01 nodes j=0..2 so blacks never turn blue/purple on EXPEED 6.
+    let blk_spread = blk[0].max(blk[1]).max(blk[2]) - blk[0].min(blk[1]).min(blk[2]);
+    if blk_spread < 0.04 {
+        let damp_w = [1.0f64, 0.75, 0.40];
+        for (j, &dw) in damp_w.iter().enumerate() {
+            let y_ref = 0.299 * c65_final[0][j] + 0.587 * c65_final[1][j] + 0.114 * c65_final[2][j];
+            for ch in 0..3 {
+                c65_final[ch][j] = c65_final[ch][j] * (1.0 - dw) + y_ref * dw;
+            }
+        }
+        for ch in 0..3 {
+            for i in 1..65 {
+                c65_final[ch][i] = c65_final[ch][i].max(c65_final[ch][i - 1]);
+            }
+        }
+    }
 
     // Quantize CMAT (row sums locked to 1024).
     let rows_f = [
@@ -1142,4 +1187,87 @@ pub fn apply_direct_isp_1kb_to_rgba(yf4: &[u8], rgba: &mut [u8]) -> Result<(), L
         px[2] = (out[2] * 255.0).round().clamp(0.0, 255.0) as u8;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bt709u_to_bt601(cb7: f64, cr7: f64) -> (f64, f64) {
+        // Exact inverse of the 2x2 BT.601 -> BT.709u matrix in `hsl_sector_index`.
+        let det = 1.890188 * 1.614685 - 0.212685 * 0.118188;
+        let cb = (1.614685 * cb7 - 0.212685 * cr7) / det;
+        let cr = (-0.118188 * cb7 + 1.890188 * cr7) / det;
+        (cb, cr)
+    }
+
+    #[test]
+    fn hs01_cardinal_axes_match_expeed6_hw_layout() {
+        let cases = [
+            (1.0, 0.0, 8usize),   // 0 deg:   +Cb_709
+            (0.0, 1.0, 24usize),  // 90 deg:  +Cr_709
+            (-1.0, 0.0, 0usize),  // 180 deg: -Cb_709
+            (0.0, -1.0, 16usize), // 270 deg: -Cr_709
+        ];
+        for (cb7, cr7, want_hw) in cases {
+            let (cb, cr) = bt709u_to_bt601(cb7, cr7);
+            let (h0, _h1, fr) = hsl_sector_index(cb, cr);
+            let picked_hw = if fr < 0.5 {
+                HSL_HUE_TO_HW[h0]
+            } else {
+                HSL_HUE_TO_HW[(h0 + 1) % 32]
+            };
+            assert_eq!(picked_hw, want_hw, "axis ({cb7}, {cr7}) mapped to hw={picked_hw}");
+        }
+    }
+
+    #[test]
+    fn hs01_bt601_to_bt709u_matrix_matches_direct_rgb() {
+        let samples: [(f64, f64, f64); 4] = [
+            (0.9, 0.2, 0.1),
+            (0.1, 0.8, 0.3),
+            (0.15, 0.45, 0.95),
+            (0.85, 0.75, 0.2),
+        ];
+        for (r, g, b) in samples {
+            let cb601 = -0.168736 * r - 0.331264 * g + 0.5 * b;
+            let cr601 = 0.5 * r - 0.418688 * g - 0.081312 * b;
+            let y709 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let cb7_direct = b - y709;
+            let cr7_direct = r - y709;
+            let cb7_mat = 1.890188 * cb601 + 0.212685 * cr601;
+            let cr7_mat = 0.118188 * cb601 + 1.614685 * cr601;
+            assert!((cb7_direct - cb7_mat).abs() < 1e-3);
+            assert!((cr7_direct - cr7_mat).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn hs01_neutral_grey_is_safe() {
+        let (h0, h1, fr) = hsl_sector_index(0.0, 0.0);
+        assert!(h0 < 32 && h1 < 32);
+        assert!(fr.is_finite() && (0.0..1.0).contains(&fr));
+    }
+
+    #[test]
+    fn hs01_quadrant_seams_are_continuous() {
+        let eps = 1e-5;
+        let seams = [
+            ((1.0, eps), (1.0, -eps)),   // 0 / 360 deg
+            ((eps, 1.0), (-eps, 1.0)),   // 90 deg
+            ((-1.0, eps), (-1.0, -eps)), // 180 deg
+            ((-eps, -1.0), (eps, -1.0)), // 270 deg
+        ];
+        for ((cb7_a, cr7_a), (cb7_b, cr7_b)) in seams {
+            let (cba, cra) = bt709u_to_bt601(cb7_a, cr7_a);
+            let (cbb, crb) = bt709u_to_bt601(cb7_b, cr7_b);
+            let (h0a, h1a, fra) = hsl_sector_index(cba, cra);
+            let (h0b, h1b, frb) = hsl_sector_index(cbb, crb);
+            let p_a = (h0a as f64 + fra).rem_euclid(32.0);
+            let p_b = (h0b as f64 + frb).rem_euclid(32.0);
+            let diff = (p_a - p_b).abs();
+            let wrap_diff = diff.min(32.0 - diff);
+            assert!(wrap_diff < 1e-2, "seam jump {wrap_diff} between ({h0a},{h1a},{fra}) and ({h0b},{h1b},{frb})");
+        }
+    }
 }

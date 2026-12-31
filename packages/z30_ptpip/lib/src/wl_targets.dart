@@ -9,13 +9,15 @@ enum WlResidentTarget {
 }
 
 enum WlExtKind {
-  np3DirectIsp(1, 1, 16),
-  photoLut(2, 1, 16),
+  np3DirectIsp(1, 1, 32),
+  photoLut(2, 1, 32),
   camNames(3, 0, 0),
   poseBin(4, 0, 0),
-  shutterWav(5, 0, 4),
+  shutterWav(5, 0, 5),
   poseNames(6, 0, 0),
-  camsCfg(7, 0, 0);
+  camsCfg(7, 0, 0),
+  staWifiConf(8, 0, 0),
+  qsPhonesTxt(9, 0, 0);
 
   const WlExtKind(this.id, this.minSlot, this.maxSlot);
   final int id;

@@ -59,6 +59,7 @@ class UsbPtpTransport(private val context: Context) {
                         "vendorId" to dev.vendorId,
                         "productId" to dev.productId,
                         "label" to (dev.productName ?: "Nikon USB Camera"),
+                        "hasPermission" to usbManager.hasPermission(dev),
                     )
                 )
             }

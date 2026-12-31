@@ -6,11 +6,16 @@
 pub mod exif;
 pub mod md5;
 pub mod quality;
+pub mod raw_decode;
 pub use exif::{parse_exif_metadata, ExifMetadata};
 pub use md5::{md5_digest, md5_hex};
 pub use quality::{
     analyze_quality_rgba, compute_dhash_rgba, compute_phash_rgba, hamming_distance,
     region_sharpness_rgba, ImageQualityMetrics,
+};
+pub use raw_decode::{
+    apply_ev_temp_rgba, apply_film_burn_rgba, apply_film_grain_rgba, compute_histogram_rgba,
+    decode_nef_to_rgba,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

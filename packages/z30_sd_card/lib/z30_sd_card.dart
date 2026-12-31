@@ -45,8 +45,9 @@ class Z30CardLayout {
   String get camsCfgPath => _join('Z30', 'WL-CAMS.CFG');
   String get poseBinPath => _join('Z30', 'POSE.BIN');
   String get poseNamesPath => _join('Z30', 'POSE_NAMES.TXT');
-  String shutterWavPath(int slot) =>
-      slot == 0 ? _join('SHUTTER.WAV') : _join('SHUTTER', '$slot.WAV');
+  String shutterWavPath(int slot) => slot == 0
+      ? _join('SHUTTER.WAV')
+      : (slot == 5 ? _join('SHUTTER', 'HALF.WAV') : _join('SHUTTER', '$slot.WAV'));
   String np3SlotPath(int slot) =>
       _join('Z30', 'NP3${Platform.pathSeparator}B${slot.toString().padLeft(2, '0')}.YF4');
   String lutSlotPath(int slot) =>

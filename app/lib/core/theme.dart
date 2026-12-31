@@ -16,11 +16,58 @@ enum HaloThemePref {
       };
 }
 
+/// User-selectable accent color theme (persisted in settings.json under `accentPref`).
+enum HaloAccentPref {
+  teal('光学青绿'),
+  imperialGold('帝王黄'),
+  neonRed('霓光红'),
+  kodakBlue('柯达蓝');
+
+  const HaloAccentPref(this.label);
+  final String label;
+
+  static HaloAccentPref fromKey(String? raw) => switch (raw) {
+        'imperialGold' => HaloAccentPref.imperialGold,
+        'neonRed' => HaloAccentPref.neonRed,
+        'kodakBlue' => HaloAccentPref.kodakBlue,
+        _ => HaloAccentPref.teal,
+      };
+}
+
 /// Linear / Raycast inspired precision neutral design tokens supporting BOTH dark graphite
 /// and crisp cool-white daylight modes with identical visual discipline.
 class HaloColors {
   /// Synchronized by `HaloLabStudioApp` whenever theme preference or OS brightness changes.
   static bool isLight = false;
+  static HaloAccentPref accentPref = HaloAccentPref.teal;
+
+  static Color get _accentDark => switch (accentPref) {
+        HaloAccentPref.teal => const Color(0xFF28D6C8),
+        HaloAccentPref.imperialGold => const Color(0xFFF5C428),
+        HaloAccentPref.neonRed => const Color(0xFFFF5A67),
+        HaloAccentPref.kodakBlue => const Color(0xFF4CA3FF),
+      };
+
+  static Color get _accentBrightDark => switch (accentPref) {
+        HaloAccentPref.teal => const Color(0xFF4CF0E3),
+        HaloAccentPref.imperialGold => const Color(0xFFFFD95E),
+        HaloAccentPref.neonRed => const Color(0xFFFF858F),
+        HaloAccentPref.kodakBlue => const Color(0xFF7CC0FF),
+      };
+
+  static Color get _accentLight => switch (accentPref) {
+        HaloAccentPref.teal => const Color(0xFF0A9E96),
+        HaloAccentPref.imperialGold => const Color(0xFFB78103),
+        HaloAccentPref.neonRed => const Color(0xFFD92638),
+        HaloAccentPref.kodakBlue => const Color(0xFF005FCC),
+      };
+
+  static Color get _accentBrightLight => switch (accentPref) {
+        HaloAccentPref.teal => const Color(0xFF06837C),
+        HaloAccentPref.imperialGold => const Color(0xFF8F6300),
+        HaloAccentPref.neonRed => const Color(0xFFB31929),
+        HaloAccentPref.kodakBlue => const Color(0xFF00499E),
+      };
 
   static Color get canvas => isLight ? const Color(0xFFF6F7F9) : const Color(0xFF0F1012);
   static Color get sidebar => isLight ? const Color(0xFFEFF1F5) : const Color(0xFF141518);
@@ -36,11 +83,11 @@ class HaloColors {
   static Color get canvasMid => canvas;
   static Color get canvasBottom => canvas;
 
-  // Sparse optical cyan-teal accent (< 5% surface area)
-  static Color get teal => isLight ? const Color(0xFF0D9488) : const Color(0xFF23BFB3);
-  static Color get tealBright => isLight ? const Color(0xFF0F766E) : const Color(0xFF3CD8CC);
-  static Color get tealDeep => isLight ? const Color(0xFF115E59) : const Color(0xFF15948A);
-  static Color get tealSoftBg => isLight ? const Color(0x180D9488) : const Color(0x1E2BD4C5);
+  // Sparse optical accent (< 5% surface area), driven by HaloColors.accentPref
+  static Color get teal => isLight ? _accentLight : _accentDark;
+  static Color get tealBright => isLight ? _accentBrightLight : _accentBrightDark;
+  static Color get tealDeep => isLight ? _accentBrightLight : _accentDark.withValues(alpha: 0.78);
+  static Color get tealSoftBg => (isLight ? _accentLight : _accentDark).withValues(alpha: isLight ? 0.10 : 0.14);
   static Color get skyGlow => isLight ? const Color(0xFF2563EB) : const Color(0xFF56A8E8);
   static Color get warmCaustic => isLight ? const Color(0xFFB45309) : const Color(0xFFE5C89E);
 
@@ -83,28 +130,31 @@ class HaloMotion {
 
 const List<String> haloUiFallback = ['MiSans', 'Noto Sans SC', 'Microsoft YaHei UI'];
 
-ThemeData buildHaloMobileIosTheme({required bool isLight}) {
+ThemeData buildHaloMobileIosTheme({required bool isLight, HaloAccentPref? accent}) {
+  if (accent != null) HaloColors.accentPref = accent;
+  HaloColors.isLight = isLight;
   final base = isLight ? ThemeData.light(useMaterial3: true) : ThemeData.dark(useMaterial3: true);
+  final primary = HaloColors.teal;
   final scheme = isLight
-      ? const ColorScheme.light(
-          primary: Color(0xFF0A9E96),
+      ? ColorScheme.light(
+          primary: primary,
           onPrimary: Colors.white,
-          secondary: Color(0xFF007AFF),
-          surface: Color(0xFFF6F9FD),
-          onSurface: Color(0xFF0F172A),
-          onSurfaceVariant: Color(0xFF475569),
-          error: Color(0xFFE11D48),
-          outline: Color(0x330F172A),
+          secondary: HaloColors.tealBright,
+          surface: const Color(0xFFF6F9FD),
+          onSurface: const Color(0xFF0F172A),
+          onSurfaceVariant: const Color(0xFF475569),
+          error: const Color(0xFFE11D48),
+          outline: const Color(0x330F172A),
         )
-      : const ColorScheme.dark(
-          primary: Color(0xFF28D6C8),
-          onPrimary: Color(0xFF041716),
-          secondary: Color(0xFF5AC8FA),
-          surface: Color(0xFF131924),
-          onSurface: Color(0xFFF5F8FC),
-          onSurfaceVariant: Color(0xFFA7B3C4),
-          error: Color(0xFFFF6B7A),
-          outline: Color(0x33FFFFFF),
+      : ColorScheme.dark(
+          primary: primary,
+          onPrimary: const Color(0xFF041716),
+          secondary: HaloColors.tealBright,
+          surface: const Color(0xFF131924),
+          onSurface: const Color(0xFFF5F8FC),
+          onSurfaceVariant: const Color(0xFFA7B3C4),
+          error: const Color(0xFFFF6B7A),
+          outline: const Color(0x33FFFFFF),
         );
 
   final textTheme = base.textTheme.apply(
@@ -139,6 +189,22 @@ ThemeData buildHaloMobileIosTheme({required bool isLight}) {
       inactiveTrackColor: scheme.outline,
       thumbColor: Colors.white,
       trackHeight: 4.0,
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: isLight ? const Color(0xF0181D27) : const Color(0xF21A202C),
+      contentTextStyle: const TextStyle(
+        color: Color(0xFFF5F8FC),
+        fontSize: 12.5,
+        fontWeight: FontWeight.w500,
+        height: 1.35,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: primary.withValues(alpha: 0.35), width: 1),
+      ),
+      elevation: 10,
+      insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 92),
     ),
   );
 }
@@ -255,6 +321,19 @@ ThemeData buildHaloAppleTheme({bool isLight = false}) {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: HaloColors.hairlineStrong, width: 1),
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: const Color(0xF21A202C),
+      contentTextStyle: const TextStyle(
+        color: Color(0xFFF5F8FC),
+        fontSize: 12.5,
+        fontWeight: FontWeight.w500,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: HaloColors.teal.withValues(alpha: 0.35), width: 1),
       ),
     ),
   );

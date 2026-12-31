@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -321,6 +322,91 @@ typedef _BytesOutDart = int Function(
   int,
 );
 
+typedef _DecodeNefRgbaNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Uint32,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint32>,
+  ffi.Pointer<ffi.Uint32>,
+);
+typedef _DecodeNefRgbaDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint32>,
+  ffi.Pointer<ffi.Uint32>,
+);
+
+typedef _ComputeHistogramNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Uint32,
+  ffi.Uint32,
+  ffi.Pointer<ffi.Uint32>,
+);
+typedef _ComputeHistogramDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint32>,
+);
+
+typedef _DevelopFilmRgbaNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Uint32,
+  ffi.Uint32,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Float,
+  ffi.Float,
+  ffi.Float,
+  ffi.Float,
+  ffi.Uint32,
+  ffi.Uint32,
+);
+typedef _DevelopFilmRgbaDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  double,
+  double,
+  double,
+  double,
+  int,
+  int,
+);
+
+class DecodedRgbaImage {
+  const DecodedRgbaImage({
+    required this.rgba,
+    required this.width,
+    required this.height,
+  });
+
+  final Uint8List rgba;
+  final int width;
+  final int height;
+}
+
+class HistogramData {
+  const HistogramData({
+    required this.r,
+    required this.g,
+    required this.b,
+    required this.luma,
+  });
+
+  final List<int> r;
+  final List<int> g;
+  final List<int> b;
+  final List<int> luma;
+}
+
 class QualityResult {
   const QualityResult({
     required this.dhash,
@@ -401,6 +487,15 @@ class Z30NativeCore {
     try {
       _recipeToCube = lib.lookupFunction<_RecipeToCubeNative, _RecipeToCubeDart>('z30_color_recipe_to_cube');
     } catch (_) {}
+    try {
+      _decodeNefRgba = lib.lookupFunction<_DecodeNefRgbaNative, _DecodeNefRgbaDart>('z30_decode_nef_rgba');
+    } catch (_) {}
+    try {
+      _computeHistogram = lib.lookupFunction<_ComputeHistogramNative, _ComputeHistogramDart>('z30_compute_histogram_rgba');
+    } catch (_) {}
+    try {
+      _developFilmRgba = lib.lookupFunction<_DevelopFilmRgbaNative, _DevelopFilmRgbaDart>('z30_develop_film_rgba');
+    } catch (_) {}
   }
 
   static const int dltpV5FileBytes = 17306112;
@@ -430,6 +525,9 @@ class Z30NativeCore {
   _ApplyRecipeRgbaDart? _applyRecipeRgba;
   _RecipeToYf4Dart? _recipeToYf4;
   _RecipeToCubeDart? _recipeToCube;
+  _DecodeNefRgbaDart? _decodeNefRgba;
+  _ComputeHistogramDart? _computeHistogram;
+  _DevelopFilmRgbaDart? _developFilmRgba;
 
   static Z30NativeCore? _instance;
   static bool _attempted = false;
@@ -957,4 +1055,132 @@ class Z30NativeCore {
       calloc.free(outPtr);
     }
   }
+
+  /// Decodes raw NEF Bayer sensor data to sRGB RGBA (bypassing in-camera JPEG look).
+  DecodedRgbaImage? decodeNefRgba(Uint8List nefBytes, {int maxDim = 1600}) {
+    final fn = _decodeNefRgba;
+    if (fn == null || nefBytes.isEmpty) return null;
+    final inPtr = calloc<ffi.Uint8>(nefBytes.length);
+    final edge = maxDim > 0 ? maxDim : 6400;
+    final cap = edge * edge * 4;
+    final outPtr = calloc<ffi.Uint8>(cap);
+    final wPtr = calloc<ffi.Uint32>(1);
+    final hPtr = calloc<ffi.Uint32>(1);
+    try {
+      inPtr.asTypedList(nefBytes.length).setAll(0, nefBytes);
+      final n = fn(inPtr, nefBytes.length, maxDim, outPtr, cap, wPtr, hPtr);
+      if (n <= 0) return null;
+      return DecodedRgbaImage(
+        rgba: Uint8List.fromList(outPtr.asTypedList(n)),
+        width: wPtr.value,
+        height: hPtr.value,
+      );
+    } finally {
+      calloc.free(inPtr);
+      calloc.free(outPtr);
+      calloc.free(wPtr);
+      calloc.free(hPtr);
+    }
+  }
+
+  /// Computes 256-bin R, G, B, Luma histogram for an RGBA buffer.
+  HistogramData? computeHistogramRgba(Uint8List rgba, int width, int height) {
+    final fn = _computeHistogram;
+    if (fn == null || rgba.isEmpty || width <= 0 || height <= 0) return null;
+    final pPtr = calloc<ffi.Uint8>(rgba.length);
+    final outPtr = calloc<ffi.Uint32>(1024);
+    try {
+      pPtr.asTypedList(rgba.length).setAll(0, rgba);
+      if (fn(pPtr, width, height, outPtr) != 1) return null;
+      final flat = outPtr.asTypedList(1024);
+      return HistogramData(
+        r: List<int>.from(flat.sublist(0, 256)),
+        g: List<int>.from(flat.sublist(256, 512)),
+        b: List<int>.from(flat.sublist(512, 768)),
+        luma: List<int>.from(flat.sublist(768, 1024)),
+      );
+    } finally {
+      calloc.free(pPtr);
+      calloc.free(outPtr);
+    }
+  }
+
+  /// Fast film darkroom pipeline in-place copy on RGBA.
+  Uint8List? developFilmRgba(
+    Uint8List rgba,
+    int width,
+    int height, {
+    String? cubeText,
+    double strength = 1.0,
+    double exposureEv = 0.0,
+    double tempShift = 0.0,
+    double grainLevel = 0.0,
+    int burnMode = 0,
+    int seed = 0,
+  }) {
+    final fn = _developFilmRgba;
+    if (fn == null || rgba.isEmpty || width <= 0 || height <= 0) return null;
+    final pPtr = calloc<ffi.Uint8>(rgba.length);
+    final cubeBytes = (cubeText != null && cubeText.isNotEmpty)
+        ? Uint8List.fromList(utf8.encode(cubeText))
+        : null;
+    final cPtr = cubeBytes != null ? calloc<ffi.Uint8>(cubeBytes.length) : ffi.nullptr;
+    try {
+      pPtr.asTypedList(rgba.length).setAll(0, rgba);
+      if (cubeBytes != null) {
+        cPtr.asTypedList(cubeBytes.length).setAll(0, cubeBytes);
+      }
+      final ret = fn(
+        pPtr,
+        width,
+        height,
+        cPtr,
+        cubeBytes?.length ?? 0,
+        strength,
+        exposureEv,
+        tempShift,
+        grainLevel,
+        burnMode,
+        seed,
+      );
+      if (ret != 1) return null;
+      return Uint8List.fromList(pPtr.asTypedList(rgba.length));
+    } finally {
+      calloc.free(pPtr);
+      if (cPtr != ffi.nullptr) calloc.free(cPtr);
+    }
+  }
+
+  static Future<DecodedRgbaImage?> decodeNefRgbaAsync(Uint8List nefBytes, {int maxDim = 1600}) =>
+      Isolate.run(() => Z30NativeCore.tryLoad()?.decodeNefRgba(nefBytes, maxDim: maxDim));
+
+  static Future<HistogramData?> computeHistogramRgbaAsync(Uint8List rgba, int width, int height) =>
+      Isolate.run(() => Z30NativeCore.tryLoad()?.computeHistogramRgba(rgba, width, height));
+
+  static Future<Uint8List?> developFilmRgbaAsync(
+    Uint8List rgba,
+    int width,
+    int height, {
+    String? cubeText,
+    double strength = 1.0,
+    double exposureEv = 0.0,
+    double tempShift = 0.0,
+    double grainLevel = 0.0,
+    int burnMode = 0,
+    int seed = 0,
+  }) =>
+      Isolate.run(
+        () => Z30NativeCore.tryLoad()?.developFilmRgba(
+          rgba,
+          width,
+          height,
+          cubeText: cubeText,
+          strength: strength,
+          exposureEv: exposureEv,
+          tempShift: tempShift,
+          grainLevel: grainLevel,
+          burnMode: burnMode,
+          seed: seed,
+        ),
+      );
 }

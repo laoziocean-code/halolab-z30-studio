@@ -23,9 +23,10 @@ pub use z30_np3::{
 pub use z30_pose::extract::extract_segments_from_gray;
 pub use z30_pose::{encode_pose_table, parse_pose_table, PoseError, PoseTable, Segment};
 pub use z30_raw_cull::{
-    analyze_quality_rgba, compute_dhash_rgba, compute_phash_rgba, extract_embedded_jpeg,
-    hamming_distance, md5_digest, md5_hex, parse_exif_metadata, region_sharpness_rgba,
-    CullDecision, ExifMetadata, ImageQualityMetrics, PickFlag,
+    analyze_quality_rgba, apply_ev_temp_rgba, apply_film_burn_rgba, apply_film_grain_rgba,
+    compute_dhash_rgba, compute_histogram_rgba, compute_phash_rgba, decode_nef_to_rgba,
+    extract_embedded_jpeg, hamming_distance, md5_digest, md5_hex, parse_exif_metadata,
+    region_sharpness_rgba, CullDecision, ExifMetadata, ImageQualityMetrics, PickFlag,
 };
 
 pub fn studio_core_version() -> &'static str {
@@ -634,4 +635,159 @@ pub extern "C" fn z30_color_recipe_to_cube(
     let dst = unsafe { slice::from_raw_parts_mut(out_buf, bytes.len()) };
     dst.copy_from_slice(bytes);
     bytes.len() as i32
+}
+
+/// Decodes raw NEF Bayer sensor data to sRGB RGBA (bypassing in-camera JPEG LUT),
+/// downscaled so longest edge <= `max_dim` (`0` = full size).
+/// Returns written bytes (`out_w * out_h * 4`) or negative error code (`-2` = unsupported/corrupt).
+#[no_mangle]
+pub extern "C" fn z30_decode_nef_rgba(
+    nef_ptr: *const u8,
+    nef_len: usize,
+    max_dim: u32,
+    out_rgba: *mut u8,
+    out_cap: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    if nef_ptr.is_null() || out_rgba.is_null() || out_w.is_null() || out_h.is_null() {
+        return -1;
+    }
+    let nef = unsafe { slice::from_raw_parts(nef_ptr, nef_len) };
+    let Ok((rgba, w, h)) = decode_nef_to_rgba(nef, max_dim) else {
+        return -2;
+    };
+    unsafe {
+        *out_w = w;
+        *out_h = h;
+    }
+    if rgba.len() > out_cap {
+        return -3;
+    }
+    let dst = unsafe { slice::from_raw_parts_mut(out_rgba, rgba.len()) };
+    dst.copy_from_slice(&rgba);
+    rgba.len() as i32
+}
+
+/// Computes 256-bin RGBA histogram: `out_bins` must hold 1024 `u32`s (`R[256], G[256], B[256], Luma[256]`).
+#[no_mangle]
+pub extern "C" fn z30_compute_histogram_rgba(
+    rgba_ptr: *const u8,
+    w: u32,
+    h: u32,
+    out_bins: *mut u32,
+) -> i32 {
+    if rgba_ptr.is_null() || out_bins.is_null() || w == 0 || h == 0 {
+        return -1;
+    }
+    let px_len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    let rgba = unsafe { slice::from_raw_parts(rgba_ptr, px_len) };
+    let bins = compute_histogram_rgba(rgba, w, h);
+    let dst = unsafe { slice::from_raw_parts_mut(out_bins, 1024) };
+    dst.copy_from_slice(&bins);
+    1
+}
+
+/// Mobile fast film darkroom (in-place RGBA):
+/// EV (-2..+2) -> WB temp (-1..+1) -> .cube 3D LUT blended by strength (0..1) -> grain (0..1) -> 35mm organic burn (0..4).
+#[no_mangle]
+pub extern "C" fn z30_develop_film_rgba(
+    rgba_ptr: *mut u8,
+    w: u32,
+    h: u32,
+    cube_ptr: *const u8,
+    cube_len: usize,
+    strength: f32,
+    exposure_ev: f32,
+    temp_shift: f32,
+    grain_level: f32,
+    burn_mode: u32,
+    seed: u32,
+) -> i32 {
+    if rgba_ptr.is_null() || w == 0 || h == 0 {
+        return -1;
+    }
+    let px_len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    let rgba = unsafe { slice::from_raw_parts_mut(rgba_ptr, px_len) };
+
+    apply_ev_temp_rgba(rgba, w, h, exposure_ev, temp_shift);
+
+    let s = strength.clamp(0.0, 1.0);
+    if !cube_ptr.is_null() && cube_len > 0 && s > 0.001 {
+        let raw_cube = unsafe { slice::from_raw_parts(cube_ptr, cube_len) };
+        let Ok(text) = std::str::from_utf8(raw_cube) else {
+            return -2;
+        };
+        let Ok(lut) = parse_cube_text(text) else {
+            return -3;
+        };
+        if s >= 0.999 {
+            apply_cube_to_rgba(&lut, rgba);
+        } else {
+            let mut graded = rgba.to_vec();
+            apply_cube_to_rgba(&lut, &mut graded);
+            for (dst, src) in rgba.chunks_exact_mut(4).zip(graded.chunks_exact(4)) {
+                dst[0] = (dst[0] as f32 + (src[0] as f32 - dst[0] as f32) * s).clamp(0.0, 255.0) as u8;
+                dst[1] = (dst[1] as f32 + (src[1] as f32 - dst[1] as f32) * s).clamp(0.0, 255.0) as u8;
+                dst[2] = (dst[2] as f32 + (src[2] as f32 - dst[2] as f32) * s).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    if grain_level > 0.001 {
+        apply_film_grain_rgba(rgba, w, h, grain_level, seed);
+    }
+    if burn_mode >= 1 && burn_mode <= 4 {
+        apply_film_burn_rgba(rgba, w, h, burn_mode, seed);
+    }
+    1
+}
+
+#[cfg(test)]
+mod film_v2_tests {
+    use super::*;
+
+    #[test]
+    fn histogram_counts_pixels_accurately() {
+        let mut rgba = vec![0u8; 4 * 4 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[0] = 100;
+            px[1] = 150;
+            px[2] = 200;
+            px[3] = 255;
+        }
+        let bins = compute_histogram_rgba(&rgba, 4, 4);
+        assert_eq!(bins[100], 16);
+        assert_eq!(bins[256 + 150], 16);
+        assert_eq!(bins[512 + 200], 16);
+        let sum_luma: u32 = bins[768..1024].iter().sum();
+        assert_eq!(sum_luma, 16);
+    }
+
+    #[test]
+    fn film_burn_modifies_edge_warmer_than_center() {
+        let w = 64u32;
+        let h = 48u32;
+        let mut rgba = vec![40u8; (w * h * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let ret = z30_develop_film_rgba(
+            rgba.as_mut_ptr(),
+            w,
+            h,
+            std::ptr::null(),
+            0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            2,
+            12345,
+        );
+        assert_eq!(ret, 1);
+        let right_edge_r = rgba[((h / 2) * w + (w - 1)) as usize * 4];
+        let center_r = rgba[((h / 2) * w + (w / 2)) as usize * 4];
+        assert!(right_edge_r > center_r + 40, "edge={right_edge_r}, center={center_r}");
+    }
 }

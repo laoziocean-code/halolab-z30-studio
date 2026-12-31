@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -14,6 +13,7 @@ import '../core/ai_color_service.dart';
 import '../core/android_platform.dart';
 import '../core/camera_sim.dart';
 import '../core/native_core.dart';
+import '../core/preset_guide.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
 import '../widgets/ai_color_sheet.dart';
@@ -367,13 +367,174 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
       if (p.isCloud != _isCloud) return false;
       if (_category != 'all' && p.category != _category) return false;
       if (q.isNotEmpty) {
+        final guide = PresetGuide.describe(
+          id: p.id,
+          title: p.title,
+          subtitle: p.subtitle,
+          category: p.category,
+          isCloud: p.isCloud,
+        );
         return p.title.toLowerCase().contains(q) ||
             (p.subtitle?.toLowerCase().contains(q) ?? false) ||
             p.source.toLowerCase().contains(q) ||
-            p.category.toLowerCase().contains(q);
+            p.category.toLowerCase().contains(q) ||
+            guide.shortTag.toLowerCase().contains(q) ||
+            guide.summary.toLowerCase().contains(q) ||
+            guide.scenes.any((s) => s.toLowerCase().contains(q));
       }
       return true;
     }).toList();
+  }
+
+  void _showPresetDetailSheet(_PresetDef p) {
+    final guide = PresetGuide.describe(
+      id: p.id,
+      title: p.title,
+      subtitle: p.subtitle,
+      category: p.category,
+      isCloud: p.isCloud,
+    );
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final t = IosGlassTokens.of(ctx);
+        return Padding(
+          padding: EdgeInsets.fromLTRB(12, 0, 12, MediaQuery.of(ctx).padding.bottom + 12),
+          child: IosGlassSurface(
+            radius: 26,
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: t.inkMuted.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    if (p.miniPreview != null) ...[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: SizedBox(
+                          width: 58,
+                          height: 58,
+                          child: RawImage(image: p.miniPreview, fit: BoxFit.cover),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  p.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: t.ink),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              IosStatusPill(label: guide.shortTag, color: t.accent, dot: false),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${p.isCloud ? '云创 NP3 · 1KB 秒推' : '3D LUT 胶片库'} · ${p.source}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, color: t.inkSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  guide.summary,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink, height: 1.45),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: t.glassFillSunken,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: t.borderBottom),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.palette_outlined, size: 15, color: t.accent),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              '色调特征：${guide.toneStyle}',
+                              style: TextStyle(fontSize: 12, color: t.inkSecondary, height: 1.4),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.wb_sunny_outlined, size: 15, color: t.warn),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              '光线建议：${guide.lightTip}',
+                              style: TextStyle(fontSize: 12, color: t.inkSecondary, height: 1.4),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final s in guide.scenes)
+                      IosStatusPill(label: '# $s', color: t.ok, dot: false),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                IosGlassButton(
+                  label: '选用并实时预览此配方',
+                  icon: Icons.check_circle_outline_rounded,
+                  primary: true,
+                  expanded: true,
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _selectPreset(p);
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   int get _cloudCount => _library.where((p) => p.isCloud).length;
@@ -544,8 +705,8 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
       _gradedImage?.dispose();
       _gradedImage = null;
       _status = next == _ColorMode.cloudNp3
-          ? '已切换到「云创 NP3」模式（仅展示 1KB 云创 .YF4 / .NP3，写入 B01~B16）。'
-          : '已切换到「胶片 LUT」模式（仅展示 .cube / 全尺寸 .YF4，写入 LUT01~LUT16）。';
+          ? '已切换到「云创 NP3」模式（仅展示 1KB 云创 .YF4 / .NP3，写入 B01~B32）。'
+          : '已切换到「胶片 LUT」模式（仅展示 .cube / 全尺寸 .YF4，写入 LUT01~LUT32）。';
     });
     final first = _modeLibrary.firstOrNull;
     if (first != null) {
@@ -977,7 +1138,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
         ),
       );
       if (mounted) {
-        setState(() => _status = '已以 CIEDE2000 拟合将「${src.title}」另存到「云创 NP3 · 自定义」（1,024 B），切回云创模式即可写入 B01~B16。');
+        setState(() => _status = '已以 CIEDE2000 拟合将「${src.title}」另存到「云创 NP3 · 自定义」（1,024 B），切回云创模式即可写入 B01~B32。');
       }
       widget.state.log('DE2000 另存 LUT 为云创：${src.title} (1024 B)');
     } finally {
@@ -1023,6 +1184,56 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
       setState(() => _status = '写卡失败：$e');
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _restoreStockCameraNow() async {
+    final c = widget.state.client;
+    if (c == null || !c.isConnected) {
+      widget.state.showToast('请先连接 Z30（USB-C / 5GHz STA / 相机 Wi-Fi 均可）', isError: true);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await c.setCameraParam(9, 0);
+      await c.setCameraParam(1, 0);
+      if (!mounted) return;
+      setState(() => _status = '已恢复原相机直出（全部模拟相机、LUT、颗粒与水印均已关闭）');
+      widget.state.showToast('已恢复原相机直出');
+    } catch (e) {
+      if (mounted) widget.state.showToast('恢复原相机失败（请确认相机已同步 v21 固件）：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        if (mounted) widget.state.clearToast();
+      });
+    }
+  }
+
+  Future<void> _activateProfileNow() async {
+    final c = widget.state.client;
+    if (c == null || !c.isConnected) {
+      widget.state.showToast('请先连接 Z30（USB-C / 5GHz STA / 相机 Wi-Fi 均可）', isError: true);
+      return;
+    }
+    final prof = _activeProfile;
+    setState(() => _busy = true);
+    try {
+      final ok = await c.setCameraParam(9, prof.id + 1);
+      if (!mounted) return;
+      if (ok) {
+        setState(() => _status = '相机屏幕已立即切换至 ${prof.codeLabel}「${prof.name}」');
+        widget.state.showToast('已立即生效：${prof.codeLabel}「${prof.name}」');
+      } else {
+        widget.state.showToast('立即生效失败，请确认固件已更新至 v21 补丁', isError: true);
+      }
+    } catch (e) {
+      if (mounted) widget.state.showToast('立即生效失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        if (mounted) widget.state.clearToast();
+      });
     }
   }
 
@@ -1258,7 +1469,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
               _SourceInfoRow(name: 'yunmin311/nikon-np3-recipes', desc: 'GR IV 风格（正片 / 负片 / 漂白绕过，附 33³ .cube）'),
               SizedBox(height: 12),
               Text(
-                '提示：本应用已内置纯 Rust MIT 版 .NP3/.NCP 解析器与 CIEDE2000 Direct-ISP 编译器，导入原始 .NP3 后可直接实时分屏预览并编译写入 B01~B16。',
+                '提示：本应用已内置纯 Rust MIT 版 .NP3/.NCP 解析器与 CIEDE2000 Direct-ISP 编译器，导入原始 .NP3 后可直接实时分屏预览并编译写入 B01~B32。',
                 style: TextStyle(fontSize: 11.5, color: HaloColors.ok, height: 1.45),
               ),
             ],
@@ -1486,8 +1697,8 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
           index: 0,
           child: HaloPageHeader(
             eyebrow: _isCloud
-                ? 'CLOUD PICTURE CONTROL · $_cloudCount NP3 PRESETS · B01~B16'
-                : 'FILM LUT LIBRARY · $_lutCount CUBE PRESETS · LUT01~LUT16',
+                ? 'CLOUD PICTURE CONTROL · $_cloudCount NP3 PRESETS · B01~B32'
+                : 'FILM LUT LIBRARY · $_lutCount CUBE PRESETS · LUT01~LUT32',
             title: _isCloud ? '云创 NP3 工作台' : '胶片 LUT 工作台',
             subtitle: _status,
             trailing: Wrap(
@@ -1846,7 +2057,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                   builder: (_, box) => GridView.builder(
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
-                    itemCount: 16,
+                    itemCount: 32,
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: box.maxWidth < 620 ? 4 : 8,
                       mainAxisSpacing: 8,
@@ -1986,32 +2197,85 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
       padding: iosPageScrollPadding(context),
       physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
       children: [
-        // 1. Cloud Cameras (C01..C16) vs Film Cameras (F01..F16) — full-width row so labels never truncate
+        // 1. Cloud Cameras (C01..C32) vs Film Cameras (F01..F32) — full-width row so labels never truncate
         IosGlassSegmentedControl<_ColorMode>(
           value: _mode,
           items: const [
-            (value: _ColorMode.cloudNp3, label: '云创 C01~16', icon: Icons.cloud_outlined),
-            (value: _ColorMode.filmLut, label: '胶片 F01~16', icon: Icons.camera_roll_outlined),
+            (value: _ColorMode.cloudNp3, label: '云创 C01~32', icon: Icons.cloud_outlined),
+            (value: _ColorMode.filmLut, label: 'LUT F01~32', icon: Icons.camera_roll_outlined),
           ],
           onChanged: _switchMode,
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
 
-        // 2. Horizontal 16-Camera Slot Strip + Rename Button
+        // 1.5 Quick 4-group selector (matches Z30 camera i-menu dual-row Plan A groups)
         SizedBox(
-          height: 40,
+          height: 34,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            itemCount: 16,
+            itemCount: CameraSimConstants.groupCount,
+            separatorBuilder: (_, __) => const SizedBox(width: 6),
+            itemBuilder: (_, gIdx) {
+              final labels = _isCloud ? CameraSimConstants.cloudGroupLabels : CameraSimConstants.filmGroupLabels;
+              final activeGroup = ((_selectedSlot - 1) ~/ CameraSimConstants.groupSize).clamp(0, 3);
+              final startSlot = gIdx * CameraSimConstants.groupSize + 1;
+              return IosGlassChip(
+                label: '${gIdx + 1}·${labels[gIdx]} ($startSlot~${startSlot + 7})',
+                selected: activeGroup == gIdx,
+                onTap: () => setState(() => _selectedSlot = startSlot),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+
+        // 2. Horizontal 8-Camera Slot Strip for the active group (32 total per engine)
+        SizedBox(
+          height: 54,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: CameraSimConstants.groupSize,
             separatorBuilder: (_, __) => const SizedBox(width: 6),
             itemBuilder: (_, idx) {
-              final slotNum = idx + 1;
-              final item = _simProfiles[groupOffset + idx];
+              final activeGroup = ((_selectedSlot - 1) ~/ CameraSimConstants.groupSize).clamp(0, 3);
+              final slotNum = activeGroup * CameraSimConstants.groupSize + idx + 1;
+              final item = _simProfiles[groupOffset + slotNum - 1];
               final active = _selectedSlot == slotNum;
-              return IosGlassChip(
-                label: '${item.codeLabel} ${item.name}',
-                selected: active,
+              return GestureDetector(
                 onTap: () => setState(() => _selectedSlot = slotNum),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: active ? t.accent.withValues(alpha: 0.22) : t.glassFillSunken,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: active ? t.accent : t.borderTop, width: active ? 1.3 : 1),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${item.codeLabel} ${item.zhTitle}',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                          color: active ? t.accent : t.ink,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        item.sceneTag,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: active ? t.accent.withValues(alpha: 0.9) : t.inkMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               );
             },
           ),
@@ -2069,6 +2333,39 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
+              // Chinese scene recommendation card for the currently selected preset
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: t.accent.withValues(alpha: 0.09),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: t.accent.withValues(alpha: 0.22)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: t.accent.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        prof.sceneTag,
+                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: t.accent),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        prof.sceneDesc,
+                        style: TextStyle(fontSize: 11.5, color: t.inkSecondary, height: 1.35),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               const SizedBox(height: 10),
               AspectRatio(
                 aspectRatio: 3 / 2,
@@ -2121,22 +2418,43 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                 children: [
                   Expanded(
                     child: IosGlassButton(
-                      label: '一键保存到相机 (${prof.codeLabel})',
+                      label: '保存到相机 (${prof.codeLabel})',
                       icon: Icons.save_rounded,
-                      primary: true,
                       loading: _busy,
                       expanded: true,
                       onPressed: _busy || !_hasWritablePreset ? null : _pushWifi,
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IosGlassButton(
-                    label: '改名',
+                  Expanded(
+                    child: IosGlassButton(
+                      label: '立即生效',
+                      icon: Icons.bolt_rounded,
+                      primary: true,
+                      loading: _busy,
+                      expanded: true,
+                      onPressed: _busy ? null : _activateProfileNow,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IosGlassIconButton(
                     icon: Icons.drive_file_rename_outline_rounded,
-                    compact: true,
-                    onPressed: _renameActiveProfile,
+                    size: 38,
+                    tooltip: '改名',
+                    onTap: _renameActiveProfile,
                   ),
                 ],
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: IosGlassButton(
+                  label: '恢复原相机直出（全部撤销）',
+                  icon: Icons.layers_clear_rounded,
+                  compact: true,
+                  expanded: true,
+                  onPressed: _busy ? null : _restoreStockCameraNow,
+                ),
               ),
             ],
           ),
@@ -2289,11 +2607,32 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                optionGroup(
-                  '色彩强度',
-                  const ['100%', '75%', '50%', '25%'],
-                  prof.lutStrength,
-                  (v) => _mutateProfile(() => prof.lutStrength = v),
+                Row(
+                  children: [
+                    Text('色彩强度', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.inkSecondary)),
+                    const Spacer(),
+                    Text(
+                      '${(10 - prof.lutStrength.clamp(0, 9)) * 10}%',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: t.accent),
+                    ),
+                  ],
+                ),
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 4,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+                  ),
+                  child: Slider(
+                    value: (10 - prof.lutStrength.clamp(0, 9)).toDouble(),
+                    min: 1,
+                    max: 10,
+                    divisions: 9,
+                    activeColor: t.accent,
+                    onChanged: (v) {
+                      final idx = (10 - v.round()).clamp(0, 9);
+                      _mutateProfile(() => prof.lutStrength = idx);
+                    },
+                  ),
                 ),
                 if (!_isCloud && _activePreset?.kind == _PresetKind.filmCube) ...[
                   const SizedBox(height: 10),
@@ -2322,7 +2661,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                         onChanged: (v) => setState(() => _query = v.trim()),
                         style: TextStyle(fontSize: 13, color: t.ink),
                         decoration: InputDecoration(
-                          hintText: _isCloud ? '搜索云创配方…' : '搜索全量胶片 LUT…',
+                          hintText: _isCloud ? '搜云创名或中文场景（如 人像/电影/日系）…' : '搜 LUT 名或中文场景（如 柯达/富士/夜景）…',
                           prefixIcon: const Icon(Icons.search_rounded, size: 17),
                         ),
                       ),
@@ -2348,7 +2687,84 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                if (_activePreset != null && _activePreset!.isCloud == _isCloud) ...[
+                  Builder(
+                    builder: (_) {
+                      final ap = _activePreset!;
+                      final g = PresetGuide.describe(
+                        id: ap.id,
+                        title: ap.title,
+                        subtitle: ap.subtitle,
+                        category: ap.category,
+                        isCloud: ap.isCloud,
+                      );
+                      return GestureDetector(
+                        onTap: () => _showPresetDetailSheet(ap),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                          decoration: BoxDecoration(
+                            color: t.accent.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: t.accent.withValues(alpha: 0.28)),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            ap.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: t.ink),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                          decoration: BoxDecoration(
+                                            color: t.accent.withValues(alpha: 0.22),
+                                            borderRadius: BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            g.shortTag,
+                                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: t.accent),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      g.summary,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 11, color: t.inkSecondary, height: 1.35),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.info_outline_rounded, size: 16, color: t.accent),
+                                  const SizedBox(height: 2),
+                                  Text('详介', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: t.accent)),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 if (presets.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 28),
@@ -2365,7 +2781,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                       crossAxisCount: 3,
                       mainAxisSpacing: 9,
                       crossAxisSpacing: 9,
-                      childAspectRatio: 0.96,
+                      childAspectRatio: 0.84,
                     ),
                     itemBuilder: (_, i) {
                       final p = presets[i];
@@ -2373,6 +2789,13 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                         WidgetsBinding.instance.addPostFrameCallback((_) => _enqueueMiniThumb(p));
                       }
                       final selected = p.id == _activePresetId;
+                      final guide = PresetGuide.describe(
+                        id: p.id,
+                        title: p.title,
+                        subtitle: p.subtitle,
+                        category: p.category,
+                        isCloud: p.isCloud,
+                      );
                       return IosSpringTap(
                         pressedScale: 0.94,
                         onTap: () => _selectPreset(p),
@@ -2391,26 +2814,64 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Expanded(
-                                child: p.miniPreview != null
-                                    ? RawImage(image: p.miniPreview, fit: BoxFit.cover)
-                                    : Container(
-                                        color: const Color(0xFF0A0E16),
-                                        alignment: Alignment.center,
-                                        child: Icon(Icons.palette_outlined, size: 18, color: t.inkMuted),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    p.miniPreview != null
+                                        ? RawImage(image: p.miniPreview, fit: BoxFit.cover)
+                                        : Container(
+                                            color: const Color(0xFF0A0E16),
+                                            alignment: Alignment.center,
+                                            child: Icon(Icons.palette_outlined, size: 18, color: t.inkMuted),
+                                          ),
+                                    Positioned(
+                                      top: 4,
+                                      right: 4,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () => _showPresetDetailSheet(p),
+                                        child: Container(
+                                          width: 20,
+                                          height: 20,
+                                          decoration: BoxDecoration(
+                                            color: Colors.black.withValues(alpha: 0.56),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          alignment: Alignment.center,
+                                          child: const Icon(Icons.info_outline_rounded, size: 12.5, color: Colors.white),
+                                        ),
                                       ),
+                                    ),
+                                  ],
+                                ),
                               ),
                               Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-                                child: Text(
-                                  p.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                                    color: selected ? t.accent : t.ink,
-                                  ),
+                                padding: const EdgeInsets.fromLTRB(5, 4, 5, 4),
+                                child: Column(
+                                  children: [
+                                    Text(
+                                      p.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 10.8,
+                                        fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                                        color: selected ? t.accent : t.ink,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      guide.shortTag,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 9.5,
+                                        color: selected ? t.accent.withValues(alpha: 0.9) : t.inkMuted,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
@@ -2552,6 +3013,13 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                       prof.shutterIdx = v - 1;
                     }
                   }),
+                ),
+                const SizedBox(height: 12),
+                optionGroup(
+                  '联动半按对焦音（HALF.WAV）',
+                  CameraSimConstants.halfSoundLabels,
+                  prof.halfSoundMode,
+                  (v) => _mutateProfile(() => prof.halfSoundMode = v),
                 ),
                 const SizedBox(height: 14),
                 Container(

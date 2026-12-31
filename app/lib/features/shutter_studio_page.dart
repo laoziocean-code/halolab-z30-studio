@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:z30_ptpip/z30_ptpip.dart';
 
 import '../core/android_platform.dart';
+import '../core/half_press_synth.dart';
 import '../core/native_core.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
@@ -94,8 +95,9 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
     _ShutterPresetSpec(id: 5, title: '双帘干脆回弹', subtitle: '115ms 利落双响 · 人像节奏', tag: '人像'),
   ];
 
-  int _selectedSlot = 0; // 0 = SHUTTER.WAV, 1..4 = SHUTTER/1..4.WAV
+  int _selectedSlot = 0; // 0 = SHUTTER.WAV, 1..4 = SHUTTER/1..4.WAV, 5 = SHUTTER/HALF.WAV
   int? _activePresetId;
+  int? _activeHalfPresetId;
   String _sourceTitle = '旁轴清脆 M（内置原创）';
   Uint8List? _sourceBytes;
   AudioAnalysisResult? _analysis;
@@ -124,7 +126,26 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
     super.dispose();
   }
 
-  String _slotDisplayName(int slot) => slot == 0 ? 'SHUTTER.WAV（主槽）' : 'SHUTTER/$slot.WAV';
+  String _slotDisplayName(int slot) => slot == 0
+      ? 'SHUTTER.WAV（主槽）'
+      : (slot == 5 ? 'SHUTTER/HALF.WAV（半按对焦音）' : 'SHUTTER/$slot.WAV');
+
+  Future<void> _loadHalfPreset(int presetId, {bool autoPlay = true}) async {
+    final spec = HalfPressSynth.presets[presetId];
+    final wav = HalfPressSynth.synthesizeWav(presetId, sampleRate: 48000);
+    setState(() {
+      _selectedSlot = 5;
+      _targetSampleRate = 48000;
+      _activePresetId = null;
+      _activeHalfPresetId = presetId;
+      _sourceBytes = wav;
+      _sourceTitle = '${spec.title}（半按对焦音）';
+      _renderedWav = wav;
+      _analysis = null;
+      _status = '已合成 48 kHz 半按对焦音「${spec.title}」（${wav.length} B），点击下方即可一键推送并开启！';
+    });
+    if (autoPlay) _playWavBytes(wav);
+  }
 
   Future<void> _loadPreset(int presetId, {bool autoPlay = true}) async {
     final core = widget.state.nativeCore;
@@ -181,6 +202,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
       _sourceBytes = bytes;
       _sourceTitle = title;
       _activePresetId = presetId;
+      _activeHalfPresetId = null;
       _analysis = info;
       _startMs = info.autoStartMs;
       _endMs = info.autoEndMs.clamp(info.autoStartMs + 20, info.durationMs.clamp(20, 30000));
@@ -302,11 +324,20 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
         },
       );
       final reloaded = await client.reloadHaloLab(WlReloadMask.sound);
+      var halfEnabledMsg = '';
+      if (_selectedSlot == 5) {
+        try {
+          final ok = await client.setCameraParam(18, 1);
+          if (ok) halfEnabledMsg = '，并已自动开启机内半按对焦提示音';
+        } catch (_) {}
+      }
       setState(() => _status = reloaded
-          ? '已保存至 ${_slotDisplayName(_selectedSlot)}（${wav.length} B）并即时生效（无需重启）。'
-          : '已推送至 ${_slotDisplayName(_selectedSlot)}（${wav.length} B）。');
+          ? '已保存至 ${_slotDisplayName(_selectedSlot)}（${wav.length} B）并即时生效$halfEnabledMsg（无需重启）。'
+          : '已推送至 ${_slotDisplayName(_selectedSlot)}（${wav.length} B）$halfEnabledMsg。');
       widget.state.log('推送快门音效：slot $_selectedSlot（${wav.length} B，热重载=${reloaded ? "已生效" : "待重启"}）');
-      widget.state.showToast(reloaded ? '快门音已即时生效（无需重启）' : '快门音已推送至 ${_slotDisplayName(_selectedSlot)}');
+      widget.state.showToast(reloaded
+          ? '音效已即时生效$halfEnabledMsg'
+          : '音效已推送至 ${_slotDisplayName(_selectedSlot)}');
       Future<void>.delayed(const Duration(seconds: 3), () {
         if (mounted) widget.state.clearToast();
       });
@@ -1059,6 +1090,97 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
         ),
         const SizedBox(height: 14),
 
+        // 2b. Classic Camera Half-Press AF Confirmation Sounds (6 presets -> SHUTTER/HALF.WAV)
+        IosGlassSurface(
+          radius: 24,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '经典相机半按对焦音（6 款 · 点即试听）',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: t.ink),
+                    ),
+                  ),
+                  IosStatusPill(label: 'HALF.WAV', color: t.accent, dot: false),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '食用方法：推入 HALF.WAV 并开启后，在拍照模式（AF-S/AF-C）且关闭机内「静音摄影」时，物理半按快门合焦即响。',
+                style: TextStyle(fontSize: 11, color: t.inkSecondary, height: 1.35),
+              ),
+              const SizedBox(height: 10),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: HalfPressSynth.presets.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  childAspectRatio: 2.1,
+                ),
+                itemBuilder: (_, i) {
+                  final p = HalfPressSynth.presets[i];
+                  final sel = _activeHalfPresetId == p.id;
+                  return IosSpringTap(
+                    pressedScale: 0.95,
+                    onTap: () => _loadHalfPreset(p.id, autoPlay: true),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: sel ? t.accentBg : t.glassFillSunken,
+                        border: Border.all(
+                          color: sel ? t.accent : t.borderBottom,
+                          width: sel ? 1.5 : 1.0,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.center_focus_strong_rounded, size: 14, color: sel ? t.accent : t.inkMuted),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  p.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: sel ? t.accent : t.ink,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            p.subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 10.5, color: t.inkSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
         // 3. Slot Selector & Push Action
         IosGlassSurface(
           radius: 24,
@@ -1072,11 +1194,11 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    for (var slot = 0; slot <= 4; slot++)
+                    for (var slot = 0; slot <= 5; slot++)
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: IosGlassChip(
-                          label: slot == 0 ? '主槽 SHUTTER' : '槽位 $slot',
+                          label: slot == 0 ? '主槽 SHUTTER' : (slot == 5 ? '半按 HALF.WAV' : '槽位 $slot'),
                           selected: _selectedSlot == slot,
                           onTap: () => setState(() => _selectedSlot = slot),
                         ),
@@ -1086,8 +1208,10 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
               ),
               const SizedBox(height: 14),
               IosGlassButton(
-                label: 'Wi-Fi 推送到${_selectedSlot == 0 ? '主槽' : '槽位 $_selectedSlot'}',
-                icon: Icons.wifi_rounded,
+                label: _selectedSlot == 5
+                    ? '一键推送到 HALF.WAV 并开启半按音'
+                    : '推送到${_selectedSlot == 0 ? '主槽' : '槽位 $_selectedSlot'}（三端通用）',
+                icon: Icons.bolt_rounded,
                 primary: true,
                 loading: _busy,
                 expanded: true,

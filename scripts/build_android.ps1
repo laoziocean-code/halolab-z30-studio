@@ -60,7 +60,10 @@ if ($rc -ne 0) { throw "flutter build apk failed: $rc" }
 Write-Host "=== [3/3] Stage portable APK to dist/ ==="
 $DistDir = "$Root\dist"
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
-$OutApk = "$DistDir\HaloLab-Z30-Mobile-v0.2.0-arm64.apk"
+$PubspecText = Get-Content "$Root\app\pubspec.yaml" -Raw
+$AppVer = '0.4.0'
+if ($PubspecText -match '(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)') { $AppVer = $Matches[1] }
+$OutApk = "$DistDir\HaloLab-Z30-Mobile-v$AppVer-arm64.apk"
 Copy-Item "$BuildRoot\app\build\app\outputs\flutter-apk\app-release.apk" $OutApk -Force
 $BtDirs = Get-ChildItem (Join-Path $env:ANDROID_HOME 'build-tools') -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
 if ($BtDirs) {
