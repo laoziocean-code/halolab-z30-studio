@@ -321,14 +321,19 @@ void portrait_ort_destroy_session(PortraitOrtSession* session) {
 
 int portrait_ort_input_info(PortraitOrtSession* session, char* name_buf, int name_len,
                             int64_t* dims, int max_dims, int* out_rank, int* out_is_float) {
-  if (!session || !g_api) return 2;
+  return portrait_ort_input_info_at(session, 0, name_buf, name_len, dims, max_dims, out_rank, out_is_float);
+}
+
+int portrait_ort_input_info_at(PortraitOrtSession* session, int input_index, char* name_buf, int name_len,
+                               int64_t* dims, int max_dims, int* out_rank, int* out_is_float) {
+  if (!session || !g_api || input_index < 0) return 2;
   auto core = reinterpret_cast<SessionCore*>(session);
   OrtAllocator* alloc = nullptr;
   if (!check_status("GetAllocatorWithDefaultOptions", g_api->GetAllocatorWithDefaultOptions(&alloc))) {
     return 1;
   }
   char* name = nullptr;
-  if (!check_status("SessionGetInputName", g_api->SessionGetInputName(core->session, 0, alloc, &name))) {
+  if (!check_status("SessionGetInputName", g_api->SessionGetInputName(core->session, input_index, alloc, &name))) {
     return 1;
   }
   if (name_buf && name_len > 0) {
@@ -337,7 +342,7 @@ int portrait_ort_input_info(PortraitOrtSession* session, char* name_buf, int nam
   g_api->AllocatorFree(alloc, name);
 
   OrtTypeInfo* type = nullptr;
-  if (!check_status("SessionGetInputTypeInfo", g_api->SessionGetInputTypeInfo(core->session, 0, &type))) {
+  if (!check_status("SessionGetInputTypeInfo", g_api->SessionGetInputTypeInfo(core->session, input_index, &type))) {
     return 1;
   }
   const OrtTensorTypeAndShapeInfo* tensor = nullptr;
@@ -372,33 +377,49 @@ int portrait_ort_input_info(PortraitOrtSession* session, char* name_buf, int nam
 int portrait_ort_run(PortraitOrtSession* session, const char* input_name, const float* data,
                      size_t data_bytes, const int64_t* dims, int rank, char*** out_names,
                      float*** out_data, int64_t** out_dims, int** out_ranks, int* out_count) {
-  if (!session || !g_api || !input_name || !data || !dims || rank <= 0) return 2;
+  return portrait_ort_run_multi(session, &input_name, &data, &data_bytes, &dims, &rank, 1,
+                                out_names, out_data, out_dims, out_ranks, out_count);
+}
+
+int portrait_ort_run_multi(PortraitOrtSession* session,
+                           const char** input_names,
+                           const float** datas, const size_t* data_bytes,
+                           const int64_t** dims_arr, const int* ranks,
+                           int input_count,
+                           char*** out_names, float*** out_data, int64_t** out_dims,
+                           int** out_ranks, int* out_count) {
+  if (!session || !g_api || !input_names || !datas || !data_bytes || !dims_arr || !ranks || input_count <= 0) return 2;
   if (!out_names || !out_data || !out_dims || !out_ranks || !out_count) return 2;
   auto core = reinterpret_cast<SessionCore*>(session);
 
-  size_t elems = tensor_elem_count(dims, rank);
-  if (elems * sizeof(float) != data_bytes) {
-    set_last_error("Input tensor byte size does not match dims");
-    return 2;
+  std::vector<std::string> in_name_strs;
+  std::vector<const char*> in_names_c;
+  std::vector<OrtValue*> input_values(input_count, nullptr);
+  for (int i = 0; i < input_count; ++i) {
+    if (!input_names[i] || !datas[i] || !dims_arr[i] || ranks[i] <= 0) return 2;
+    size_t elems = tensor_elem_count(dims_arr[i], ranks[i]);
+    if (elems * sizeof(float) != data_bytes[i]) {
+      set_last_error("Input tensor byte size does not match dims");
+      return 2;
+    }
+    in_name_strs.emplace_back(input_names[i]);
+    OrtValue* v = nullptr;
+    if (!check_status("CreateTensorWithDataAsOrtValue",
+                      g_api->CreateTensorWithDataAsOrtValue(g_mem, const_cast<float*>(datas[i]),
+                                                            data_bytes[i], const_cast<int64_t*>(dims_arr[i]),
+                                                            ranks[i], ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
+                                                            &v))) {
+      for (auto* prev : input_values) if (prev) g_api->ReleaseValue(prev);
+      return 1;
+    }
+    input_values[i] = v;
   }
-
-  char* in_name_cp = _strdup(input_name);
-
-  OrtValue* input_value = nullptr;
-  if (!check_status("CreateTensorWithDataAsOrtValue",
-                    g_api->CreateTensorWithDataAsOrtValue(g_mem, const_cast<float*>(data),
-                                                          data_bytes, const_cast<int64_t*>(dims),
-                                                          rank, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                                                          &input_value))) {
-    free(in_name_cp);
-    return 1;
-  }
+  for (auto& s : in_name_strs) in_names_c.push_back(s.c_str());
 
   size_t num_outputs = 0;
   if (!check_status("SessionGetOutputCount", g_api->SessionGetOutputCount(core->session, &num_outputs)) ||
       num_outputs == 0) {
-    g_api->ReleaseValue(input_value);
-    free(in_name_cp);
+    for (auto* v : input_values) g_api->ReleaseValue(v);
     return 1;
   }
 
@@ -406,24 +427,21 @@ int portrait_ort_run(PortraitOrtSession* session, const char* input_name, const 
   {
     OrtAllocator* alloc = nullptr;
     if (!check_status("GetAllocatorWithDefaultOptions", g_api->GetAllocatorWithDefaultOptions(&alloc))) {
-      g_api->ReleaseValue(input_value);
-      free(in_name_cp);
+      for (auto* v : input_values) g_api->ReleaseValue(v);
       return 1;
     }
     for (size_t i = 0; i < num_outputs; ++i) {
       char* nm = nullptr;
       if (!check_status("SessionGetOutputName", g_api->SessionGetOutputName(core->session, i, alloc, &nm))) {
         for (size_t k = 0; k < i; ++k) free(names[k]);
-        g_api->ReleaseValue(input_value);
-        free(in_name_cp);
+        for (auto* v : input_values) g_api->ReleaseValue(v);
         return 1;
       }
       names[i] = _strdup(nm);
       g_api->AllocatorFree(alloc, nm);
       if (!names[i]) {
         for (size_t k = 0; k <= i; ++k) free(names[k]);
-        g_api->ReleaseValue(input_value);
-        free(in_name_cp);
+        for (auto* v : input_values) g_api->ReleaseValue(v);
         return 1;
       }
     }
@@ -431,21 +449,18 @@ int portrait_ort_run(PortraitOrtSession* session, const char* input_name, const 
 
   std::vector<OrtValue*> outputs(num_outputs, nullptr);
   if (!check_status("Run",
-                    g_api->Run(core->session, nullptr, &in_name_cp, &input_value, 1,
-                               names.data(), num_outputs, outputs.data()))) {
-    for (auto* o : outputs) {
-      if (o) g_api->ReleaseValue(o);
-    }
+                    g_api->Run(core->session, nullptr, in_names_c.data(), input_values.data(),
+                               static_cast<size_t>(input_count), names.data(), num_outputs, outputs.data()))) {
+    for (auto* o : outputs) if (o) g_api->ReleaseValue(o);
     for (auto* n : names) free(n);
-    g_api->ReleaseValue(input_value);
-    free(in_name_cp);
+    for (auto* v : input_values) g_api->ReleaseValue(v);
     return 1;
   }
-  g_api->ReleaseValue(input_value);
+  for (auto* v : input_values) g_api->ReleaseValue(v);
 
   std::vector<float*> data_bufs(num_outputs, nullptr);
   std::vector<int64_t> flat_dims;
-  std::vector<int> ranks;
+  std::vector<int> out_ranks_vec;
   bool ok = true;
   for (size_t i = 0; i < num_outputs; ++i) {
     OrtTensorTypeAndShapeInfo* tsi = nullptr;
@@ -484,7 +499,7 @@ int portrait_ort_run(PortraitOrtSession* session, const char* input_name, const 
     }
     memcpy(copy, ptr, total * sizeof(float));
     g_api->ReleaseTensorTypeAndShapeInfo(tsi);
-    ranks.push_back(static_cast<int>(r));
+    out_ranks_vec.push_back(static_cast<int>(r));
     for (size_t k = 0; k < n; ++k) flat_dims.push_back(d[k]);
     data_bufs[i] = copy;
   }
@@ -500,10 +515,10 @@ int portrait_ort_run(PortraitOrtSession* session, const char* input_name, const 
 
   char** names_arr = static_cast<char**>(malloc(sizeof(char*) * num_outputs));
   float** data_arr = static_cast<float**>(malloc(sizeof(float*) * num_outputs));
-  int64_t* dims_arr = static_cast<int64_t*>(malloc(sizeof(int64_t) * (flat_dims.empty() ? 1 : flat_dims.size())));
+  int64_t* out_dims_arr = static_cast<int64_t*>(malloc(sizeof(int64_t) * (flat_dims.empty() ? 1 : flat_dims.size())));
   int* ranks_arr = static_cast<int*>(malloc(sizeof(int) * num_outputs));
-  if (!names_arr || !data_arr || !dims_arr || !ranks_arr) {
-    free(names_arr); free(data_arr); free(dims_arr); free(ranks_arr);
+  if (!names_arr || !data_arr || !out_dims_arr || !ranks_arr) {
+    free(names_arr); free(data_arr); free(out_dims_arr); free(ranks_arr);
     for (size_t i = 0; i < num_outputs; ++i) free(data_bufs[i]);
     for (auto* o : outputs) { if (o) g_api->ReleaseValue(o); }
     for (auto* n : names) free(n);
@@ -514,19 +529,18 @@ int portrait_ort_run(PortraitOrtSession* session, const char* input_name, const 
     names_arr[i] = names[i];
     data_arr[i] = data_bufs[i];
   }
-  memcpy(dims_arr, flat_dims.data(), sizeof(int64_t) * flat_dims.size());
-  memcpy(ranks_arr, ranks.data(), sizeof(int) * num_outputs);
+  memcpy(out_dims_arr, flat_dims.data(), sizeof(int64_t) * flat_dims.size());
+  memcpy(ranks_arr, out_ranks_vec.data(), sizeof(int) * num_outputs);
 
   *out_names = names_arr;
   *out_data = data_arr;
-  *out_dims = dims_arr;
+  *out_dims = out_dims_arr;
   *out_ranks = ranks_arr;
   *out_count = static_cast<int>(num_outputs);
 
   for (auto* o : outputs) {
     if (o) g_api->ReleaseValue(o);
   }
-  free(in_name_cp);
   g_last_error[0] = '\0';
   return 0;
 }

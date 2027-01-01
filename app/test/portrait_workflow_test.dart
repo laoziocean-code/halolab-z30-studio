@@ -5,6 +5,48 @@ import 'package:halolab_z30_studio/features/portrait/portrait_models.dart';
 import 'package:halolab_z30_studio/features/portrait/portrait_workflow.dart';
 
 void main() {
+  test('M3b repairLayers sidecar roundtrip and workflow helpers', () {
+    const stroke = PortraitMaskStroke(
+      points: [PortraitStrokePoint(x: 0.4, y: 0.5)],
+      radius: 0.03,
+      hardness: 0.85,
+    );
+    const l1 = PortraitRepairLayer(tool: 'remove', strokes: [stroke]);
+    const l2 = PortraitRepairLayer(tool: 'patch', strokes: [stroke], dx: -80, dy: 15);
+    final base = const PortraitEditState(repairLayers: [l1, l2]).copyWith(revision: 9);
+    final json = base.toJson(sourcePath: r'E:\a.jpg');
+    final restored = PortraitEditState.fromJson(json);
+    expect(restored.repairLayers.length, 2);
+    expect(restored.repairLayers[1].tool, 'patch');
+    expect(restored.repairLayers[1].dx, -80);
+    expect(restored.repairLayers[1].dy, 15);
+    expect(restored.repairLayers[0].strokes.first.radius, 0.03);
+    // Patch params copy must not leak repairLayers into params.
+    expect(base.toParamsJson().containsKey('repairLayers'), isFalse);
+    // Paste params onto another photo preserves destination repair layers.
+    final pasted = pastePortraitParams(const PortraitEditState(), base.toParamsJson());
+    expect(pasted.repairLayers, isEmpty);
+    final pastedOntoBase = pastePortraitParams(base, const {'tone': {'exposureEv': 0.2}});
+    expect(pastedOntoBase.repairLayers.length, 2);
+    expect(pastedOntoBase.tone.exposureEv, closeTo(0.2, 1e-6));
+
+    final appended = appendPortraitRepairLayer(restored.repairLayers, l1);
+    expect(appended.length, 3);
+    final undoneTool = undoPortraitRepairLayer(appended, tool: 'remove');
+    expect(undoneTool.length, 2);
+    expect(undoneTool.last.tool, 'patch');
+    final undoneAny = undoPortraitRepairLayer(appended);
+    expect(undoneAny.length, 2);
+    expect(clearPortraitRepairLayers(appended, tool: 'patch').every((l) => l.tool == 'remove'), isTrue);
+    expect(clearPortraitRepairLayers(appended), isEmpty);
+
+    final ready = lamaModelReadiness([
+      {'id': 'lama_inpaint', 'status': 'ready', 'path': r'E:\HaloLabModels\portrait\lama_fp32.onnx', 'loaded': false}
+    ]);
+    expect(ready['ready'], isTrue);
+    expect(lamaModelReadiness(const [])['ready'], isFalse);
+  });
+
   test('M3a shape/hair/relight/clothes params roundtrip and backdrop extras', () {
     const state = PortraitEditState(
       shape: PortraitShapeParams(slimFace: 30, eyeEnlarge: -12, mouthSmile: 40),

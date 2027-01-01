@@ -46,6 +46,24 @@ int portrait_ort_input_info(PortraitOrtSession* session,
                             int64_t* dims, int max_dims,
                             int* out_rank, int* out_is_float);
 
+int portrait_ort_input_info_at(PortraitOrtSession* session,
+                               int input_index,
+                               char* name_buf, int name_len,
+                               int64_t* dims, int max_dims,
+                               int* out_rank, int* out_is_float);
+
+// Run a model with N float32 inputs (e.g. LaMa image + mask).
+int portrait_ort_run_multi(PortraitOrtSession* session,
+                           const char** input_names,
+                           const float** datas, const size_t* data_bytes,
+                           const int64_t** dims_arr, const int* ranks,
+                           int input_count,
+                           char*** out_names,
+                           float*** out_data,
+                           int64_t** out_dims,
+                           int** out_ranks,
+                           int* out_count);
+
 // Run a single-input float32 model.
 //   data        : CPU float32 tensor bytes (row-major, dims order asgiven)
 //   dims/rank   : concrete input shape (symbolic axes must be resolved)

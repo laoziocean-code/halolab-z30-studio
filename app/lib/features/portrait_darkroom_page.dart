@@ -94,6 +94,15 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   Map<String, dynamic>? _clipboardParams;
   bool _copyIncludeFace = true;
   bool _relightDragMode = false;
+  String _repairTool = 'remove'; // remove | patch
+  bool _repairBrushMode = false;
+  double _repairBrushRadius = 0.025;
+  double _patchDx = 60;
+  double _patchDy = 0;
+  bool _repairRunning = false;
+  List<PortraitMaskStroke> _repairDraft = const [];
+  final List<PortraitStrokePoint> _activeStrokePts = [];
+  String _repairStatus = '';
   bool _batchRunning = false;
   double _batchProgress = 0.0;
   String _batchStatus = '';
@@ -434,6 +443,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       sessionId: sessionId,
       revision: _revisionSeq,
       maxEdge: 1280,
+      includeRepairs: false,
     );
     final img = await _decodeRgba(raw.rgba, raw.width, raw.height);
     if (!mounted || epoch != _sessionEpoch) {
@@ -1776,12 +1786,27 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                           onFaceTap: _selectFace,
                         );
                         return GestureDetector(
-                          onPanUpdate: _relightDragMode
-                              ? (d) => _dragRelightCenter(
-                                  d, Size(constraints.maxWidth, constraints.maxHeight),
+                          onPanStart: _repairBrushMode
+                              ? (d) => _beginRepairStroke(
+                                  d.localPosition,
+                                  Size(constraints.maxWidth, constraints.maxHeight),
                                   activeImg.width / activeImg.height,
                                 )
                               : null,
+                          onPanUpdate: _repairBrushMode
+                              ? (d) => _extendRepairStroke(
+                                  d.localPosition,
+                                  Size(constraints.maxWidth, constraints.maxHeight),
+                                  activeImg.width / activeImg.height,
+                                )
+                              : (_relightDragMode
+                                  ? (d) => _dragRelightCenter(
+                                      d, Size(constraints.maxWidth, constraints.maxHeight),
+                                      activeImg.width / activeImg.height,
+                                    )
+                                  : null),
+                          onPanEnd: _repairBrushMode ? (_) => _endRepairStroke() : null,
+                          onPanCancel: _repairBrushMode ? _endRepairStroke : null,
                           onTapUp: (d) {
                             final hit = painter.faceAt(
                                 d.localPosition,
@@ -1813,6 +1838,20 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                               Positioned.fill(
                                 child: CustomPaint(painter: painter),
                               ),
+                              if (_repairDraft.isNotEmpty || _activeStrokePts.isNotEmpty)
+                                Positioned.fill(
+                                  child: CustomPaint(
+                                    painter: _RepairDraftPainter(
+                                      strokes: [
+                                        ..._repairDraft,
+                                        if (_activeStrokePts.isNotEmpty)
+                                          PortraitMaskStroke(points: List<PortraitStrokePoint>.from(_activeStrokePts), radius: _repairBrushRadius),
+                                      ],
+                                      region: _activeRegion,
+                                      imageAspect: activeImg.width / activeImg.height,
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
                         );
@@ -2173,7 +2212,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
               ],
             ),
           ),
-          _buildM3ModuleTile('LaMa/MI-GAN 消除画笔 Remove/Patch · M3b（灰置留 M3b）'),
+          _buildRepairPanel(),
           const Divider(height: 18),
           InkWell(
             onTap: () =>
@@ -2231,18 +2270,310 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     );
   }
 
-  Widget _buildM3ModuleTile(String title) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
+  Widget _buildRepairPanel() {
+    final models = _caps?.models ?? const <Map<String, dynamic>>[];
+    final lamaInfo = lamaModelReadiness(models);
+    final lamaReady = lamaInfo['ready'] == true || _isMock;
+    final removeCount =
+        _edit.repairLayers.where((l) => l.tool == 'remove').length;
+    final patchCount =
+        _edit.repairLayers.where((l) => l.tool == 'patch').length;
+    final currentCount = _repairTool == 'remove' ? removeCount : patchCount;
+    return Container(
+      key: const ValueKey('repair_panel'),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: HaloColors.surfaceSunken,
+        border: Border.all(color: HaloColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-              child: Text(title,
-                  style: TextStyle(fontSize: 12, color: HaloColors.inkMuted))),
-          Switch(value: false, onChanged: null),
+          Text('局部修复 Remove / Patch',
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: HaloColors.ink)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            GlassCapsule(
+              key: const ValueKey('repair_tool_remove'),
+              label: '消除画笔 Remove',
+              selected: _repairTool == 'remove',
+              onTap: () => setState(() => _repairTool = 'remove'),
+            ),
+            GlassCapsule(
+              key: const ValueKey('repair_tool_patch'),
+              label: '修补 Patch',
+              selected: _repairTool == 'patch',
+              onTap: () => setState(() => _repairTool = 'patch'),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          Text(
+            _repairTool == 'remove'
+                ? (lamaReady
+                    ? 'LaMa (Apache-2.0) 已就绪 · 512 ROI 懒加载 · ${lamaInfo['path']}'
+                    : 'LaMa 模型缺失：请将 lama_fp32.onnx 放入 ${lamaInfo['path']} 上级目录并通过 manifest.json 校验（Patch 无需模型）')
+                : '经典 Patch：零模型零显存 · 源偏移纹理克隆 + 低频泊松融合 + 宽羽化',
+            key: const ValueKey('repair_model_status'),
+            style: TextStyle(
+                fontSize: 11,
+                color: (_repairTool == 'patch' || lamaReady)
+                    ? HaloColors.inkSecondary
+                    : HaloColors.warn),
+          ),
+          _buildSliderRow(
+            label: '笔刷大小',
+            value: _repairBrushRadius,
+            min: 0.005,
+            max: 0.15,
+            display: (_repairBrushRadius * 100).toStringAsFixed(1),
+            onChanged: (v) => setState(() => _repairBrushRadius = v),
+          ),
+          if (_repairTool == 'patch') ...[
+            _buildSliderRow(
+              label: '源偏移 X (px)',
+              value: _patchDx,
+              min: -400,
+              max: 400,
+              display: _patchDx.round().toString(),
+              onChanged: (v) => setState(() => _patchDx = v),
+            ),
+            _buildSliderRow(
+              label: '源偏移 Y (px)',
+              value: _patchDy,
+              min: -400,
+              max: 400,
+              display: _patchDy.round().toString(),
+              onChanged: (v) => setState(() => _patchDy = v),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            GlassButton(
+              key: const ValueKey('repair_brush_toggle'),
+              label: _repairBrushMode ? '画笔开启（画布涂抹）' : '开启画布笔刷',
+              compact: true,
+              onPressed: _activeSessionId == null
+                  ? null
+                  : () => setState(() {
+                        _repairBrushMode = !_repairBrushMode;
+                        if (_repairBrushMode) _relightDragMode = false;
+                      }),
+            ),
+            GlassButton(
+              key: const ValueKey('repair_quick_dot'),
+              label: '中心试涂一点',
+              compact: true,
+              onPressed: _activeSessionId == null
+                  ? null
+                  : () => setState(() {
+                        _repairDraft = [
+                          ..._repairDraft,
+                          PortraitMaskStroke(
+                            points: const [
+                              PortraitStrokePoint(x: 0.5, y: 0.5)
+                            ],
+                            radius: _repairBrushRadius,
+                            hardness: 0.85,
+                          )
+                        ];
+                      }),
+            ),
+            GlassButton(
+              key: const ValueKey('repair_apply'),
+              label: _repairRunning ? '修复中…' : '执行修复',
+              compact: true,
+              onPressed: (_repairRunning ||
+                      _activeSessionId == null ||
+                      _repairDraft.isEmpty)
+                  ? null
+                  : () => _runRepair('apply'),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            GlassButton(
+              key: const ValueKey('repair_undo'),
+              label: '撤销修复',
+              compact: true,
+              onPressed: (_repairRunning || currentCount == 0)
+                  ? null
+                  : () => _runRepair('undo'),
+            ),
+            GlassButton(
+              key: const ValueKey('repair_clear'),
+              label: '清除本工具修复',
+              compact: true,
+              onPressed: (_repairRunning || currentCount == 0)
+                  ? null
+                  : () => _runRepair('clear'),
+            ),
+            GlassButton(
+              key: const ValueKey('repair_clear_draft'),
+              label: '清除草稿',
+              compact: true,
+              onPressed: _repairDraft.isEmpty
+                  ? null
+                  : () => setState(() => _repairDraft = const []),
+            ),
+          ]),
+          const SizedBox(height: 4),
+          Text(
+            _repairStatus.isEmpty
+                ? '草稿 ${_repairDraft.length} 笔 · 已应用 Remove $removeCount / Patch $patchCount 层 · 按住「按住 Before」对比原图'
+                : _repairStatus,
+            key: const ValueKey('repair_feedback'),
+            style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary),
+          ),
         ],
       ),
     );
+  }
+
+  Offset? _canvasToNorm(Offset local, Size size, double aspect) {
+    final canvasAspect = size.width / size.height;
+    double w, h;
+    if (canvasAspect > aspect) {
+      h = size.height;
+      w = h * aspect;
+    } else {
+      w = size.width;
+      h = w / aspect;
+    }
+    final left = (size.width - w) / 2;
+    final top = (size.height - h) / 2;
+    final fx = (local.dx - left) / w;
+    final fy = (local.dy - top) / h;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+    final rx = (_activeRegion['x'] as num?)?.toDouble() ?? 0.0;
+    final ry = (_activeRegion['y'] as num?)?.toDouble() ?? 0.0;
+    final rw = (_activeRegion['w'] as num?)?.toDouble() ?? 1.0;
+    final rh = (_activeRegion['h'] as num?)?.toDouble() ?? 1.0;
+    return Offset(rx + fx * rw, ry + fy * rh);
+  }
+
+  void _beginRepairStroke(Offset local, Size size, double aspect) {
+    final p = _canvasToNorm(local, size, aspect);
+    if (p == null) return;
+    setState(() => _activeStrokePts
+        .add(PortraitStrokePoint(x: p.dx, y: p.dy)));
+  }
+
+  void _extendRepairStroke(Offset local, Size size, double aspect) {
+    final p = _canvasToNorm(local, size, aspect);
+    if (p == null || _activeStrokePts.isEmpty) return;
+    setState(() => _activeStrokePts
+        .add(PortraitStrokePoint(x: p.dx, y: p.dy)));
+  }
+
+  void _endRepairStroke() {
+    if (_activeStrokePts.isEmpty) return;
+    final stroke = PortraitMaskStroke(
+      points: List<PortraitStrokePoint>.from(_activeStrokePts),
+      radius: _repairBrushRadius,
+      hardness: 0.85,
+    );
+    setState(() {
+      _repairDraft = [..._repairDraft, stroke];
+      _activeStrokePts.clear();
+    });
+  }
+
+  Future<void> _refreshBeforeOnly(String sessionId, int epoch) async {
+    try {
+      final raw = await _client.generatePreview(
+        sessionId: sessionId,
+        revision: _revisionSeq,
+        maxEdge: 1280,
+        includeRepairs: false,
+      );
+      final img = await _decodeRgba(raw.rgba, raw.width, raw.height);
+      if (!mounted || epoch != _sessionEpoch) {
+        img.dispose();
+        return;
+      }
+      final old = _originalImage;
+      setState(() {
+        _originalImage = img;
+        _beforeCropImage = null;
+      });
+      old?.dispose();
+      await _updateBeforeCrop();
+    } catch (_) {}
+  }
+
+  Future<void> _runRepair(String op) async {
+    final sid = _activeSessionId;
+    if (sid == null || _repairRunning) return;
+    final epoch = _sessionEpoch;
+    final tool = _repairTool;
+    final draft = List<PortraitMaskStroke>.from(_repairDraft);
+    setState(() {
+      _repairRunning = true;
+      _repairStatus = op == 'apply'
+          ? (tool == 'patch' ? '正在执行经典 Patch 修补…' : '正在执行 LaMa 512 ROI 消除…')
+          : '正在更新非破坏修复图层…';
+    });
+    try {
+      final res = await _client.applyRepair(
+        sessionId: sid,
+        tool: tool,
+        op: op,
+        strokes: op == 'apply' ? [for (final s in draft) s.toJson()] : null,
+        dx: _patchDx.round(),
+        dy: _patchDy.round(),
+      );
+      if (!mounted || epoch != _sessionEpoch) return;
+      final layersRaw = res['repairLayers'] as List? ?? const [];
+      final layers = [
+        for (final e in layersRaw)
+          if (e is Map) PortraitRepairLayer.fromJson(Map<String, dynamic>.from(e))
+      ];
+      final rev = (res['revision'] as num?)?.toInt() ?? (_revisionSeq + 1);
+      _revisionSeq = rev > _revisionSeq ? rev : _revisionSeq + 1;
+      final targetKey = tool == 'patch' ? 'patch' : 'heal';
+      final next = _edit.copyWith(
+        repairLayers: layers,
+        revision: _revisionSeq,
+        masks: {..._edit.masks, targetKey: const <PortraitMaskStroke>[]},
+      );
+      final fb = res['gpuOomFallback'] == true ? ' · GPU_OOM_FALLBACK→CPU' : '';
+      setState(() {
+        _edit = next;
+        _history.push(next);
+        if (op == 'apply') _repairDraft = const [];
+        _repairRunning = false;
+        _repairStatus =
+            '完成 · ${res['usedDevice'] ?? 'cpu'} · 层 ${layers.length} · 掩码外 diff=${res['outsideMaskMaxAbsDiff']}$fb';
+        _statusText = _repairStatus;
+      });
+      final path = _currentPhoto;
+      if (path != null) {
+        _editCache[path] = next;
+        unawaited(_store.save(path, next, sourceSha256: _sourceSha256));
+      }
+      await _refreshBeforeOnly(sid, epoch);
+      if (mounted && epoch == _sessionEpoch) _requestPreview(immediate: true);
+    } on PortraitEngineException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _repairRunning = false;
+        _repairStatus = e.code == 'MODEL_MISSING'
+            ? 'LaMa 模型缺失：请放入 lama_fp32.onnx 并通过 manifest 校验 (${e.code})'
+            : '修复失败：${e.code} ${e.message}';
+        _statusText = _repairStatus;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _repairRunning = false;
+        _repairStatus = '修复失败：$e';
+      });
+    }
   }
 
   Widget _buildModuleSection({
@@ -2337,6 +2668,44 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       ),
     );
   }
+}
+
+class _RepairDraftPainter extends CustomPainter {
+  _RepairDraftPainter({required this.strokes, required this.region, required this.imageAspect});
+  final List<PortraitMaskStroke> strokes;
+  final Map<String, dynamic> region;
+  final double imageAspect;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final canvasAspect = size.width / size.height;
+    double w, h;
+    if (canvasAspect > imageAspect) { h = size.height; w = h * imageAspect; }
+    else { w = size.width; h = w / imageAspect; }
+    final left = (size.width - w) / 2;
+    final top = (size.height - h) / 2;
+    final rx = (region['x'] as num?)?.toDouble() ?? 0.0;
+    final ry = (region['y'] as num?)?.toDouble() ?? 0.0;
+    final rw = (region['w'] as num?)?.toDouble() ?? 1.0;
+    final rh = (region['h'] as num?)?.toDouble() ?? 1.0;
+    final paint = Paint()
+      ..color = const Color(0xCC2DD4BF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0;
+    final fill = Paint()..color = const Color(0x442DD4BF);
+    for (final s in strokes) {
+      for (final p in s.points) {
+        final lx = ((p.x - rx) / rw) * w + left;
+        final ly = ((p.y - ry) / rh) * h + top;
+        final r = s.radius * w;
+        canvas.drawCircle(Offset(lx, ly), r, fill);
+        canvas.drawCircle(Offset(lx, ly), r, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RepairDraftPainter oldDelegate) => true;
 }
 
 class _FaceBoxesPainter extends CustomPainter {

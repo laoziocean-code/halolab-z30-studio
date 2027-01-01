@@ -116,6 +116,43 @@ class _FakePortraitClient extends PortraitEngineClient {
     return b;
   }
 
+  List<Map<String, dynamic>> fakeRepairLayers = [];
+  final List<Map<String, dynamic>> repairCalls = [];
+
+  @override
+  Future<Map<String, dynamic>> applyRepair({
+    required String sessionId,
+    String tool = 'remove',
+    String op = 'apply',
+    List<Map<String, dynamic>>? strokes,
+    int dx = 0,
+    int dy = 0,
+    List<Map<String, dynamic>>? layers,
+    bool includeRgba = false,
+  }) async {
+    repairCalls.add({'tool': tool, 'op': op, 'dx': dx, 'dy': dy, 'strokes': strokes});
+    if (op == 'apply') {
+      fakeRepairLayers = [
+        ...fakeRepairLayers,
+        {'tool': tool, 'strokes': strokes ?? const [], 'dx': dx, 'dy': dy},
+      ];
+    } else if (op == 'undo' && fakeRepairLayers.isNotEmpty) {
+      fakeRepairLayers = fakeRepairLayers.sublist(0, fakeRepairLayers.length - 1);
+    } else if (op == 'clear') {
+      fakeRepairLayers = [
+        for (final l in fakeRepairLayers)
+          if (l['tool'] != tool) l
+      ];
+    }
+    return {
+      'revision': 20 + fakeRepairLayers.length,
+      'repairLayers': fakeRepairLayers,
+      'outsideMaskMaxAbsDiff': 0,
+      'usedDevice': 'cpu',
+      'layerCount': fakeRepairLayers.length,
+    };
+  }
+
   @override
   Future<PortraitRgbaFrame> generatePreview({
     required String sessionId,
@@ -123,6 +160,7 @@ class _FakePortraitClient extends PortraitEngineClient {
     int maxEdge = 2048,
     Map<String, dynamic>? region,
     bool includeMaskOverlay = false,
+    bool includeRepairs = true,
     String? jobId,
     String? mockFault,
     int? mockDelayMs,
@@ -272,10 +310,12 @@ void main() {
     expect(fake.maskCalls.any((m) => m['op'] == 'replace'), isTrue);
     final controlsList = find.byType(Scrollable).last;
     await tester.scrollUntilVisible(
-        find.textContaining('LaMa/MI-GAN 消除画笔'), 400,
+        find.text('局部修复 Remove / Patch'), 400,
         scrollable: controlsList);
     await tester.pump();
-    expect(find.textContaining('LaMa/MI-GAN 消除画笔'), findsOneWidget);
+    expect(find.text('局部修复 Remove / Patch'), findsOneWidget);
+    expect(find.text('消除画笔 Remove'), findsOneWidget);
+    expect(find.text('修补 Patch'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('预设 / 复制粘贴 / 批处理'), -300, scrollable: controlsList);
     expect(find.text('预设 / 复制粘贴 / 批处理'), findsOneWidget);
     expect(find.text('自然清透'), findsOneWidget);
@@ -453,6 +493,80 @@ void main() {
     await tester.tap(pasteBtn, warnIfMissed: false);
     await _pumpReal(tester, 200);
     expect(fake.lastParams?['shape'], isNotNull);
+    state.dispose();
+  });
+
+  testWidgets('M3b Remove/Patch panel unlocks and applies, undoes and clears repair layers', (tester) async {
+    tester.view.physicalSize = const Size(1500, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final fake = _FakePortraitClient();
+    final state = StudioState();
+    final dir = await tester.runAsync(() => Directory.systemTemp.createTemp('portrait_m3b_ui_'));
+    addTearDown(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      try {
+        if (dir != null && await dir.exists()) await dir.delete(recursive: true);
+      } catch (_) {}
+    });
+    state.sendPhotosToPortraitDarkroom(const [r'D:\Photos\m3b.jpg']);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: PortraitDarkroomPage(
+            state: state,
+            client: fake,
+            sidecarStore: PortraitSidecarStore(baseDir: dir),
+          ),
+        ),
+      ));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    });
+    await tester.pump();
+
+    final controlsList = find.byType(Scrollable).last;
+    await tester.scrollUntilVisible(find.text('局部修复 Remove / Patch'), 400, scrollable: controlsList);
+    await tester.pump();
+    expect(find.text('消除画笔 Remove'), findsOneWidget);
+    expect(find.text('修补 Patch'), findsOneWidget);
+
+    // Switch to Patch, add quick dot, apply.
+    await tester.tap(find.byKey(const ValueKey('repair_tool_patch')), warnIfMissed: false);
+    await tester.pump();
+    expect(find.textContaining('经典 Patch：零模型零显存'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('repair_quick_dot')), warnIfMissed: false);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('repair_apply')), warnIfMissed: false);
+    await _pumpReal(tester, 250);
+    expect(fake.repairCalls.length, 1);
+    expect(fake.repairCalls.first['tool'], 'patch');
+    expect(fake.repairCalls.first['op'], 'apply');
+    expect((fake.repairCalls.first['strokes'] as List).length, 1);
+
+    // Undo the patch layer.
+    await tester.ensureVisible(find.byKey(const ValueKey('repair_undo')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('repair_undo')), warnIfMissed: false);
+    await _pumpReal(tester, 250);
+    expect(fake.repairCalls.last['op'], 'undo');
+    expect(fake.fakeRepairLayers, isEmpty);
+
+    // Switch to Remove and apply two strokes then clear.
+    await tester.tap(find.byKey(const ValueKey('repair_tool_remove')), warnIfMissed: false);
+    await tester.pump();
+    expect(find.textContaining('LaMa'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('repair_quick_dot')), warnIfMissed: false);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('repair_apply')), warnIfMissed: false);
+    await _pumpReal(tester, 250);
+    expect(fake.repairCalls.last['tool'], 'remove');
+    expect(fake.fakeRepairLayers.length, 1);
+    await tester.tap(find.byKey(const ValueKey('repair_clear')), warnIfMissed: false);
+    await _pumpReal(tester, 250);
+    expect(fake.repairCalls.last['op'], 'clear');
+    expect(fake.fakeRepairLayers, isEmpty);
+
     state.dispose();
   });
 }

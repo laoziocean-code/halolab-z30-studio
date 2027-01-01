@@ -213,8 +213,12 @@ PortraitEditState pastePortraitParams(
     'revision': target.revision + 1,
     'params': merged,
   });
-  // Preserve local brush masks on the destination photo.
-  return next.copyWith(masks: target.masks, selectedFaceId: includeFaceParams ? next.selectedFaceId : null);
+  // Preserve local brush masks and non-destructive repair layers on the destination photo.
+  return next.copyWith(
+    masks: target.masks,
+    repairLayers: target.repairLayers,
+    selectedFaceId: includeFaceParams ? next.selectedFaceId : null,
+  );
 }
 
 enum PortraitBatchStatus { pending, running, success, failed, cancelled }
@@ -300,6 +304,65 @@ class PortraitBatchQueue {
     }
     return items;
   }
+}
+
+/// M3b 局部修复工作流纯函数助手（用于状态管理与单测）。
+List<PortraitRepairLayer> appendPortraitRepairLayer(
+  List<PortraitRepairLayer> current,
+  PortraitRepairLayer layer,
+) =>
+    <PortraitRepairLayer>[...current, layer];
+
+List<PortraitRepairLayer> undoPortraitRepairLayer(
+  List<PortraitRepairLayer> current, {
+  String? tool,
+}) {
+  if (current.isEmpty) return const [];
+  final next = List<PortraitRepairLayer>.from(current);
+  final idx = tool == null
+      ? next.length - 1
+      : next.lastIndexWhere((l) => l.tool == tool);
+  if (idx >= 0) next.removeAt(idx);
+  return next;
+}
+
+List<PortraitRepairLayer> clearPortraitRepairLayers(
+  List<PortraitRepairLayer> current, {
+  String? tool,
+}) {
+  if (tool == null) return const [];
+  return [for (final l in current) if (l.tool != tool) l];
+}
+
+/// 从 capabilities.models 或 verifyModels.models 解析 LaMa 状态。
+Map<String, dynamic> lamaModelReadiness(
+  List<Map<String, dynamic>> models, {
+  String modelsDir = r'E:\HaloLabModels\portrait',
+}) {
+  for (final m in models) {
+    final id = (m['id'] ?? '').toString();
+    if (id == 'lama_inpaint' || id == 'lama') {
+      final st = (m['status'] ?? '').toString();
+      final ok = st == 'ready' || st == 'ok' || st == 'mock_ready';
+      final path = (m['path'] as String?) ?? '$modelsDir\\lama_fp32.onnx';
+      return {
+        'ready': ok,
+        'status': st,
+        'path': path,
+        'loaded': m['loaded'] == true,
+        'label': ok
+            ? 'LaMa 模型已就绪 · $path（首次消除懒加载 · Apache-2.0）'
+            : 'LaMa 未就绪：请将 lama_fp32.onnx 放入 $modelsDir 并通过 manifest.json 校验',
+      };
+    }
+  }
+  return {
+    'ready': false,
+    'status': 'missing',
+    'path': '$modelsDir\\lama_fp32.onnx',
+    'loaded': false,
+    'label': 'LaMa 未就绪：请将 lama_fp32.onnx 放入 $modelsDir 并通过 manifest.json 校验',
+  };
 }
 
 String defaultPortraitBatchOutputPath(String sourcePath, String format) {

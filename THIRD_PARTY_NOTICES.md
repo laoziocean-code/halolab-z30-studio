@@ -26,6 +26,17 @@ HaloLab Z30 Studio is an independent companion workbench licensed under the MIT 
 - Source: `https://github.com/idealo/image-quality-assessment` (ONNX export: `https://huggingface.co/cromsc/nima-mobilenet-aesthetic`)
 - License: Apache License 2.0. Used via local ONNX Runtime for offline aesthetic score pre-screening (AVA 1..10 distribution).
 
+### LaMa Inpainting (`lama_fp32.onnx`, Apache-2.0) and Places2 Attribution (CC BY 4.0)
+- Model source: `https://huggingface.co/Carve/LaMa-ONNX` (`lama_fp32.onnx`, fixed 512×512 input, opset 17), a port of big-LaMa (`https://github.com/advimman/lama`, export implementation `https://github.com/Carve-Photos/lama`).
+- License: Apache License 2.0 (`license: apache-2.0` on the model card; original LaMa repository LICENSE). SHA-256 `1FAEF5301D78DB7DDA502FE59966957EC4B79DD64E16F03ED96913C7A4EB68D6`, size 208,044,816 bytes.
+- Training dataset attribution: **Places2** dataset, MIT CSAIL (`http://places2.csail.mit.edu/`), attributed under **Creative Commons Attribution 4.0 International (CC BY 4.0)** (`https://creativecommons.org/licenses/by/4.0/`).
+- Local deployment: placed by the user at `E:\HaloLabModels\portrait\lama_fp32.onnx` (`required: false` in `manifest.json`); weights are never committed to git. Loaded lazily on first Remove execution only; classic Patch never loads it.
+- MI-GAN note: although Picsart's MI-GAN code repository is MIT, its official README states pretrained weights are excluded from MIT and restricted by NVIDIA StyleGAN2 (research/evaluation non-commercial) and Co-Mod-GAN terms. HaloLab therefore does not bundle or use MI-GAN weights and selects LaMa (Apache-2.0) for commercial-compatible MIT distribution.
+
+### Rayon (`rayon` 1.12.0, MIT OR Apache-2.0)
+- Source: `https://github.com/rayon-rs/rayon` (`Cargo.lock` records `rayon 1.12.0` and `rayon-core 1.13.0`).
+- License: dual-licensed MIT or Apache-2.0. Used for bounded parallel portrait band rendering and TIFF strip compression (maximum 4 in-flight strips, ordered atomic output).
+
 ### Microsoft ONNX Runtime (`onnxruntime.dll`, MIT)
 - Source: `https://github.com/microsoft/onnxruntime`
 - License: MIT License. Dynamically loaded C runtime for offline model inference.

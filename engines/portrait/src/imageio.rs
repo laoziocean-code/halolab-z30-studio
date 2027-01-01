@@ -1219,6 +1219,126 @@ where
     res
 }
 
+/// Parallel-band variant of `write_tiff16_strips_atomic`: renders and zlib-compresses
+/// up to `max_in_flight` (clamped to 1..=4) bands concurrently via rayon, then writes
+/// compressed strips strictly in band order so strip offsets/byte counts stay exact.
+pub fn write_tiff16_strips_parallel<F>(
+    final_path: &Path,
+    w: u32,
+    h: u32,
+    rows_per_strip: u32,
+    compression: &str,
+    exif: &[u8],
+    icc: &[u8],
+    max_in_flight: usize,
+    render_band: F,
+) -> Result<u64, String>
+where
+    F: Fn(u32, u32) -> Result<Vec<u16>, String> + Sync,
+{
+    use rayon::prelude::*;
+    if w == 0 || h == 0 { return Err("empty image dimensions for TIFF".to_string()); }
+    let rps = rows_per_strip.clamp(16, h).max(1);
+    let in_flight = max_in_flight.clamp(1, 4);
+    let use_deflate = !compression.eq_ignore_ascii_case("none");
+    let dir = final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| format!("Failed to create dir {}: {e}", dir.display()))?;
+    let stem = final_path.file_stem().and_then(|s| s.to_str()).unwrap_or("export");
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{stem}.tmp-{}-{seq}.tif", std::process::id()));
+
+    let res = (|| -> Result<u64, String> {
+        let n_strips = (h + rps - 1) / rps;
+        let mut ifd0_specs = tiff_base_specs(w, h, use_deflate, 0, rps, icc, false);
+        debug_assert_eq!(ifd0_specs.iter().find(|t| t.tag == 273).map(|t| t.count).unwrap_or(0), n_strips);
+
+        let mut exif_ifd0 = Vec::new();
+        let mut exif_sub = Vec::new();
+        if exif.starts_with(b"Exif\x00\x00") {
+            let (i0, sub) = parse_tiff_exif_tags(&exif[6..]);
+            exif_ifd0 = i0;
+            exif_sub = sub;
+        }
+        if !exif_ifd0.is_empty() || !exif_sub.is_empty() {
+            exif_ifd0.retain(|t| t.tag != EXIF_ORIENTATION_TAG);
+            exif_ifd0.push(short_exif_tag(EXIF_ORIENTATION_TAG, 1));
+            ifd0_specs.extend(exif_ifd0);
+        }
+        let has_sub = !exif_sub.is_empty();
+        let layout = build_tiff_ifd_layout(&ifd0_specs, &exif_sub, 8);
+
+        let mut so_array_off: Option<u64> = None;
+        let mut bc_array_off: Option<u64> = None;
+        for (idx, e) in layout.ifd0_entries.iter().enumerate() {
+            if e.tag == 273 || e.tag == 279 {
+                let off = if e.extra.is_empty() { (layout.ifd0_off + 2 + idx * 12 + 8) as u64 } else { u32::from_le_bytes(e.value) as u64 };
+                if e.tag == 273 { so_array_off = Some(off); } else { bc_array_off = Some(off); }
+            }
+        }
+        let so_pos = so_array_off.ok_or_else(|| "missing StripOffsets entry".to_string())?;
+        let bc_pos = bc_array_off.ok_or_else(|| "missing StripByteCounts entry".to_string())?;
+
+        let file = fs::File::create(&tmp).map_err(|e| format!("Failed to create temp TIFF: {e}"))?;
+        let mut writer = std::io::BufWriter::new(file);
+        let mut header_and_ifd = Vec::with_capacity(layout.end_off);
+        header_and_ifd.extend_from_slice(b"II\x2a\x00\x08\x00\x00\x00");
+        append_tiff_ifds_and_blocks(&mut header_and_ifd, &layout, has_sub);
+        writer.write_all(&header_and_ifd).map_err(|e| format!("TIFF header write failed: {e}"))?;
+
+        let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(n_strips as usize);
+        let mut y0 = 0u32;
+        while y0 < h { let y1 = (y0 + rps).min(h); ranges.push((y0, y1)); y0 = y1; }
+
+        let mut offsets: Vec<u32> = Vec::with_capacity(n_strips as usize);
+        let mut counts: Vec<u32> = Vec::with_capacity(n_strips as usize);
+        let mut cur_off: u64 = layout.end_off as u64;
+
+        for group in ranges.chunks(in_flight) {
+            let encoded: Vec<Vec<u8>> = group.par_iter().map(|&(gy0, gy1)| -> Result<Vec<u8>, String> {
+                let band_u16 = render_band(gy0, gy1)?;
+                let expected_len = ((gy1 - gy0) as usize) * (w as usize) * 3;
+                if band_u16.len() != expected_len {
+                    return Err(format!("band returned {} u16 values, expected {expected_len}", band_u16.len()));
+                }
+                let mut raw_bytes = Vec::with_capacity(band_u16.len() * 2);
+                for &v in &band_u16 { raw_bytes.extend_from_slice(&v.to_le_bytes()); }
+                if use_deflate {
+                    let mut enc = libflate::zlib::Encoder::new(Vec::new()).map_err(|e| format!("zlib init: {e}"))?;
+                    enc.write_all(&raw_bytes).map_err(|e| format!("zlib write: {e}"))?;
+                    enc.finish().into_result().map_err(|e| format!("zlib finish: {e}"))
+                } else { Ok(raw_bytes) }
+            }).collect::<Result<Vec<Vec<u8>>, String>>()?;
+            for comp in encoded {
+                writer.write_all(&comp).map_err(|e| format!("strip write: {e}"))?;
+                offsets.push(cur_off as u32);
+                counts.push(comp.len() as u32);
+                cur_off += comp.len() as u64;
+            }
+        }
+        writer.flush().map_err(|e| format!("TIFF flush failed: {e}"))?;
+        drop(writer);
+
+        let mut f = fs::OpenOptions::new().read(true).write(true).open(&tmp)
+            .map_err(|e| format!("reopen temp TIFF failed: {e}"))?;
+        let mut arr_bytes = Vec::with_capacity(offsets.len() * 4);
+        for &v in &offsets { arr_bytes.extend_from_slice(&v.to_le_bytes()); }
+        f.seek(SeekFrom::Start(so_pos)).map_err(|e| e.to_string())?;
+        f.write_all(&arr_bytes).map_err(|e| format!("patch StripOffsets failed: {e}"))?;
+        arr_bytes.clear();
+        for &v in &counts { arr_bytes.extend_from_slice(&v.to_le_bytes()); }
+        f.seek(SeekFrom::Start(bc_pos)).map_err(|e| e.to_string())?;
+        f.write_all(&arr_bytes).map_err(|e| format!("patch StripByteCounts failed: {e}"))?;
+        f.sync_all().map_err(|e| format!("sync TIFF failed: {e}"))?;
+        drop(f);
+
+        fs::rename(&tmp, final_path).map_err(|e| format!("Atomic rename failed: {e}"))?;
+        fs::metadata(final_path).map(|m| m.len()).map_err(|e| e.to_string())
+    })();
+
+    if res.is_err() { let _ = fs::remove_file(&tmp); }
+    res
+}
+
 // ── PNG 8-bit RGB encode ────────────────────────────────────────────────────
 
 pub fn build_png(rgb: &RgbImage) -> Vec<u8> {
@@ -1314,6 +1434,28 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn parallel_tiff_strips_match_serial_bytes_and_roundtrip() {
+        let (w, h) = (256u32, 500u32);
+        let raw: Vec<u16> = (0..w * h * 3).map(|i| (i % 65535) as u16).collect();
+        let dir = std::env::temp_dir().join(format!("halolab_par_tiff_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = dir.join("serial.tif");
+        let p2 = dir.join("parallel.tif");
+        write_tiff16_strips_atomic(&p1, w, h, 64, "deflate", &[], &[], |y0, y1, out| {
+            let s = (y0 as usize) * w as usize * 3;
+            let e = (y1 as usize) * w as usize * 3;
+            out.clear(); out.extend_from_slice(&raw[s..e]); Ok(())
+        }).unwrap();
+        write_tiff16_strips_parallel(&p2, w, h, 64, "deflate", &[], &[], 4, |y0, y1| {
+            let s = (y0 as usize) * w as usize * 3;
+            let e = (y1 as usize) * w as usize * 3;
+            Ok(raw[s..e].to_vec())
+        }).unwrap();
+        assert_eq!(std::fs::read(&p1).unwrap(), std::fs::read(&p2).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

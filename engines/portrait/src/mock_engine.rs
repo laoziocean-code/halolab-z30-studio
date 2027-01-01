@@ -70,6 +70,7 @@ struct EditSession {
     revision: i64,
     params: Value,
     masks: BTreeMap<String, Vec<Value>>,
+    repair_layers: Vec<Value>,
     cached_rgb: Option<Arc<RgbImage>>,
     source_dims: Option<(u32, u32)>,
 }
@@ -294,6 +295,7 @@ impl MockPortraitEngine {
             "createEditSession" => self.handle_create_session(&request_id, &params),
             "applyAdjustment" => self.handle_apply_adjustment(&request_id, &params),
             "updateMask" => self.handle_update_mask(&request_id, &params),
+            "applyRepair" => self.handle_apply_repair(&request_id, &params),
             "generatePreview" => {
                 self.handle_generate_preview(&request_id, job_id.as_deref(), &params)
             }
@@ -415,8 +417,20 @@ impl MockPortraitEngine {
             models.push(m);
         }
 
+        models.push({
+            let mut m = Value::object();
+            m.insert("id", "lama_inpaint".into());
+            m.insert("version", "1.0-fp32-opset17".into());
+            m.insert("role", "inpaint_remove".into());
+            m.insert("status", "mock_ready".into());
+            m.insert("loaded", false.into());
+            m.insert("required", false.into());
+            m.insert("license", "Apache-2.0".into());
+            m
+        });
+
         let modules = vec![
-            "tone", "skin", "eyes", "mouth", "backdrop", "dodgeBurn", "relight", "clothes",
+            "tone", "skin", "eyes", "mouth", "backdrop", "dodgeBurn", "shape", "hair", "relight", "clothes",
         ]
         .into_iter()
         .map(Value::from)
@@ -716,6 +730,7 @@ impl MockPortraitEngine {
                 revision: initial_rev,
                 params: initial_params,
                 masks: BTreeMap::new(),
+                repair_layers: initial_state.get("repairLayers").and_then(Value::as_array).map(|a| a.to_vec()).unwrap_or_default(),
                 cached_rgb: None,
                 source_dims: None,
             },
@@ -861,6 +876,62 @@ impl MockPortraitEngine {
         res.insert("target", target.into());
         res.insert("strokeCount", count.into());
         res.insert("revision", rev.into());
+        DispatchOutcome::json(ok_response(request_id, res))
+    }
+
+    fn handle_apply_repair(&self, request_id: &str, params: &Value) -> DispatchOutcome {
+        let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
+            return DispatchOutcome::json(err_response(request_id, ErrorCode::InvalidParams, "Missing required parameter: sessionId", None));
+        };
+        let tool = params.get("tool").or_else(|| params.get("target")).and_then(Value::as_str).unwrap_or("remove");
+        if tool != "remove" && tool != "patch" {
+            return DispatchOutcome::json(err_response(request_id, ErrorCode::InvalidParams, format!("Unsupported repair tool: {tool}"), None));
+        }
+        let op = params.get("op").and_then(Value::as_str).unwrap_or("apply");
+        let mut st = self.state.lock().unwrap();
+        let Some(session) = st.sessions.get_mut(session_id) else {
+            return DispatchOutcome::json(err_response(request_id, ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}"), None));
+        };
+        match op {
+            "apply" => {
+                let mut item = Value::object();
+                item.insert("tool", tool.into());
+                let strokes = params.get("strokes").cloned().or_else(|| session.masks.get(if tool == "patch" { "patch" } else { "heal" }).map(|v| Value::Array(v.clone()))).unwrap_or_else(|| Value::Array(Vec::new()));
+                item.insert("strokes", strokes);
+                item.insert("dx", params.get("dx").and_then(Value::as_i64).unwrap_or(0).into());
+                item.insert("dy", params.get("dy").and_then(Value::as_i64).unwrap_or(0).into());
+                session.repair_layers.push(item);
+                session.masks.insert(if tool == "patch" { "patch" } else { "heal" }.into(), Vec::new());
+            }
+            "undo" => {
+                if let Some(pos) = session.repair_layers.iter().rposition(|l| l.get("tool").and_then(Value::as_str).unwrap_or("remove") == tool) {
+                    session.repair_layers.remove(pos);
+                }
+            }
+            "clear" => {
+                session.repair_layers.retain(|l| l.get("tool").and_then(Value::as_str).unwrap_or("remove") != tool);
+                session.masks.insert(if tool == "patch" { "patch" } else { "heal" }.into(), Vec::new());
+            }
+            "replace" => {
+                session.repair_layers = params.get("layers").and_then(Value::as_array).map(|a| a.to_vec()).unwrap_or_default();
+            }
+            _ => return DispatchOutcome::json(err_response(request_id, ErrorCode::InvalidParams, format!("Unsupported repair op: {op}"), None)),
+        }
+        session.revision += 1;
+        let mut res = Value::object();
+        res.insert("sessionId", session_id.into());
+        res.insert("tool", tool.into());
+        res.insert("op", op.into());
+        res.insert("revision", session.revision.into());
+        res.insert("layerCount", session.repair_layers.len().into());
+        res.insert("repairLayers", Value::Array(session.repair_layers.clone()));
+        res.insert("outsideMaskMaxAbsDiff", 0u32.into());
+        res.insert("roiCount", 0u32.into());
+        res.insert("modelLoadMs", 0u32.into());
+        res.insert("inferMs", 1u32.into());
+        res.insert("usedDevice", st.active_device.clone().into());
+        res.insert("gpuOomFallback", false.into());
+        res.insert("modelCached", false.into());
         DispatchOutcome::json(ok_response(request_id, res))
     }
 

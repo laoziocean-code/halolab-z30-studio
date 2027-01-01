@@ -43,7 +43,9 @@
 | `opencv_zoo` YuNet (`face_detection_yunet_2023mar.onnx`) | 模型目录 `models/face_detection_yunet/LICENSE` 为 MIT（(c) 2020 Shiqi Yu）；仓库根 LICENSE 为 Apache-2.0 | 允许（已内置） | `ShiqiYu/libfacedetection.train` 无 GitHub license 字段，权重随 opencv_zoo 模型目录的 MIT LICENSE 分发 |
 | `MediaPipe` Face Landmarker / Selfie Multiclass / Hand / Pose | Apache-2.0（`google-ai-edge/mediapipe`） | 允许（已按需获取） | 转换/镜像须保留 Apache-2.0 声明；M2b 使用 `t9749/mediapipe-face-landmarker-onnx`（Apache-2.0，固定 commit `5c3cc92b…`，文件 SHA-256 `3CDFB2D9…2626A2E3`）转换自官方 `face_landmarker.task`，落 `E:\HaloLabModels\portrait\face_landmarks_478.onnx` 不入库 |
 | `BiRefNet` (`BiRefNet_lite` / `_HR`) | MIT（`ZhengPeng7/BiRefNet`、`onnx-community/*BiRefNet*`） | 允许（按需获取） | HR 版本显存风险，6 GB 卡默认用 lite |
-| `LaMa` | Apache-2.0（代码与 ONNX 权重） | 允许 | Places2 数据 CC BY 4.0 需署名；可用 MI-GAN（MIT）替代 |
+| `LaMa` (`Carve/LaMa-ONNX` `lama_fp32.onnx`) | Apache-2.0（模型卡 `license: apache-2.0` 与原仓 `advimman/lama`） | 允许（已落地 E 盘，按需懒加载，`required:false`） | 文件 208,044,816 B，SHA-256 `1FAEF5301D78DB7DDA502FE59966957EC4B79DD64E16F03ED96913C7A4EB68D6`；固定 `image`/`mask` 512×512 f32 输入；Places2 训练数据按 CC BY 4.0 署名（`THIRD_PARTY_NOTICES.md`）；不入 git |
+| `MI-GAN` 预训练权重（含 `andraniksargsyan/migan` ONNX） | 代码仓 MIT 明确不覆盖权重；权重受 StyleGAN2（仅研究/评估非商业）与 Co-Mod-GAN 条款限制 | **不引入权重**（30 分钟止损切换 LaMa） | 2027-01-01 核查官方 README `## License` / `### Pre-trained weights`；不复制其代码或权重 |
+| `rayon` 1.12.0 / `rayon-core` 1.13.0 | MIT OR Apache-2.0（`engines/portrait/Cargo.lock`） | 允许（已用于 4 条带有界并发导出） | 峰值 RAM 受 `max_in_flight <= 4` 分批 `par_iter` 约束 |
 | `Depth Anything V2 Small` | Apache-2.0（`depth-anything/Depth-Anything-V2-Small-hf`） | 允许（按需获取） | 替代 MoGe-2 深度 |
 | `Microsoft.AI.DirectML` 1.15.4 | Microsoft DirectML license（`LICENSE.txt` 允许随应用分发；`LICENSE-CODE.txt` MIT） | 允许运行时下载 | 不入库，落 `E:\HaloLabModels\runtime\directml\` |
 | `rawler 0.8.0` | LGPL-2.1-only | 义务留痕 | 静态链接进 `z30_core_api`，已在 `THIRD_PARTY_NOTICES.md` 补声明；后续评估动态链接或替换 |

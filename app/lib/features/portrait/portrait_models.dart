@@ -66,6 +66,41 @@ class PortraitMaskStroke {
   }
 }
 
+/// M3b 非破坏局部修复图层（Remove / Patch），随 `.portrait.json` 顶层持久化。
+class PortraitRepairLayer {
+  const PortraitRepairLayer({
+    required this.tool,
+    required this.strokes,
+    this.dx = 0,
+    this.dy = 0,
+  });
+
+  final String tool; // 'remove' | 'patch'
+  final List<PortraitMaskStroke> strokes;
+  final int dx;
+  final int dy;
+
+  Map<String, dynamic> toJson() => {
+        'tool': tool,
+        'strokes': [for (final s in strokes) s.toJson()],
+        'dx': dx,
+        'dy': dy,
+      };
+
+  factory PortraitRepairLayer.fromJson(Map<String, dynamic> json) {
+    final rawStrokes = (json['strokes'] as List? ?? const [])
+        .whereType<Map>()
+        .map((m) => PortraitMaskStroke.fromJson(Map<String, dynamic>.from(m)))
+        .toList();
+    return PortraitRepairLayer(
+      tool: (json['tool'] as String?) == 'patch' ? 'patch' : 'remove',
+      strokes: rawStrokes,
+      dx: ((json['dx'] as num?)?.toInt() ?? 0),
+      dy: ((json['dy'] as num?)?.toInt() ?? 0),
+    );
+  }
+}
+
 /// 人像暗房模块标识（对应协议标准模块开关）。
 class PortraitModuleIds {
   static const String tone = 'tone';
@@ -509,6 +544,7 @@ class PortraitEditState {
     this.opacity = 1.0,
     this.flipHorizontal = false,
     this.masks = const <String, List<PortraitMaskStroke>>{},
+    this.repairLayers = const <PortraitRepairLayer>[],
     this.faceParams = const <String, Map<String, dynamic>>{},
     this.selectedFaceId,
     this.subjectMatting = 'birefnet',
@@ -532,6 +568,7 @@ class PortraitEditState {
   final double opacity;
   final bool flipHorizontal;
   final Map<String, List<PortraitMaskStroke>> masks;
+  final List<PortraitRepairLayer> repairLayers;
   final Map<String, Map<String, dynamic>> faceParams;
   final String? selectedFaceId;
 
@@ -565,6 +602,7 @@ class PortraitEditState {
     double? opacity,
     bool? flipHorizontal,
     Map<String, List<PortraitMaskStroke>>? masks,
+    List<PortraitRepairLayer>? repairLayers,
     Map<String, Map<String, dynamic>>? faceParams,
     Object? selectedFaceId = _unset,
     String? subjectMatting,
@@ -586,6 +624,7 @@ class PortraitEditState {
         opacity: (opacity ?? this.opacity).clamp(0.0, 1.0),
         flipHorizontal: flipHorizontal ?? this.flipHorizontal,
         masks: masks ?? this.masks,
+        repairLayers: repairLayers ?? this.repairLayers,
         faceParams: faceParams ?? this.faceParams,
         selectedFaceId: identical(selectedFaceId, _unset)
             ? this.selectedFaceId
@@ -627,6 +666,8 @@ class PortraitEditState {
           for (final entry in masks.entries)
             entry.key: [for (final s in entry.value) s.toJson()],
         },
+        if (repairLayers.isNotEmpty)
+          'repairLayers': [for (final l in repairLayers) l.toJson()],
         'updatedAt': DateTime.now().toUtc().toIso8601String(),
       };
 
@@ -681,6 +722,11 @@ class PortraitEditState {
       opacity: ((params['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
       flipHorizontal: params['flipHorizontal'] == true,
       masks: masksMap,
+      repairLayers: [
+        for (final item in (json['repairLayers'] as List? ?? const []))
+          if (item is Map)
+            PortraitRepairLayer.fromJson(Map<String, dynamic>.from(item)),
+      ],
       faceParams: {
         if (params['faceParams'] is Map)
           for (final e in (params['faceParams'] as Map).entries)

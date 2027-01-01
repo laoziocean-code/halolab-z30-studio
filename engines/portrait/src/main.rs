@@ -1,6 +1,7 @@
 mod dsp;
 mod engine;
 mod features;
+mod heal;
 mod imageio;
 mod json;
 mod mock_engine;
@@ -84,7 +85,7 @@ fn main() {
             let guard = locked.lock().unwrap_or_else(|e| e.into_inner());
             guard.clone()
         };
-        let is_long = matches!(method.as_str(), "generatePreview" | "renderFullResolution" | "exportImage");
+        let is_long = matches!(method.as_str(), "generatePreview" | "renderFullResolution" | "exportImage" | "applyRepair");
         if is_long {
             let backend = selected.unwrap_or_else(|| default_backend(forced_mock, &mock, &real));
             let writer = stdout_writer.clone();

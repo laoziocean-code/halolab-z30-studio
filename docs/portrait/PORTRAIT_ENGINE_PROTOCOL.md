@@ -86,6 +86,7 @@
 | **`createEditSession`** | 会话 | 30 s | 参数：`sessionId`、`sourcePath`、`initialState`（从 `.portrait.json` 恢复的参数与画笔，允许为空）。支持按 `sessionId` 独立管理多图会话（LRU 释放非活跃像素缓存）。 |
 | **`applyAdjustment`** | 编辑 | 30 s | 参数：`sessionId`、`revision`、`params`（完整或增量 patch，含 Tone/Skin/Eyes/Mouth/Backdrop/DodgeBurn/Relight/Clothes 及 `disabled[]`/`opacity`）。仅更新状态并标记脏阶段，不立即强制全图渲染。 |
 | **`updateMask`** | 画笔/蒙版 | 30 s | 参数：`sessionId`、`target`（`subject`/`face`/`neck`/`body`/`clothes`/`dodgeBurn`/`heal`/`patch`）、`op`（`addStroke`/`undo`/`clear`/`replace`）、比例坐标 `[0,1]` 笔画（含 `radius`/`hardness`/`opacity`/`mode`）。 |
+| **`applyRepair`**（M3b） | 局部修复 | 300 s | 非破坏修复图层：`tool`（`remove`/`patch`）、`op`（`apply`/`undo`/`clear`/`replace`）、`strokes`、`dx`/`dy`、`layers`、`includeRgba`。`remove` 仅提取局部 ROI 缩放至 512×512 送懒加载 LaMa（Apache-2.0，`lama_fp32.onnx`，DirectML 内核/OOM 失败自动回退 CPU 并复用 CPU 会话），`patch` 零模型源偏移高频纹理克隆+目标低频泊松场融合+宽 smoothstep 羽化；修复足迹外 `outsideMaskMaxAbsDiff == 0`，不改写原图，图层持久化于 sidecar 顶层 `repairLayers`。`generatePreview.includeRepairs`（默认 true）控制是否叠加修复图层。 |
 | **`generatePreview`** | 预览 | 120 s | 参数：`sessionId`、`revision`、`maxEdge`（默认 `2048`）、可选 `region`（归一化视口 `{x,y,w,h}` 与 `scale` 用于 100% 局部细节渲染）、`includeMaskOverlay`（可选）。通过 **binary payload** 直返 `RGBA8` 帧及 `width`/`height`/`colorSpace`/`stageTimingsMs`。支持新 revision 抢占取消旧预览（返回 `SUPERSEDED`）。 |
 | **`renderFullResolution`** | 全分辨率 | 300 s | 参数：`sessionId`、`jobId`、`region`（可选裁剪框，用于 1:1 细节检查或校验）、`outputFormat`（`tempTiff`/`rgbaTile`）。返回临时文件路径或局部 tile payload。 |
 | **`exportImage`** | 导出 | 600 s | 参数：`sessionId`、`jobId`、`outputPath`（**禁等于源路径**）、`format`（`jpeg`/`tiff16`）、`quality`（JPEG 1–100）、`subsampling`（`444`/`420`）、`tiffCompression`（`none`/`deflate`）、`colorSpace`（`srgb`/`keep`）、`preserveExif`（默认 `true`）、`preserveIcc`（默认 `true`）。内部写 `.tmp` 后原子重命名。 |
@@ -152,3 +153,6 @@ sequenceDiagram
 
 - 采用 SemVer（`MAJOR.MINOR.PATCH`）：`MAJOR` 变更代表帧格式或必填字段破坏性修改；`MINOR` 允许新增可选方法与可选 JSON 字段（未知字段忽略）。
 - `.portrait.json` sidecar 独立维护 `schemaVersion: 1`，升级时提供确定性迁移函数，保证旧修图工程长期可打开。
+- M3b sidecar 顶层可选 `repairLayers: [{tool: 'remove'|'patch', strokes: [...], dx: int, dy: int}]`：仅记录局部修复笔画与源偏移，会话恢复时基于原始 `Arc<Rgb16Image>` 重放，不修改源文件。
+- `exportImage.parallelStrips`（默认 `true`）、`bandRows`（默认 `288`）与 `maxInFlight`（默认 `4`，限制 `1..=4`）使用 `rayon` 分批并发渲染并压缩条带，严格按条带索引顺序写入 TIFF 或拼接 JPEG 像素。
+- `applyRepair` 增量 `apply` 仅对当前已修复图层结果追加新图层计算；`undo`/`clear`/`replace` 或会话恢复时从原始 `Arc<Rgb16Image>` 确定性重放。

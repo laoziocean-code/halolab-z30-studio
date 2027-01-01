@@ -704,12 +704,45 @@ class PortraitEngineClient {
     return _resultMap(frame);
   }
 
+  Future<Map<String, dynamic>> applyRepair({
+    required String sessionId,
+    String tool = 'remove',
+    String op = 'apply',
+    List<Map<String, dynamic>>? strokes,
+    int dx = 0,
+    int dy = 0,
+    List<Map<String, dynamic>>? layers,
+    bool includeRgba = false,
+  }) async {
+    final frame = await callRaw(
+      'applyRepair',
+      {
+        'sessionId': sessionId,
+        'tool': tool,
+        'op': op,
+        if (strokes != null) 'strokes': strokes,
+        'dx': dx,
+        'dy': dy,
+        if (layers != null) 'layers': layers,
+        if (includeRgba) 'includeRgba': true,
+      },
+      jobId: nextJobId('repair'),
+      timeout: const Duration(seconds: 300),
+    );
+    final r = _resultMap(frame);
+    if (frame.payload.isNotEmpty) {
+      r['rgbaPayload'] = frame.payload;
+    }
+    return r;
+  }
+
   Future<PortraitRgbaFrame> generatePreview({
     required String sessionId,
     required int revision,
     int maxEdge = 2048,
     Map<String, dynamic>? region,
     bool includeMaskOverlay = false,
+    bool includeRepairs = true,
     String? jobId,
     String? mockFault,
     int? mockDelayMs,
@@ -722,6 +755,7 @@ class PortraitEngineClient {
         'maxEdge': maxEdge,
         if (region != null) 'region': region,
         if (includeMaskOverlay) 'includeMaskOverlay': true,
+        if (!includeRepairs) 'includeRepairs': false,
         if (mockFault != null) 'mockFault': mockFault,
         if (mockDelayMs != null) 'mockDelayMs': mockDelayMs,
       },
