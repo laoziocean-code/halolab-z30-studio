@@ -2,6 +2,10 @@
 //! Clean-room implementation: all model inference is restricted to local square
 //! ROIs resized to 512x512, and pixels outside the soft feather footprint are
 //! copied bit-exact from the source (max_abs_diff == 0).
+//! LaMa defaults to CPU (`usedDevice: "cpu"`) because ORT DirectML 1.24.4 fails on
+//! LaMa `MatMul_5` (HRESULT 0x80070057) and otherwise pays a failed-GPU-session cost
+//! before CPU fallback. Set `HALOLAB_PORTRAIT_FORCE_LAMA_DML=1` to probe a newer ORT.
+//! Other portrait models (YuNet/OCEC/Selfie/BiRefNet/478) keep DirectML defaults.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -86,7 +90,8 @@ impl LamaEngine {
     ) -> Result<(Vec<f32>, String, u64, u64, bool), String> {
         let force_cpu = std::env::var("HALOLAB_PORTRAIT_REMOVE_CPU").map(|v| v == "1").unwrap_or(false)
             || self.force_cpu.load(std::sync::atomic::Ordering::SeqCst);
-        let want = if force_cpu || prefer_device == "cpu" { "cpu" } else { "directml" };
+        let force_lama_dml = std::env::var("HALOLAB_PORTRAIT_FORCE_LAMA_DML").map(|v| v == "1").unwrap_or(false);
+        let want = if force_cpu || prefer_device == "cpu" || !force_lama_dml { "cpu" } else { "directml" };
         let mut fell_back = false;
         {
             let mut slot = self.inner.lock().unwrap();
@@ -160,7 +165,7 @@ impl LamaEngine {
         if add_strokes.is_empty() {
             return Ok((base.clone(), LamaRunStats {
                 model_load_ms: 0, infer_ms: 0, roi_count: 0, outside_mask_max_abs_diff: 0,
-                used_device: prefer_device.to_string(), fell_back_to_cpu: false, session_cached: self.is_loaded(),
+                used_device: "cpu".to_string(), fell_back_to_cpu: false, session_cached: self.is_loaded(),
                 footprint: vec![0u8; (base.width() as usize) * (base.height() as usize)],
             }));
         }

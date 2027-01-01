@@ -101,7 +101,7 @@ HaloLab Z30 Studio is an independent companion workbench licensed under the MIT 
 - `MediaPipe Hand Landmarker` / `Pose Landmarker` — Apache-2.0 (neck and hand region guidance).
 - `ZhengPeng7/BiRefNet` `BiRefNet_lite` (ONNX fp16 109 MB) — MIT; `BiRefNet_HR` also MIT but 424 MB fp32 and high VRAM risk on 6 GB cards.
 - `advimman/lama` / `Carve/LaMa-ONNX` (`lama_fp32.onnx` 198 MB) — Apache-2.0; **Places2 training data is CC BY 4.0 and requires attribution**.
-- `Picsart-AI-Research/MI-GAN` — MIT (lighter inpainting alternative).
+- `Picsart-AI-Research/MI-GAN` — code repository MIT only; **pretrained weights are NOT covered by MIT** (restricted by NVIDIA StyleGAN2 non-commercial research/evaluation and Co-Mod-GAN terms). MI-GAN weights are prohibited / not bundled / not used; LaMa is used instead (see LaMa section above).
 - `depth-anything/Depth-Anything-V2-Small-hf` — Apache-2.0 (replaces MoGe-2 depth for relight/backdrop).
 - `microsoft/onnxruntime` — MIT; `Microsoft.AI.DirectML` 1.15.4 runtime — Microsoft DirectML license (`LICENSE.txt` permits redistribution inside applications; `LICENSE-CODE.txt` is MIT). Runtime DLLs are downloaded by the user, never committed.
 
