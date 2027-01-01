@@ -99,19 +99,6 @@ pub fn stamp_poly(mask: &mut [f32], w: usize, h: usize, pts: &[(f32, f32)], feat
     }
 }
 
-fn stamp_brow_band(mask: &mut [f32], w: usize, h: usize, lm: &[KeyPoint], indices: &[usize], radius: f32) {
-    for pair in indices.windows(2) {
-        let a = lm[pair[0]];
-        let b = lm[pair[1]];
-        let dist = (b.x - a.x).hypot(b.y - a.y);
-        let steps = (dist / (radius * 0.35).max(1.0)).ceil().max(1.0) as usize;
-        for s in 0..=steps {
-            let t = s as f32 / steps as f32;
-            stamp_ellipse(mask, w, h, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, radius * 1.35, radius, 0.55);
-        }
-    }
-}
-
 fn lm_poly(lm: &[KeyPoint], idx: &[usize]) -> Vec<(f32, f32)> {
     idx.iter().map(|&i| (lm[i].x, lm[i].y)).collect()
 }
@@ -141,13 +128,15 @@ pub fn build_feature_maps(det: &Detection, selfie_face_skin: &[f32], selfie_body
             stamp_poly(&mut eb, w, h, &lm_poly(lm, &EYE_A), f.w * 0.012);
             stamp_poly(&mut eb, w, h, &lm_poly(lm, &EYE_B), f.w * 0.012);
             // Slight dilation of eyeball protection to cover lash line.
-            stamp_poly(&mut eb, w, h, &lm_poly(lm, &EYE_A), f.w * 0.025);
-            stamp_poly(&mut eb, w, h, &lm_poly(lm, &EYE_B), f.w * 0.025);
+            stamp_poly(&mut eb, w, h, &lm_poly(lm, &EYE_A), f.w * 0.020);
+            stamp_poly(&mut eb, w, h, &lm_poly(lm, &EYE_B), f.w * 0.020);
             max_into(&mut eyeball, &eb);
             max_into(&mut brow_eye, &eb);
 
-            stamp_brow_band(&mut brow_eye, w, h, lm, &BROW_A, f.w * 0.038);
-            stamp_brow_band(&mut brow_eye, w, h, lm, &BROW_B, f.w * 0.038);
+            // Tight brow polygon fill with narrow feather instead of a wide
+            // perimeter band: protects brow hairs without spilling onto stray hair.
+            stamp_poly(&mut brow_eye, w, h, &lm_poly(lm, &BROW_A), f.w * 0.004);
+            stamp_poly(&mut brow_eye, w, h, &lm_poly(lm, &BROW_B), f.w * 0.004);
 
             let mut lp = vec![0f32; n];
             stamp_poly(&mut lp, w, h, &lm_poly(lm, &LIPS_OUTER), f.w * 0.014);
@@ -170,7 +159,7 @@ pub fn build_feature_maps(det: &Detection, selfie_face_skin: &[f32], selfie_body
             for eye in [f.kps[0], f.kps[1]] {
                 stamp_ellipse(&mut eyeball, w, h, eye.x, eye.y, rx, ry, 0.6);
                 stamp_ellipse(&mut brow_eye, w, h, eye.x, eye.y, rx * 1.15, ry * 1.25, 0.5);
-                stamp_ellipse(&mut brow_eye, w, h, eye.x, eye.y - f.h * 0.115, f.w * 0.15, f.h * 0.042, 0.45);
+                stamp_ellipse(&mut brow_eye, w, h, eye.x, eye.y - f.h * 0.110, f.w * 0.130, f.h * 0.034, 0.45);
                 stamp_ellipse(&mut under_eye, w, h, eye.x, eye.y + f.h * 0.095, f.w * 0.14, f.h * 0.075, 0.4);
             }
             let mx = (f.kps[3].x + f.kps[4].x) * 0.5;
@@ -186,18 +175,34 @@ pub fn build_feature_maps(det: &Detection, selfie_face_skin: &[f32], selfie_body
     // Under-eye skin excludes eyeball itself.
     let under_eye = sub_masks(&under_eye, &eyeball);
 
-    // Neck region: below chin (face bottom) down to 1.55*box height, central x span.
+    // Neck region: C1-smooth 2D soft falloff in both vertical and horizontal axes.
+    // No hard rectangular y0 / x0 / x1 / y1 step (prevents horizontal bright/dark
+    // cut lines below the chin in neck_skin and clothes-protection weights).
     let mut neck_zone = vec![0f32; n];
+    let ss = |t: f32| { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
     for f in &det.faces {
-        let x0 = (f.x + f.w * 0.18).max(0.0) as usize;
-        let x1 = ((f.x + f.w * 0.82).min(w as f32 - 1.0)).max(0.0) as usize;
-        let y0 = (f.y + f.h * 0.88).max(0.0) as usize;
-        let y1 = ((f.y + f.h * 1.55).min(h as f32 - 1.0)).max(0.0) as usize;
+        let xl = f.x + f.w * 0.18;
+        let xr = f.x + f.w * 0.82;
+        let mx = (f.w * 0.12).max(2.0);
+        let y_start = f.y + f.h * 0.70;
+        let y_full = f.y + f.h * 1.04;
+        let y_end = f.y + f.h * 1.58;
+        if w == 0 || h == 0 || y_full <= y_start || y_end <= y_full { continue; }
+        let x0 = ((xl - mx).floor().max(0.0) as usize).min(w.saturating_sub(1));
+        let x1 = ((xr + mx).ceil().min(w as f32 - 1.0)).max(0.0) as usize;
+        let y0 = (y_start.floor().max(0.0) as usize).min(h.saturating_sub(1));
+        let y1 = (y_end.ceil().min(h as f32 - 1.0)).max(0.0) as usize;
         if x1 > x0 && y1 > y0 {
-            for y in y0..=y1.min(h.saturating_sub(1)) {
-                for x in x0..=x1.min(w.saturating_sub(1)) {
-                    let ny = (y as f32 - y0 as f32) / (y1 - y0).max(1) as f32;
-                    neck_zone[y * w + x] = neck_zone[y * w + x].max(((1.0 - ny) * 1.4).min(1.0));
+            for y in y0..=y1 {
+                let py = y as f32 + 0.5;
+                let wy = ss((py - y_start) / (y_full - y_start)) * (1.0 - ss((py - y_full) / (y_end - y_full)));
+                if wy <= 1e-6 { continue; }
+                for x in x0..=x1 {
+                    let px = x as f32 + 0.5;
+                    let wx = ss((px - (xl - mx)) / mx) * ss(((xr + mx) - px) / mx);
+                    let v = (wy * wx).clamp(0.0, 1.0);
+                    let idx = y * w + x;
+                    if v > neck_zone[idx] { neck_zone[idx] = v; }
                 }
             }
         }
@@ -259,5 +264,40 @@ mod tests {
         assert!(maps.skin_combined[92 * 140 + 60] < 0.15, "lips must be cut out of skin mask");
         assert!(maps.skin_combined[75 * 140 + 20] > 0.5, "cheek skin should remain retouchable");
         assert!(maps.brow_eye_protect[36 * 140 + 40] > 0.2, "brow protected");
+    }
+
+    #[test]
+    fn neck_zone_row_to_row_difference_has_no_horizontal_cut_line() {
+        let (w, h) = (200usize, 260usize);
+        let kps = [
+            KeyPoint { x: 70.0, y: 90.0 }, KeyPoint { x: 130.0, y: 90.0 },
+            KeyPoint { x: 100.0, y: 115.0 }, KeyPoint { x: 80.0, y: 145.0 }, KeyPoint { x: 120.0, y: 145.0 },
+        ];
+        // Face box bottom = 70 + 170 = 240; old hard neck edge was 0.88*h = 149.6.
+        let f = FaceBox { x: 40.0, y: 70.0, w: 120.0, h: 170.0, score: 0.99, kps };
+        let det = Detection { src_w: w as u32, src_h: h as u32, faces: vec![f], selfie: None, birefnet: None, eye_states: vec![0.9], landmarks478: vec![Vec::new()] };
+        let skin = vec![1.0f32; w * h];
+        let maps = build_feature_maps(&det, &skin, &skin, w, h);
+        // Check row-mean of neck_skin and of clothes-protection factor across neck rows.
+        let xs: Vec<usize> = (60..140).collect();
+        let row_mean = |vals: &[f32], y: usize| -> f32 {
+            xs.iter().map(|&x| vals[y * w + x]).sum::<f32>() / xs.len() as f32
+        };
+        let mut max_neck_step = 0f32;
+        let mut max_cloth_guard_step = 0f32;
+        for y in 125..225 {
+            let n0 = row_mean(&maps.neck_skin, y);
+            let n1 = row_mean(&maps.neck_skin, y + 1);
+            max_neck_step = max_neck_step.max((n1 - n0).abs());
+            let c0 = 1.0 - 0.9 * n0;
+            let c1 = 1.0 - 0.9 * n1;
+            max_cloth_guard_step = max_cloth_guard_step.max((c1 - c0).abs());
+        }
+        // Specifically around the legacy y = f.y + 0.88*f.h = 219.6 boundary.
+        let legacy_y = (70.0 + 170.0 * 0.88) as usize;
+        let legacy_step = (row_mean(&maps.neck_skin, legacy_y + 1) - row_mean(&maps.neck_skin, legacy_y)).abs();
+        assert!(legacy_step < 0.03, "legacy neck top boundary must be smooth, row step={legacy_step}");
+        assert!(max_neck_step < 0.08, "neck_skin max adjacent row step too steep: {max_neck_step}");
+        assert!(max_cloth_guard_step < 0.08, "clothes guard max adjacent row step too steep: {max_cloth_guard_step}");
     }
 }

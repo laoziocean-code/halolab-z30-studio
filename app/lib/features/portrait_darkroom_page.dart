@@ -13,6 +13,7 @@ import '../widgets/liquid_glass.dart';
 import 'portrait/portrait_history.dart';
 import 'portrait/portrait_models.dart';
 import 'portrait/portrait_sidecar_store.dart';
+import 'portrait/portrait_workflow.dart';
 
 /// 桌面端人像暗房工作台（对接协议 V1.0，默认 real 进程级 backend）。
 class PortraitDarkroomPage extends StatefulWidget {
@@ -39,7 +40,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       widget.client ?? PortraitEngineClient();
   late final PortraitSidecarStore _store =
       widget.sidecarStore ?? PortraitSidecarStore();
-  final PortraitHistory _history = PortraitHistory();
+  PortraitHistory _history = PortraitHistory();
+  final PortraitPresetStore _presetStore = PortraitPresetStore();
   final FocusNode _focusNode = FocusNode();
 
   final List<String> _photos = [];
@@ -85,6 +87,17 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   int _previewGeneration = 0;
   Timer? _previewDebounce;
   String? _lastExportPath;
+  final Map<String, PortraitHistory> _histories = <String, PortraitHistory>{};
+  final Map<String, PortraitEditState> _editCache = <String, PortraitEditState>{};
+  final Set<String> _checkedPhotos = <String>{};
+  List<PortraitPreset> _customPresets = const [];
+  Map<String, dynamic>? _clipboardParams;
+  bool _copyIncludeFace = true;
+  bool _relightDragMode = false;
+  bool _batchRunning = false;
+  double _batchProgress = 0.0;
+  String _batchStatus = '';
+  PortraitBatchQueue? _batchQueue;
 
   bool get _isMock => _init?.isMock ?? _caps?.isMock ?? false;
 
@@ -129,6 +142,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         _statusText = '引擎异常退出 (code $code)，点击「重启引擎」自动恢复当前修图状态';
       });
     };
+    unawaited(_loadCustomPresets());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _consumeIncomingPhotos();
     });
@@ -310,6 +324,11 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
 
   Future<void> _selectPhoto(int index) async {
     if (index < 0 || index >= _photos.length) return;
+    final prevPath = _currentPhoto;
+    if (prevPath != null && prevPath != _photos[index]) {
+      _histories[prevPath] = _history;
+      _editCache[prevPath] = _edit;
+    }
     setState(() => _selectedIdx = index);
     await _openPhotoSession(_photos[index]);
   }
@@ -317,12 +336,14 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   Future<void> _openPhotoSession(String path) async {
     if (!Platform.isWindows) return;
     final epoch = ++_sessionEpoch;
+    final prevSessionId = _activeSessionId;
     _previewDebounce?.cancel();
-    final restored = await _store.load(path);
+    final cached = _editCache[path];
+    final restored = cached ?? await _store.load(path);
     if (!mounted || epoch != _sessionEpoch) return;
     final initial = restored ?? const PortraitEditState();
-    _revisionSeq = initial.revision;
-    _history.reset(initial);
+    if (initial.revision >= _revisionSeq) _revisionSeq = initial.revision;
+    _history = _histories.putIfAbsent(path, () => PortraitHistory(initial: initial));
     setState(() {
       _edit = initial;
       _viewMode = 'effect';
@@ -361,6 +382,11 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       }
       if (!mounted || epoch != _sessionEpoch) return;
       _activeSessionId = sessionId;
+      if (prevSessionId != null && prevSessionId != sessionId) {
+        try {
+          await _client.closeSession(sessionId: prevSessionId);
+        } catch (_) {}
+      }
       await _renderOriginalFrame(sessionId, epoch);
       if (!mounted || epoch != _sessionEpoch) return;
       try {
@@ -478,6 +504,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     setState(() => _edit = stamped);
     final path = _currentPhoto;
     if (path != null) {
+      _editCache[path] = stamped;
       unawaited(_store.save(path, stamped, sourceSha256: _sourceSha256));
     }
     _requestPreview(immediate: immediate);
@@ -594,6 +621,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     final stamped = prev.copyWith(revision: ++_revisionSeq);
     setState(() => _edit = stamped);
     if (_currentPhoto != null) {
+      _editCache[_currentPhoto!] = stamped;
       unawaited(
           _store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
     }
@@ -606,6 +634,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     final stamped = next.copyWith(revision: ++_revisionSeq);
     setState(() => _edit = stamped);
     if (_currentPhoto != null) {
+      _editCache[_currentPhoto!] = stamped;
       unawaited(
           _store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
     }
@@ -863,28 +892,40 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     return (json[key] as num?)?.toDouble() ?? fallback;
   }
 
+  Map<String, dynamic> _globalModuleJson(String module) {
+    switch (module) {
+      case 'tone':
+        return _edit.tone.toJson();
+      case 'skin':
+        return _edit.skin.toJson();
+      case 'eyes':
+        return _edit.eyes.toJson();
+      case 'mouth':
+        return _edit.mouth.toJson();
+      case 'backdrop':
+        return _edit.backdrop.toJson();
+      case 'dodgeBurn':
+        return _edit.dodgeBurn.toJson();
+      case 'shape':
+        return _edit.shape.toJson();
+      case 'hair':
+        return _edit.hair.toJson();
+      case 'relight':
+        return _edit.relight.toJson();
+      case 'clothes':
+        return _edit.clothes.toJson();
+      default:
+        return const <String, dynamic>{};
+    }
+  }
+
   double _moduleValue(String module, String key, double fallback) {
     final fid = _edit.selectedFaceId;
     if (fid != null) {
       final v = _faceOverride(fid, module)?[key];
       if (v is num) return v.toDouble();
     }
-    switch (module) {
-      case 'skin':
-        return (_edit.skin.toJson()[key] as num?)?.toDouble() ?? fallback;
-      case 'eyes':
-        return (_edit.eyes.toJson()[key] as num?)?.toDouble() ?? fallback;
-      case 'mouth':
-        return (_edit.mouth.toJson()[key] as num?)?.toDouble() ?? fallback;
-      case 'backdrop':
-        return (_edit.backdrop.toJson()[key] as num?)?.toDouble() ?? fallback;
-      case 'dodgeBurn':
-        return (_edit.dodgeBurn.toJson()[key] as num?)?.toDouble() ?? fallback;
-      case 'relight':
-        return (_edit.relight.toJson()[key] as num?)?.toDouble() ?? fallback;
-      default:
-        return fallback;
-    }
+    return (_globalModuleJson(module)[key] as num?)?.toDouble() ?? fallback;
   }
 
   PortraitEditState _withModuleValue(
@@ -899,8 +940,10 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         for (final e in _edit.faceParams.entries)
           e.key: Map<String, dynamic>.from(e.value),
       };
-      final section =
-          Map<String, dynamic>.from(nextFaces[fid]?[module] as Map? ?? {});
+      final section = <String, dynamic>{
+        ..._globalModuleJson(module),
+        ...?(_faceOverride(fid, module)),
+      };
       section[key] = value;
       nextFaces[fid] = <String, dynamic>{
         ...?nextFaces[fid],
@@ -909,41 +952,28 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       return _edit.copyWith(faceParams: nextFaces);
     }
 
+    final merged = <String, dynamic>{..._globalModuleJson(module), key: value};
     switch (globalModule ?? module) {
       case 'tone':
-        return _edit.copyWith(
-          tone:
-              PortraitToneParams.fromJson({..._edit.tone.toJson(), key: value}),
-        );
+        return _edit.copyWith(tone: PortraitToneParams.fromJson(merged));
       case 'skin':
-        return _edit.copyWith(
-          skin:
-              PortraitSkinParams.fromJson({..._edit.skin.toJson(), key: value}),
-        );
+        return _edit.copyWith(skin: PortraitSkinParams.fromJson(merged));
       case 'eyes':
-        return _edit.copyWith(
-          eyes:
-              PortraitEyesParams.fromJson({..._edit.eyes.toJson(), key: value}),
-        );
+        return _edit.copyWith(eyes: PortraitEyesParams.fromJson(merged));
       case 'mouth':
-        return _edit.copyWith(
-          mouth: PortraitMouthParams.fromJson(
-              {..._edit.mouth.toJson(), key: value}),
-        );
+        return _edit.copyWith(mouth: PortraitMouthParams.fromJson(merged));
       case 'backdrop':
-        return _edit.copyWith(
-          backdrop: PortraitBackdropParams.fromJson(
-              {..._edit.backdrop.toJson(), key: value}),
-        );
+        return _edit.copyWith(backdrop: PortraitBackdropParams.fromJson(merged));
       case 'dodgeBurn':
-        return _edit.copyWith(
-          dodgeBurn: PortraitDodgeBurnParams.fromJson(
-              {..._edit.dodgeBurn.toJson(), key: value}),
-        );
+        return _edit.copyWith(dodgeBurn: PortraitDodgeBurnParams.fromJson(merged));
+      case 'shape':
+        return _edit.copyWith(shape: PortraitShapeParams.fromJson(merged));
+      case 'hair':
+        return _edit.copyWith(hair: PortraitHairParams.fromJson(merged));
       case 'relight':
-        return _edit.copyWith(
-          relight: _edit.relight.copyWith(amount: value),
-        );
+        return _edit.copyWith(relight: PortraitRelightParams.fromJson(merged));
+      case 'clothes':
+        return _edit.copyWith(clothes: PortraitClothesParams.fromJson(merged));
       default:
         return _edit;
     }
@@ -964,27 +994,283 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     }
     switch (moduleId) {
       case 'tone':
-        _commitEdit(_edit.copyWith(tone: const PortraitToneParams()),
-            immediate: true);
+        _commitEdit(_edit.copyWith(tone: const PortraitToneParams()), immediate: true);
       case 'skin':
-        _commitEdit(_edit.copyWith(skin: const PortraitSkinParams()),
-            immediate: true);
+        _commitEdit(_edit.copyWith(skin: const PortraitSkinParams()), immediate: true);
       case 'eyes':
-        _commitEdit(_edit.copyWith(eyes: const PortraitEyesParams()),
-            immediate: true);
+        _commitEdit(_edit.copyWith(eyes: const PortraitEyesParams()), immediate: true);
       case 'mouth':
-        _commitEdit(_edit.copyWith(mouth: const PortraitMouthParams()),
-            immediate: true);
+        _commitEdit(_edit.copyWith(mouth: const PortraitMouthParams()), immediate: true);
       case 'backdrop':
-        _commitEdit(_edit.copyWith(backdrop: const PortraitBackdropParams()),
-            immediate: true);
+        _commitEdit(_edit.copyWith(backdrop: const PortraitBackdropParams()), immediate: true);
       case 'dodgeBurn':
-        _commitEdit(_edit.copyWith(dodgeBurn: const PortraitDodgeBurnParams()),
-            immediate: true);
+        _commitEdit(_edit.copyWith(dodgeBurn: const PortraitDodgeBurnParams()), immediate: true);
+      case 'shape':
+        _commitEdit(_edit.copyWith(shape: const PortraitShapeParams()), immediate: true);
+      case 'hair':
+        _commitEdit(_edit.copyWith(hair: const PortraitHairParams()), immediate: true);
       case 'relight':
-        _commitEdit(_edit.copyWith(relight: const PortraitSimpleModuleParams()),
-            immediate: true);
+        _commitEdit(_edit.copyWith(relight: const PortraitRelightParams()), immediate: true);
+      case 'clothes':
+        _commitEdit(_edit.copyWith(clothes: const PortraitClothesParams()), immediate: true);
     }
+  }
+
+  Future<void> _loadCustomPresets() async {
+    final list = await _presetStore.loadCustom();
+    if (mounted) setState(() => _customPresets = list);
+  }
+
+  Future<void> _applyPreset(PortraitPreset preset) async {
+    _commitEdit(
+      pastePortraitParams(_edit, preset.params, includeFaceParams: true),
+      immediate: true,
+    );
+    if (mounted) setState(() => _statusText = '已应用预设「${preset.name}」');
+  }
+
+  Future<void> _saveCurrentAsPreset() async {
+    final ctrl = TextEditingController(text: '我的预设 ${_customPresets.length + 1}');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('保存自定义预设'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '预设名称'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    final preset = PortraitPreset(
+      id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
+      name: name,
+      params: copyPortraitParams(_edit, includeFaceParams: false),
+    );
+    final saved = await _presetStore.upsertCustom(preset);
+    if (mounted) {
+      setState(() {
+        _customPresets = saved;
+        _statusText = '已保存预设「$name」';
+      });
+    }
+  }
+
+  Future<void> _deleteCustomPreset(String id) async {
+    final next = await _presetStore.deleteCustom(id);
+    if (mounted) setState(() => _customPresets = next);
+  }
+
+  void _copyCurrentParams() {
+    final clip = copyPortraitParams(_edit, includeFaceParams: _copyIncludeFace);
+    setState(() {
+      _clipboardParams = clip;
+      _statusText = '已复制修图参数（${_copyIncludeFace ? '含' : '不含'}单脸参数）';
+    });
+  }
+
+  Future<PortraitEditState> _stateForPhoto(String path) async {
+    final cached = _editCache[path];
+    if (cached != null) return cached;
+    if (path == _currentPhoto) return _edit;
+    return (await _store.load(path)) ?? const PortraitEditState();
+  }
+
+  Future<void> _pasteParamsTo({bool checkedTargets = false}) async {
+    final clip = _clipboardParams;
+    if (clip == null) {
+      setState(() => _statusText = '剪贴板为空：请先点击「复制参数」');
+      return;
+    }
+    if (!checkedTargets) {
+      _commitEdit(
+        pastePortraitParams(_edit, clip, includeFaceParams: _copyIncludeFace),
+        immediate: true,
+      );
+      return;
+    }
+    final targets = _checkedPhotos.isEmpty
+        ? List<String>.from(_photos)
+        : _photos.where(_checkedPhotos.contains).toList();
+    var count = 0;
+    for (final path in targets) {
+      final base = await _stateForPhoto(path);
+      final next = pastePortraitParams(base, clip,
+              includeFaceParams: _copyIncludeFace)
+          .copyWith(revision: base.revision + 1);
+      _editCache[path] = next;
+      await _store.save(path, next);
+      if (path == _currentPhoto) {
+        final stamped = next.copyWith(revision: ++_revisionSeq);
+        _history.push(stamped);
+        setState(() => _edit = stamped);
+        _requestPreview(immediate: true);
+      }
+      count++;
+    }
+    if (mounted) {
+      setState(() => _statusText = '已批量粘贴参数到 $count 张照片（Relight 自动贴合新脸中心）');
+    }
+  }
+
+  Future<void> _openBatchExportDialog() async {
+    if (_photos.isEmpty || _batchRunning) return;
+    var format = 'jpeg';
+    var quality = 95.0;
+    final firstDir = Directory(_photos.first).parent.path;
+    final dirCtrl = TextEditingController(
+        text: '${firstDir}${Platform.pathSeparator}portrait_batch_out');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('批量导出队列'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('将串行处理 ${_checkedPhotos.isEmpty ? _photos.length : _checkedPhotos.length} 张照片（每张完成即释放会话缓冲）'),
+                const SizedBox(height: 8),
+                Wrap(spacing: 8, children: [
+                  ChoiceChip(label: const Text('JPEG'), selected: format == 'jpeg', onSelected: (_) => setD(() => format = 'jpeg')),
+                  ChoiceChip(label: const Text('16-bit TIFF'), selected: format == 'tiff16', onSelected: (_) => setD(() => format = 'tiff16')),
+                ]),
+                if (format == 'jpeg') ...[
+                  Text('JPEG 质量 ${quality.round()}'),
+                  Slider(value: quality, min: 1, max: 100, onChanged: (v) => setD(() => quality = v)),
+                ],
+                TextField(controller: dirCtrl, decoration: const InputDecoration(labelText: '输出目录（禁止覆盖源文件）')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('开始批量')),
+          ],
+        ),
+      ),
+    );
+    final outDir = dirCtrl.text.trim();
+    dirCtrl.dispose();
+    if (confirmed != true || outDir.isEmpty || !mounted) return;
+    if (!await _ensureEngineInitialized()) return;
+
+    final sources = _checkedPhotos.isEmpty
+        ? List<String>.from(_photos)
+        : _photos.where(_checkedPhotos.contains).toList();
+    final items = [for (final s in sources) PortraitBatchItem(sourcePath: s)];
+    final queue = PortraitBatchQueue();
+    _batchQueue = queue;
+    setState(() {
+      _batchRunning = true;
+      _batchProgress = 0.0;
+      _batchStatus = '批处理队列启动（0/${items.length}）';
+    });
+    await queue.run(
+      items: items,
+      format: format,
+      quality: quality.round(),
+      outputDir: outDir,
+      prepareSession: (src, _) async {
+        final state = await _stateForPhoto(src);
+        final sid = 'batch-${src.hashCode.toUnsigned(32)}-${DateTime.now().microsecondsSinceEpoch}';
+        await _client.createEditSession(
+          sessionId: sid,
+          sourcePath: src,
+          initialState: state.toJson(sourcePath: src),
+        );
+        return sid;
+      },
+      paramsFor: (_) => null,
+      exportOne: (sid, out, fmt, q, jobId) async {
+        await _client.exportImage(
+          sessionId: sid,
+          outputPath: out,
+          format: fmt,
+          quality: q,
+          preserveExif: true,
+          preserveIcc: true,
+          jobId: jobId,
+        );
+      },
+      closeSession: (sid) async {
+        await _client.closeSession(sessionId: sid);
+      },
+      cancelJob: (jobId) async {
+        await _client.cancelJob(jobId: jobId);
+      },
+      onUpdate: (item) {
+        if (!mounted) return;
+        final done = items.where((e) => e.status == PortraitBatchStatus.success || e.status == PortraitBatchStatus.failed || e.status == PortraitBatchStatus.cancelled).length;
+        setState(() {
+          _batchProgress = done / items.length;
+          final okCount = items.where((e) => e.status == PortraitBatchStatus.success).length;
+          final failCount = items.where((e) => e.status == PortraitBatchStatus.failed).length;
+          _batchStatus = '批量 $done/${items.length} · 成功 $okCount · 失败 $failCount · ${_fileName(item.sourcePath)}';
+        });
+      },
+    );
+    if (mounted) {
+      setState(() {
+        _batchRunning = false;
+        _batchProgress = 1.0;
+        final okCount = items.where((e) => e.status == PortraitBatchStatus.success).length;
+        final failCount = items.where((e) => e.status == PortraitBatchStatus.failed).length;
+        _batchStatus = queue.isCancelled ? '批量已取消（成功 $okCount 张）' : '批量完成：成功 $okCount 张，失败 $failCount 张';
+        _statusText = _batchStatus;
+      });
+    }
+  }
+
+  void _dragRelightCenter(DragUpdateDetails d, Size canvasSize, double imageAspect) {
+    final faces = _faces;
+    if (faces.isEmpty) return;
+    final sel = _edit.selectedFaceId;
+    final face = faces.firstWhere((f) => f.faceId == sel, orElse: () => faces.first);
+    double fw;
+    double fh;
+    if (canvasSize.width / canvasSize.height > imageAspect) {
+      fh = canvasSize.height;
+      fw = fh * imageAspect;
+    } else {
+      fw = canvasSize.width;
+      fh = fw / imageAspect;
+    }
+    final r = _activeRegion;
+    final rx = (r['w'] as num?)?.toDouble() ?? 1.0;
+    final ry = (r['h'] as num?)?.toDouble() ?? 1.0;
+    final faceScreenW = (face.w / rx) * fw;
+    final faceScreenH = (face.h / ry) * fh;
+    if (faceScreenW <= 1 || faceScreenH <= 1) return;
+    final nx = _moduleValue('relight', 'offsetX', 0.0) + d.delta.dx / faceScreenW;
+    final ny = _moduleValue('relight', 'offsetY', 0.0) + d.delta.dy / faceScreenH;
+    var next = _withModuleValue('relight', 'offsetX', nx.clamp(-1.5, 1.5));
+    next = _withModuleValueOn(next, 'relight', 'offsetY', ny.clamp(-1.5, 1.5));
+    _commitEdit(next, coalesceKey: 'relight.drag');
+  }
+
+  PortraitEditState _withModuleValueOn(PortraitEditState base, String module, String key, double value) {
+    final fid = base.selectedFaceId;
+    if (fid != null && fid.isNotEmpty) {
+      final nextFaces = <String, Map<String, dynamic>>{
+        for (final e in base.faceParams.entries) e.key: Map<String, dynamic>.from(e.value),
+      };
+      final section = <String, dynamic>{..._globalModuleJson(module), ...?(_faceOverride(fid, module)), key: value};
+      nextFaces[fid] = <String, dynamic>{...?nextFaces[fid], module: section};
+      return base.copyWith(faceParams: nextFaces);
+    }
+    return _withModuleValue(module, key, value);
   }
 
   Widget _groupSlider(String module, String label, String key, double fallback,
@@ -1055,6 +1341,31 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                     compact: true,
                     onPressed: _pickPhotos,
                   ),
+                  GlassButton(
+                    label: '复制参数',
+                    icon: Icons.copy_rounded,
+                    compact: true,
+                    onPressed: _currentPhoto == null ? null : _copyCurrentParams,
+                  ),
+                  GlassButton(
+                    label: '粘贴参数',
+                    icon: Icons.paste_rounded,
+                    compact: true,
+                    onPressed: _clipboardParams == null ? null : () => _pasteParamsTo(),
+                  ),
+                  GlassButton(
+                    label: _batchRunning ? '批量中…' : '批量导出',
+                    icon: Icons.burst_mode_rounded,
+                    compact: true,
+                    onPressed: (_photos.isEmpty || _batchRunning) ? null : _openBatchExportDialog,
+                  ),
+                  if (_batchRunning)
+                    GlassButton(
+                      label: '取消批量',
+                      compact: true,
+                      danger: true,
+                      onPressed: () => _batchQueue?.cancel(),
+                    ),
                   GlassButton(
                     label: '重启引擎',
                     icon: Icons.restart_alt_rounded,
@@ -1314,6 +1625,21 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                                             ? HaloColors.ink
                                             : HaloColors.inkSecondary)),
                               ),
+                               SizedBox(
+                                 width: 26,
+                                 height: 26,
+                                 child: Checkbox(
+                                   key: ValueKey('batch_check_$idx'),
+                                   value: _checkedPhotos.contains(p),
+                                   onChanged: (v) => setState(() {
+                                     if (v == true) {
+                                       _checkedPhotos.add(p);
+                                     } else {
+                                       _checkedPhotos.remove(p);
+                                     }
+                                   }),
+                                 ),
+                               ),
                             ],
                           ),
                         ),
@@ -1450,6 +1776,12 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                           onFaceTap: _selectFace,
                         );
                         return GestureDetector(
+                          onPanUpdate: _relightDragMode
+                              ? (d) => _dragRelightCenter(
+                                  d, Size(constraints.maxWidth, constraints.maxHeight),
+                                  activeImg.width / activeImg.height,
+                                )
+                              : null,
                           onTapUp: (d) {
                             final hit = painter.faceAt(
                                 d.localPosition,
@@ -1738,44 +2070,110 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             ],
           ),
           _buildModuleSection(
-            moduleId: PortraitModuleIds.relight,
-            title: '径向补光 (Relight · M3)',
-            m3Disabled: true,
+            moduleId: PortraitModuleIds.shape,
+            title: '五官变形 (Shape · 液化)',
+            onReset: () => _resetModule('shape'),
             children: [
-              _buildSliderRow(
-                  label: '面部补光 · M3',
-                  value: 0.0,
-                  min: 0.0,
-                  max: 1.0,
-                  display: 'M3',
-                  onChanged: null),
+              _groupSlider('shape', '瘦脸 slimFace', 'slimFace', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '大眼 eyeEnlarge', 'eyeEnlarge', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '眼睛开合 eyeHeight', 'eyeHeight', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '眼角上扬 eyeTilt', 'eyeTilt', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '鼻翼收窄 noseSlim', 'noseSlim', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '鼻梁微挺 noseBridge', 'noseBridge', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '鼻尖长度 noseLength', 'noseLength', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '嘴角微笑 mouthSmile', 'mouthSmile', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '嘴唇宽度 mouthWidth', 'mouthWidth', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '嘴唇厚薄 mouthThickness', 'mouthThickness', 0.0, min: -100, max: 100, decimals: 0),
             ],
           ),
-          const Divider(height: 18),
-          Text('M3 未交付模块（引擎尚未生效，已禁用）',
-              style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: HaloColors.inkMuted)),
-          const SizedBox(height: 4),
-          _buildM3ModuleTile('几何液化 Liquify · M3'),
-          _buildM3ModuleTile('LaMa 消除画笔 heal / patch · M3'),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.hair,
+            title: '头发精修 (Hair)',
+            onReset: () => _resetModule('hair'),
+            children: [
+              _groupSlider('hair', '头发明暗', 'exposure', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('hair', '高光提亮/压暗', 'highlight', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('hair', '杂发柔化', 'smooth', 0.0),
+            ],
+          ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.clothes,
-            title: '衣物去褶 (Clothes · M3)',
-            m3Disabled: true,
+            title: '服装精修 (Clothes)',
+            onReset: () => _resetModule('clothes'),
             children: [
-              _buildSliderRow(
-                label: '去褶平整 · M3',
-                value: 0.0,
-                min: 0.0,
-                max: 1.0,
-                display: 'M3',
-                onChanged: null,
-              ),
+              _groupSlider('clothes', '褶皱柔化（保留版型阴影）', 'smooth', 0.0),
+              _groupSlider('clothes', '衣物明暗', 'brightness', 0.0, min: -1.0, max: 1.0, decimals: 2),
             ],
           ),
-          _buildM3ModuleTile('预设与批处理 Presets / Batch · M3'),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.relight,
+            title: '径向补光 (Relight)',
+            onReset: () => _resetModule('relight'),
+            children: [
+              _groupSlider('relight', '补光曝光 EV', 'exposureEv', 0.0, min: -2.0, max: 2.0, decimals: 2),
+              _groupSlider('relight', '冷暖色温', 'warmth', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('relight', '中心偏移 X', 'offsetX', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('relight', '中心偏移 Y', 'offsetY', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('relight', '补光半径', 'radius', 1.0, min: 0.3, max: 2.2, decimals: 2),
+              _groupSlider('relight', '羽化程度', 'feather', 0.7, min: 0.05, max: 1.0, decimals: 2),
+            ],
+          ),
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: HaloColors.surfaceSunken,
+              border: Border.all(color: HaloColors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('预设 / 复制粘贴 / 批处理',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final p in builtInPortraitPresets())
+                      GlassCapsule(key: ValueKey('preset_${p.id}'), label: p.name, onTap: () => _applyPreset(p)),
+                    for (final p in _customPresets)
+                      InputChip(
+                        label: Text(p.name, style: const TextStyle(fontSize: 11)),
+                        onPressed: () => _applyPreset(p),
+                        onDeleted: () => _deleteCustomPreset(p.id),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    GlassButton(label: '存为预设', compact: true, onPressed: _saveCurrentAsPreset),
+                    GlassButton(label: '粘贴到勾选/全部', compact: true, onPressed: _clipboardParams == null ? null : () => _pasteParamsTo(checkedTargets: true)),
+                    GlassButton(label: '批量导出', compact: true, onPressed: (_photos.isEmpty || _batchRunning) ? null : _openBatchExportDialog),
+                  ],
+                ),
+                Row(
+                  children: [
+                    Expanded(child: Text('包含单脸 faceParams', style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary))),
+                    Switch(
+                      value: _copyIncludeFace,
+                      onChanged: (v) => setState(() => _copyIncludeFace = v),
+                    ),
+                  ],
+                ),
+                if (_batchStatus.isNotEmpty) ...[
+                  LinearProgressIndicator(value: _batchProgress.clamp(0.0, 1.0)),
+                  const SizedBox(height: 4),
+                  Text(_batchStatus, style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary)),
+                ],
+              ],
+            ),
+          ),
+          _buildM3ModuleTile('LaMa/MI-GAN 消除画笔 Remove/Patch · M3b（灰置留 M3b）'),
           const Divider(height: 18),
           InkWell(
             onTap: () =>

@@ -204,6 +204,10 @@ class _FakePortraitClient extends PortraitEngineClient {
   }
 
   @override
+  Future<Map<String, dynamic>> closeSession({required String sessionId}) async =>
+      {'sessionId': sessionId, 'closed': true};
+
+  @override
   Future<bool> cancelJob({String? jobId, String? requestId}) async => true;
 
   @override
@@ -268,12 +272,16 @@ void main() {
     expect(fake.maskCalls.any((m) => m['op'] == 'replace'), isTrue);
     final controlsList = find.byType(Scrollable).last;
     await tester.scrollUntilVisible(
-        find.textContaining('几何液化 Liquify · M3'), 400,
+        find.textContaining('LaMa/MI-GAN 消除画笔'), 400,
         scrollable: controlsList);
     await tester.pump();
-    expect(find.textContaining('几何液化 Liquify · M3'), findsOneWidget);
-    expect(find.textContaining('LaMa 消除画笔 heal / patch · M3'), findsOneWidget);
-    expect(find.textContaining('预设与批处理 Presets / Batch · M3'), findsOneWidget);
+    expect(find.textContaining('LaMa/MI-GAN 消除画笔'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('预设 / 复制粘贴 / 批处理'), -300, scrollable: controlsList);
+    expect(find.text('预设 / 复制粘贴 / 批处理'), findsOneWidget);
+    expect(find.text('自然清透'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('五官变形 (Shape · 液化)'), -300, scrollable: controlsList);
+    await tester.pump();
+    expect(find.text('五官变形 (Shape · 液化)'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('脸 face_1'), -400,
         scrollable: controlsList);
     await tester.pump();
@@ -396,5 +404,55 @@ void main() {
 
     state.dispose();
     await tester.runAsync(() => dir!.delete(recursive: true));
+  });
+
+  testWidgets('M3a presets, shape sliders and copy/paste update params', (tester) async {
+    tester.view.physicalSize = const Size(1500, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final fake = _FakePortraitClient();
+    final state = StudioState();
+    final dir = await tester.runAsync(() => Directory.systemTemp.createTemp('portrait_m3a_ui_'));
+    addTearDown(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      try {
+        if (dir != null && await dir.exists()) await dir.delete(recursive: true);
+      } catch (_) {}
+    });
+    state.sendPhotosToPortraitDarkroom(const [r'D:\Photos\m3a.jpg']);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: PortraitDarkroomPage(
+            state: state,
+            client: fake,
+            sidecarStore: PortraitSidecarStore(baseDir: dir),
+          ),
+        ),
+      ));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    });
+    await tester.pump();
+    final copyBtn = find.text('复制参数');
+    await tester.ensureVisible(copyBtn);
+    await tester.pump();
+    await tester.tap(copyBtn, warnIfMissed: false);
+    await _pumpReal(tester, 100);
+
+    final controlsList = find.byType(Scrollable).last;
+    await tester.scrollUntilVisible(find.text('商业精修'), 300, scrollable: controlsList);
+    await tester.pump();
+    await tester.tap(find.text('商业精修'), warnIfMissed: false);
+    await _pumpReal(tester, 200);
+    expect((fake.lastParams?['skin'] as Map?)?.containsKey('texturePreserve'), isTrue);
+
+    final pasteBtn = find.text('粘贴参数');
+    await tester.ensureVisible(pasteBtn);
+    await tester.pump();
+    await tester.tap(pasteBtn, warnIfMissed: false);
+    await _pumpReal(tester, 200);
+    expect(fake.lastParams?['shape'], isNotNull);
+    state.dispose();
   });
 }

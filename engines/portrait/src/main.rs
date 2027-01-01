@@ -8,6 +8,7 @@ mod nets;
 mod ort;
 mod protocol;
 mod retouch;
+mod shape;
 mod sha256;
 
 use crate::json::Value;

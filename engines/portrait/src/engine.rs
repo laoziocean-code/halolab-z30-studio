@@ -419,7 +419,7 @@ impl RealPortraitEngine {
         res.insert("birefnetMaxEdge", 1024u32.into());
         res.insert("maxPreviewEdge", 2048u32.into());
         res.insert("supportedFormats", string_array(&["jpeg", "png", "tiff", "bmp"]));
-        res.insert("supportedModules", string_array(&["tone", "skin", "eyes", "mouth", "backdrop", "dodgeBurn"]));
+        res.insert("supportedModules", string_array(&["tone", "skin", "eyes", "mouth", "backdrop", "dodgeBurn", "shape", "hair", "clothes", "relight"]));
         res.insert("models", Value::Array(models));
         res.insert("isMock", false.into());
         res
@@ -954,13 +954,13 @@ impl RealPortraitEngine {
         let icc_ref: &[u8] = if preserve_icc { &icc } else { &[] };
         self.emit_progress(job_id, "render", 0.15, "streaming 16-bit band render");
         const BAND_ROWS: u32 = 192;
-        const OVERLAP: u32 = 128;
+        let overlap: u32 = 128 + crate::shape::max_displacement_bound(&det_full, &snap.params).ceil() as u32;
         let (n_bytes, bit_depth, out_w, out_h) = match format.as_str() {
             "tiff" | "tiff16" => {
                 let n = imageio::write_tiff16_strips_atomic(
                     Path::new(output_path_str), full_w, full_h, BAND_ROWS, compression, exif_ref, icc_ref,
                     |y0, y1, out| {
-                        let rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, OVERLAP, &check_cancel)
+                        let rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, overlap, &check_cancel)
                             .map_err(|c| format!("render aborted: {}", c.as_str()))?;
                         out.clear();
                         out.extend_from_slice(&rows);
@@ -975,7 +975,7 @@ impl RealPortraitEngine {
                 while y0 < full_h {
                     let y1 = (y0 + BAND_ROWS).min(full_h);
                     if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Export cancelled")); }
-                    let rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, OVERLAP, &check_cancel)
+                    let rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, overlap, &check_cancel)
                         .map_err(|c| EngineError::new(c, "Export render aborted"))?;
                     raw_all.extend_from_slice(&rows);
                     y0 = y1;

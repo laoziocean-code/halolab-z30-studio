@@ -834,6 +834,13 @@ class PortraitEngineClient {
     ];
   }
 
+  Future<Map<String, dynamic>> closeSession({
+    required String sessionId,
+  }) async {
+    final frame = await callRaw('closeSession', {'sessionId': sessionId}, timeout: const Duration(seconds: 15));
+    return _resultMap(frame);
+  }
+
   Future<bool> cancelJob({String? jobId, String? requestId}) async {
     if (_proc == null) return false;
     final frame = await callRaw(

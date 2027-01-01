@@ -82,10 +82,19 @@ fn axis_indices(n_out: usize, n_in: usize, start: f32, len: f32) -> Vec<usize> {
     }).collect()
 }
 
-/// Returns (face_sem, body_sem, subject_fg) at working resolution.
-fn semantic_masks(det: &Detection, w: usize, h: usize, crop: WorkCrop) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+pub struct SemanticMasks {
+    pub face_skin: Vec<f32>,
+    pub body_skin: Vec<f32>,
+    pub subject: Vec<f32>,
+    pub hair: Vec<f32>,
+    pub clothes: Vec<f32>,
+}
+
+fn semantic_masks(det: &Detection, w: usize, h: usize, crop: WorkCrop) -> SemanticMasks {
     let mut face_skin = vec![0f32; w * h];
     let mut body_skin = vec![0f32; w * h];
+    let mut hair = vec![0f32; w * h];
+    let mut clothes = vec![0f32; w * h];
     let mut subject = vec![1f32; w * h];
     if let Some(s) = &det.selfie {
         let cw = s.w as usize;
@@ -96,8 +105,10 @@ fn semantic_masks(det: &Detection, w: usize, h: usize, crop: WorkCrop) -> (Vec<f
             for y in 0..h {
                 for x in 0..w {
                     let p = ys[y] * cw + xs[x];
+                    hair[y * w + x] = s.scores[cw * ch + p];
                     body_skin[y * w + x] = s.scores[2 * cw * ch + p];
                     face_skin[y * w + x] = s.scores[3 * cw * ch + p];
+                    clothes[y * w + x] = s.scores[4 * cw * ch + p];
                     subject[y * w + x] = (1.0 - s.scores[p]).clamp(0.0, 1.0);
                 }
             }
@@ -124,7 +135,11 @@ fn semantic_masks(det: &Detection, w: usize, h: usize, crop: WorkCrop) -> (Vec<f
             }
         }
     }
-    (face_skin, body_skin, subject)
+    SemanticMasks { face_skin, body_skin, subject, hair, clothes }
+}
+
+pub fn face_module_override_pub<'a>(params: &'a Value, idx: usize, module: &str) -> Option<&'a Value> {
+    face_module_override(params, idx, module)
 }
 
 fn face_module_override<'a>(params: &'a Value, idx: usize, module: &str) -> Option<&'a Value> {
@@ -173,11 +188,13 @@ fn apply_skin_core(
             let tp = texture_preserve.clamp(0.0, 1.0);
             let r = (6.0 + smooth.clamp(0.0, 1.0) * 4.0).round() as usize;
             let smoothed = guided_filter(guide, &lab.l, None, w, h, r, 18.0 + tp * 42.0);
-            let detail_mean = box_filter(&lab.l, w, h, 1);
-            let amount = (0.72 + 0.2 * (1.0 - tp)).clamp(0.0, 0.92);
+            let detail_mean = box_filter(&lab.l, w, h, 2);
+            // M3a: preserve pore-level micro texture even at 70-100% strength.
+            let micro_gain = (0.36 + 0.44 * tp).clamp(0.0, 0.85);
+            let amount = (0.68 + 0.2 * (1.0 - tp)).clamp(0.0, 0.90);
             lab.l.par_chunks_mut(w).zip(smoothed.par_chunks(w)).zip(detail_mean.par_chunks(w)).zip(sw.par_chunks(w)).for_each(|(((row, srow), drow), mrow)| {
                 for i in 0..row.len() {
-                    let micro = (row[i] - drow[i]) * (0.22 * tp);
+                    let micro = (row[i] - drow[i]) * micro_gain;
                     let target = srow[i] + micro;
                     row[i] += (target - row[i]) * amount * mrow[i];
                 }
@@ -226,6 +243,50 @@ fn apply_skin_core(
 fn apply_skin_wrapper(lab: &mut LabImage, guide: &[f32], mask: &[f32], smooth: f32, even_tone: f32, blemish: f32, tp: f32) {
     let z = vec![0f32; mask.len()];
     apply_skin_core(lab, guide, mask, &z, &z, smooth, 0.0, 0.0, 0.0, even_tone, blemish, 0.0, tp, true, 12.0);
+}
+
+fn smooth01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CIE Lab L* (0..100) -> relative luminance Y (0..1, linear light).
+fn lab_l_to_y(l: f32) -> f32 {
+    let fy = (l + 16.0) / 116.0;
+    let d = 6.0 / 29.0;
+    if fy > d { fy * fy * fy } else { 3.0 * d * d * (fy - 4.0 / 29.0) }
+}
+
+fn lab_y_to_l(y: f32) -> f32 {
+    let y = y.max(0.0);
+    let d = 6.0 / 29.0;
+    let fy = y.cbrt();
+    let fy = if fy > d { fy } else { y / (3.0 * d * d) + 4.0 / 29.0 };
+    (116.0 * fy - 16.0).clamp(0.0, 100.0)
+}
+
+/// Attenuate positive L* lifts near pure black so deep shadows never fog over.
+fn shadow_lift_guard(l: f32, delta: f32) -> f32 {
+    if delta <= 0.0 { return delta; }
+    delta * (0.15 + 0.85 * smooth01((l - 4.0) / 30.0))
+}
+
+/// Photographic multiplicative exposure in linear light with highlight shoulder
+/// roll-off: pure black stays at black (no additive grey haze) and bright highlights
+/// asymptotically compress instead of clipping.
+fn apply_exposure_l(l: f32, ev: f32) -> f32 {
+    if ev.abs() < 1e-6 { return l.clamp(0.0, 100.0); }
+    let l0 = l.clamp(0.0, 100.0);
+    let scale = 2.0f32.powf(ev.clamp(-3.0, 3.0));
+    let l_exp = lab_y_to_l(lab_l_to_y(l0) * scale);
+    if l_exp > l0 {
+        let delta = l_exp - l0;
+        let roll = 1.0 - 0.80 * smooth01((l0 - 64.0) / 32.0);
+        (l0 + delta * roll).clamp(0.0, 99.6)
+    } else {
+        // Negative exposure also preserves rich shadow depth without crushing prematurely.
+        l_exp.max(0.0)
+    }
 }
 
 fn contrast_boost(l: &[f32], mask: &[f32], factor: f32, w: usize) -> Vec<f32> {
@@ -368,8 +429,9 @@ fn render_lab(
     check(abort)?;
     progress(0.2, "semantic & facial feature masks");
     let (w, h) = (lab.w, lab.h);
-    let (sem_face, sem_body, subject) = semantic_masks(det, w, h, crop);
-    let maps = build_feature_maps(det, &sem_face, &sem_body, w, h);
+    let sem = semantic_masks(det, w, h, crop);
+    let subject = &sem.subject;
+    let maps = build_feature_maps(det, &sem.face_skin, &sem.body_skin, w, h);
 
     if !is_module_disabled(params, "skin") {
         progress(0.32, "skin module");
@@ -471,8 +533,10 @@ fn render_lab(
         let bd = params.get("backdrop").cloned().unwrap_or_else(Value::object);
         let amount = num(&bd, "amount", 0.0).clamp(0.0, 1.0);
         let bright = num_alias(&bd, &["brightness", "brightnessEven", "evenBrightness"], 0.0).clamp(-1.0, 1.0);
-        if amount > 0.0 || bright != 0.0 {
-            let subject_soft = box_filter(&subject, w, h, 3);
+        let uniform = num_alias(&bd, &["uniformity", "evenness", "uniform"], 0.0).clamp(0.0, 1.0);
+        let despot = num_alias(&bd, &["spotSuppress", "despot", "blemish"], 0.0).clamp(0.0, 1.0);
+        if amount > 0.0 || bright != 0.0 || uniform > 0.0 || despot > 0.0 {
+            let subject_soft = box_filter(subject, w, h, 3);
             let subject_edge = box_filter(&subject_soft, w, h, 5);
             // Suppress near-subject background to prevent halos on hair edges.
             let mut bg_mask: Vec<f32> = subject_edge.iter().map(|se| { let base = (1.0 - *se).max(0.0); base * base }).collect();
@@ -481,31 +545,54 @@ fn render_lab(
                 for (m, v) in bg_mask.iter_mut().zip(manual) { *m = m.max(v * 0.85).clamp(0.0, 1.0); }
             }
             let radius = (8.0 + amount * 24.0).round() as usize;
-            let weight = box_filter(&bg_mask, w, h, radius.min(96));
+            let weight = box_filter(&bg_mask, w, h, radius.min(48));
             let blur_weighted = |src: &[f32]| -> Vec<f32> {
                 let weighted: Vec<f32> = src.iter().zip(&bg_mask).map(|(v, m)| v * m).collect();
-                let num = box_filter(&weighted, w, h, radius.min(96));
-                let fallback = box_filter(src, w, h, radius.min(96));
+                let num = box_filter(&weighted, w, h, radius.min(48));
+                let fallback = box_filter(src, w, h, radius.min(48));
                 (0..w * h).map(|i| if weight[i] > 1e-4 { num[i] / weight[i] } else { fallback[i] }).collect()
             };
-            let mean_bg_l = if bright != 0.0 {
-                let mut s = 0.0; let mut cnt = 0.0;
-                for i in 0..w * h { if bg_mask[i] > 0.2 { s += lab.l[i] * bg_mask[i]; cnt += bg_mask[i]; } }
-                if cnt > 0.0 { s / cnt } else { 50.0 }
-            } else { 50.0 };
+
             let bl = blur_weighted(&lab.l);
             let ba = blur_weighted(&lab.a);
             let bb = blur_weighted(&lab.b);
             for i in 0..w * h {
                 let m = bg_mask[i];
                 if m <= 0.001 { continue; }
-                lab.l[i] += (bl[i] - lab.l[i]) * amount * m;
+                let d_sm = (bl[i] - lab.l[i]) * amount * m;
+                lab.l[i] += shadow_lift_guard(lab.l[i], d_sm);
                 lab.a[i] += (ba[i] - lab.a[i]) * amount * m;
                 lab.b[i] += (bb[i] - lab.b[i]) * amount * m;
                 if bright != 0.0 {
-                    let pull = (mean_bg_l - lab.l[i]) * bright.abs() * 0.45 * m;
-                    let lift = bright.signum() * bright.abs() * 8.0 * m;
-                    lab.l[i] = (lab.l[i] + pull + lift).clamp(0.0, 100.0);
+                    // Multiplicative exposure + local reference pull: zero additive black lift.
+                    let pull = (bl[i] - lab.l[i]) * bright.abs() * 0.30 * m;
+                    lab.l[i] = apply_exposure_l(lab.l[i] + pull, bright * 0.32).clamp(0.0, 99.6);
+                }
+            }
+            if uniform > 0.0 {
+                // Two-scale local low-frequency fit: support radius <= 96 << strip overlap,
+                // so strips never depend on band-global statistics.
+                let bg_l = blur_weighted(&lab.l);
+                let bg_l_wide = blur_weighted(&bg_l);
+                for i in 0..w * h {
+                    let m = bg_mask[i];
+                    if m <= 0.001 { continue; }
+                    let d_uni = (bg_l_wide[i] - bg_l[i]) * uniform * 0.85 * m;
+                    lab.l[i] = (lab.l[i] + shadow_lift_guard(lab.l[i], d_uni)).clamp(0.0, 100.0);
+                }
+            }
+            if despot > 0.0 {
+                let local_fit = blur_weighted(&lab.l);
+                for i in 0..w * h {
+                    let m = bg_mask[i];
+                    if m <= 0.001 { continue; }
+                    let dev = (lab.l[i] - local_fit[i]).abs();
+                    if dev > 2.5 && dev < 28.0 {
+                        let d_sp = (local_fit[i] - lab.l[i]) * despot * 0.7 * m;
+                        lab.l[i] += shadow_lift_guard(lab.l[i], d_sp);
+                        lab.a[i] += (ba[i] - lab.a[i]) * despot * 0.5 * m;
+                        lab.b[i] += (bb[i] - lab.b[i]) * despot * 0.5 * m;
+                    }
                 }
             }
         }
@@ -533,12 +620,137 @@ fn render_lab(
         }
     }
 
-    progress(0.95, "compositing opacity");
+    check(abort)?;
+    progress(0.86, "hair & clothes module");
+    if !is_module_disabled(params, "hair") {
+        let hp = params.get("hair").cloned().unwrap_or_else(Value::object);
+        let exp = num_alias(&hp, &["exposure", "amount", "brightness"], 0.0).clamp(-1.0, 1.0);
+        let hl = num_alias(&hp, &["highlight", "highlights"], 0.0).clamp(-1.0, 1.0);
+        let sm = num_alias(&hp, &["smooth", "soften", "frizzControl"], 0.0).clamp(0.0, 1.0);
+        if exp != 0.0 || hl != 0.0 || sm != 0.0 {
+            let hm_raw = box_filter(&sem.hair, w, h, 3);
+            let soft_l = guided_filter(guide, &lab.l, None, w, h, 4, 16.0);
+            let mean_l = box_filter(&lab.l, w, h, 5);
+            for i in 0..w * h {
+                // Tight thresholded hair mask: weak background probabilities get zero weight.
+                let m = ((hm_raw[i] - 0.30) / 0.50).clamp(0.0, 1.0) * (1.0 - maps.face_skin[i].clamp(0.0, 1.0) * 0.95);
+                if m <= 0.001 { continue; }
+                let mut l = lab.l[i];
+                // Texture smoothing & stray-flyaway suppression before tonal exposure.
+                let d_h = (soft_l[i] - l) * (0.42 * sm);
+                l += shadow_lift_guard(l, d_h);
+                let stray = (l - mean_l[i] - 3.2).max(0.0);
+                l -= stray * 0.50 * sm;
+                // Multiplicative exposure keeps black hair deep black.
+                l = apply_exposure_l(l, exp * 0.75);
+                if hl != 0.0 {
+                    let hw = smooth01((l - 18.0) / 34.0);
+                    l = apply_exposure_l(l, hl * 0.36 * hw);
+                }
+                lab.l[i] = (lab.l[i] + (l - lab.l[i]) * m).clamp(0.0, 100.0);
+            }
+        }
+    }
+    if !is_module_disabled(params, "clothes") {
+        let cp = params.get("clothes").cloned().unwrap_or_else(Value::object);
+        let sm = num_alias(&cp, &["smooth", "amount", "decreaseWrinkle"], 0.0).clamp(0.0, 1.0);
+        let bright = num_alias(&cp, &["brightness", "exposure", "lightness"], 0.0).clamp(-1.0, 1.0);
+        if sm > 0.0 || bright != 0.0 {
+            let cm_raw = box_filter(&sem.clothes, w, h, 3);
+            let small = box_filter(&lab.l, w, h, 3);
+            let large = box_filter(&lab.l, w, h, 18);
+            for i in 0..w * h {
+                let m = ((cm_raw[i] - 0.25) / 0.55).clamp(0.0, 1.0)
+                    * (1.0 - maps.face_skin[i].max(maps.neck_skin[i]).clamp(0.0, 1.0) * 0.90);
+                if m <= 0.001 { continue; }
+                // Two-scale separation: suppress fine creases and mid wrinkles strongly,
+                // preserve large silhouette shading (`large`) so tailoring stays 3D.
+                let wrinkle = small[i] - large[i];
+                let fine = lab.l[i] - small[i];
+                let target = large[i] + wrinkle * (1.0 - 0.80 * sm) + fine * (1.0 - 0.88 * sm);
+                let adjusted = apply_exposure_l(target, bright * 0.65);
+                lab.l[i] = (lab.l[i] + (adjusted - lab.l[i]) * m).clamp(0.0, 100.0);
+            }
+        }
+    }
+
+    check(abort)?;
+    progress(0.90, "radial relight module");
+    if !is_module_disabled(params, "relight") {
+        let rp = params.get("relight").cloned().unwrap_or_else(Value::object);
+        let ev0 = num_alias(&rp, &["exposureEv", "ev", "amount", "exposure"], 0.0).clamp(-2.0, 2.0);
+        let warm0 = num_alias(&rp, &["warmth", "temperature"], 0.0).clamp(-1.0, 1.0);
+        let radius0 = num(&rp, "radius", 1.0).clamp(0.25, 2.5);
+        let feather0 = num(&rp, "feather", 0.7).clamp(0.05, 1.0);
+        let sel = params.get("selectedFaceId").and_then(Value::as_str).unwrap_or("");
+        let sel_idx = sel.strip_prefix("face_").and_then(|s| s.parse::<usize>().ok()).or_else(|| sel.parse::<usize>().ok()).unwrap_or(0);
+        let target_idx = if sel_idx < det.faces.len() { sel_idx } else { 0 };
+        let merged_rp = match face_module_override(params, target_idx, "relight") {
+            Some(ov) => {
+                let mut m = rp.clone();
+                if let (Some(dst), Some(src)) = (m.as_object_mut(), ov.as_object()) {
+                    for (k, v) in src { dst.insert(k.clone(), v.clone()); }
+                }
+                m
+            }
+            None => rp.clone(),
+        };
+        let ev = num_alias(&merged_rp, &["exposureEv", "ev", "amount", "exposure"], ev0).clamp(-2.0, 2.0);
+        let warm = num_alias(&merged_rp, &["warmth", "temperature"], warm0).clamp(-1.0, 1.0);
+        let radius = num(&merged_rp, "radius", radius0).clamp(0.25, 2.0);
+        let feather = num(&merged_rp, "feather", feather0).clamp(0.05, 1.0);
+        if ev != 0.0 || warm != 0.0 {
+            if let Some(f) = det.faces.get(target_idx).filter(|f| f.w > 2.0 && f.h > 2.0) {
+                let off_x = num_alias(&merged_rp, &["offsetX", "centerOffsetX"], 0.0).clamp(-1.5, 1.5);
+                let off_y = num_alias(&merged_rp, &["offsetY", "centerOffsetY"], 0.0).clamp(-1.5, 1.5);
+                // Tight face ellipsoid centered slightly above mouth so fill lands on face, not sweater/background.
+                let cx = f.x + f.w * (0.5 + off_x);
+                let cy = f.y + f.h * (0.48 + off_y);
+                let rx = (f.w * radius * 0.58).max(2.0);
+                let ry = (f.h * radius * 0.64).max(2.0);
+                let x_lo = ((cx - rx).floor().max(0.0) as usize).min(w);
+                let x_hi = ((cx + rx).ceil().max(0.0) as usize).min(w);
+                let y_lo = ((cy - ry).floor().max(0.0) as usize).min(h);
+                let y_hi = ((cy + ry).ceil().max(0.0) as usize).min(h);
+                for y in y_lo..y_hi {
+                    for x in x_lo..x_hi {
+                        let i = y * w + x;
+                        let dx = (x as f32 + 0.5 - cx) / rx;
+                        let dy = (y as f32 + 0.5 - cy) / ry;
+                        let d = (dx * dx + dy * dy).sqrt();
+                        if d >= 1.0 { continue; }
+                        let inner = 0.22 + 0.18 * (1.0 - feather);
+                        let radial = 1.0 - smooth01((d - inner) / (1.0 - inner).max(0.1));
+                        // Strict subject weighting (zero background floor), dark-hair cut and skin affinity.
+                        let subj_gate = (subject[i] * 1.25 - 0.15).clamp(0.0, 1.0);
+                        let hair_cut = 1.0 - sem.hair[i].clamp(0.0, 1.0) * 0.80;
+                        let skin_aff = 0.30 + 0.70 * maps.face_skin[i].clamp(0.0, 1.0);
+                        let wgt = (radial * subj_gate * hair_cut * skin_aff).clamp(0.0, 1.0);
+                        if wgt <= 1e-4 { continue; }
+                        let l_new = apply_exposure_l(lab.l[i], ev * 0.85);
+                        lab.l[i] = (lab.l[i] + (l_new - lab.l[i]) * wgt).clamp(0.0, 99.6);
+                        let shadow_guard = (lab.l[i] / 35.0).clamp(0.0, 1.0);
+                        lab.a[i] += warm * 5.0 * wgt * shadow_guard;
+                        lab.b[i] += warm * 3.5 * wgt * shadow_guard;
+                    }
+                }
+            }
+        }
+    }
+
+    progress(0.94, "compositing opacity");
     let opacity = num(params, "opacity", 1.0).clamp(0.0, 1.0);
     if opacity < 1.0 {
         for (chan, ochan) in [(&mut lab.l, &orig_lab.l), (&mut lab.a, &orig_lab.a), (&mut lab.b, &orig_lab.b)] {
             chan.par_iter_mut().zip(ochan.par_iter()).for_each(|(v, o)| *v = o + (*v - o) * opacity);
         }
+    }
+    if crate::shape::any_shape_active(params) {
+        check(abort)?;
+        progress(0.97, "shape liquify warp");
+        let hair_soft = box_filter(&sem.hair, w, h, 2);
+        let (dx, dy) = crate::shape::build_displacement_field(det, params, subject, &hair_soft, w, h, crop);
+        crate::shape::apply_shape_warp(lab, &dx, &dy);
     }
     for v in lab.l.iter_mut() { *v = v.clamp(0.0, 100.0); }
     Ok(())
@@ -621,8 +833,8 @@ pub fn render_band_u16(
 
 pub fn overlay_masks(rgb: &mut RgbImage, det: &Detection, masks: &BTreeMap<String, Vec<Stroke>>, crop: WorkCrop) {
     let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-    let (sf, sb, _) = semantic_masks(det, w, h, crop);
-    let maps = build_feature_maps(det, &sf, &sb, w, h);
+    let sem = semantic_masks(det, w, h, crop);
+    let maps = build_feature_maps(det, &sem.face_skin, &sem.body_skin, w, h);
     let blend = |px: &mut image::Rgb<u8>, target: [u8; 3], a: f32| {
         for c in 0..3 { px[c] = (px[c] as f32 * (1.0 - a) + target[c] as f32 * a) as u8; }
     };
@@ -657,6 +869,45 @@ pub fn legacy_skin_effects(lab: &mut LabImage, guide: &[f32], mask: &[f32], smoo
 mod tests {
     use super::*;
     use crate::nets::{FaceBox, KeyPoint};
+
+    #[test]
+    fn exposure_curve_preserves_black_point_and_rolls_off_highlights() {
+        for &ev in &[0.35f32, 1.2, -1.0] {
+            let black = apply_exposure_l(0.8, ev);
+            assert!((black - 0.8).abs() < 1.2, "black point shifted from 0.8 to {black} at ev={ev}");
+        }
+        let mid = apply_exposure_l(55.0, 0.35);
+        assert!(mid > 55.0 && mid - 55.0 < 12.0, "mid-tone lift should be natural, got {mid}");
+        let hi = apply_exposure_l(94.0, 1.2);
+        assert!(hi > 94.0 && hi <= 99.6, "highlight roll-off failed: {hi}");
+    }
+
+    #[test]
+    fn backdrop_uniformity_and_brightness_export_has_zero_strip_seam() {
+        let w = 400u32; let h = 1000u32;
+        let mut src = Rgb16Image::new(w, h);
+        for y in 0..h { for x in 0..w {
+            let l = 12000.0 + 9000.0 * (y as f32 / h as f32) + 1500.0 * ((x as f32 * 0.013 + y as f32 * 0.007).sin());
+            let v = l.round().clamp(0.0, 65535.0) as u16;
+            src.put_pixel(x, y, image::Rgb([v, v.saturating_sub(900), v.saturating_sub(1800)]));
+        } }
+        let det = Detection { src_w: w, src_h: h, faces: vec![], selfie: None, birefnet: None, eye_states: vec![], landmarks478: vec![] };
+        let params = Value::parse("{\"backdrop\":{\"amount\":0.4,\"brightness\":0.5,\"uniformity\":0.8,\"spotSuppress\":0.4}}").unwrap();
+        let masks = BTreeMap::new();
+        let na = || None;
+        let full_lab = render_u16(&src, &det, &params, &masks, WorkCrop{cx:0.0,cy:0.0,cw:w as f32,ch:h as f32,full_w:w as f32,full_h:h as f32}, &|_,_|{}, &na).unwrap();
+        let full16 = dsp::lab_to_rgb16(&full_lab);
+        let mut strip_all = vec![0u16; (w*h*3) as usize];
+        let mut y0 = 0u32;
+        while y0 < h {
+            let y1 = (y0 + 192).min(h);
+            let rows = render_band_u16(&src, &det, &params, &masks, y0, y1, 160, &na).unwrap();
+            strip_all[(y0 as usize*w as usize*3)..(y1 as usize*w as usize*3)].copy_from_slice(&rows);
+            y0 = y1;
+        }
+        let max_diff = full16.as_raw().iter().zip(strip_all.iter()).map(|(a,b)| (*a as i32 - *b as i32).abs()).max().unwrap_or(0);
+        assert!(max_diff <= 2, "backdrop brightness/uniformity must be strip-seam-free, max u16 diff={max_diff}");
+    }
 
     #[test]
     fn facial_feature_cutout_and_eye_mouth_sliders_change_only_target_regions() {

@@ -74,18 +74,13 @@ class PortraitModuleIds {
   static const String mouth = 'mouth';
   static const String backdrop = 'backdrop';
   static const String dodgeBurn = 'dodgeBurn';
+  static const String shape = 'shape';
+  static const String hair = 'hair';
   static const String relight = 'relight';
   static const String clothes = 'clothes';
 
   static const List<String> all = [
-    tone,
-    skin,
-    eyes,
-    mouth,
-    backdrop,
-    dodgeBurn,
-    relight,
-    clothes,
+    tone, skin, eyes, mouth, backdrop, dodgeBurn, shape, hair, relight, clothes,
   ];
 }
 
@@ -359,25 +354,98 @@ class PortraitMouthParams {
   }
 }
 
-/// 背景平滑与亮度均匀参数。
+/// 背景平滑、亮度均匀与瑕疵压制参数。
 class PortraitBackdropParams {
-  const PortraitBackdropParams({this.amount = 0.0, this.brightness = 0.0});
-
-  final double amount;
-  final double brightness;
-
-  PortraitBackdropParams copyWith({double? amount, double? brightness}) =>
-      PortraitBackdropParams(
-        amount: amount ?? this.amount,
-        brightness: brightness ?? this.brightness,
-      );
-
-  Map<String, dynamic> toJson() => {'amount': amount, 'brightness': brightness};
-
+  const PortraitBackdropParams({
+    this.amount = 0.0, this.brightness = 0.0, this.uniformity = 0.0, this.spotSuppress = 0.0,
+  });
+  final double amount, brightness, uniformity, spotSuppress;
+  PortraitBackdropParams copyWith({double? amount, double? brightness, double? uniformity, double? spotSuppress}) =>
+      PortraitBackdropParams(amount: amount ?? this.amount, brightness: brightness ?? this.brightness, uniformity: uniformity ?? this.uniformity, spotSuppress: spotSuppress ?? this.spotSuppress);
+  Map<String, dynamic> toJson() => {'amount': amount, 'brightness': brightness, 'uniformity': uniformity, 'spotSuppress': spotSuppress};
   factory PortraitBackdropParams.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const PortraitBackdropParams();
     return PortraitBackdropParams(
       amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      brightness: (json['brightness'] as num?)?.toDouble() ?? 0.0,
+      uniformity: (json['uniformity'] as num?)?.toDouble() ?? 0.0,
+      spotSuppress: (json['spotSuppress'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class PortraitShapeParams {
+  const PortraitShapeParams({
+    this.slimFace = 0.0, this.eyeEnlarge = 0.0, this.eyeHeight = 0.0, this.eyeTilt = 0.0,
+    this.noseSlim = 0.0, this.noseBridge = 0.0, this.noseLength = 0.0,
+    this.mouthSmile = 0.0, this.mouthWidth = 0.0, this.mouthThickness = 0.0,
+  });
+  final double slimFace, eyeEnlarge, eyeHeight, eyeTilt, noseSlim, noseBridge, noseLength, mouthSmile, mouthWidth, mouthThickness;
+  Map<String, dynamic> toJson() => {
+        'slimFace': slimFace, 'eyeEnlarge': eyeEnlarge, 'eyeHeight': eyeHeight, 'eyeTilt': eyeTilt,
+        'noseSlim': noseSlim, 'noseBridge': noseBridge, 'noseLength': noseLength,
+        'mouthSmile': mouthSmile, 'mouthWidth': mouthWidth, 'mouthThickness': mouthThickness,
+      };
+  factory PortraitShapeParams.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PortraitShapeParams();
+    double v(String k) => (json[k] as num?)?.toDouble() ?? 0.0;
+    return PortraitShapeParams(
+      slimFace: v('slimFace'), eyeEnlarge: v('eyeEnlarge'), eyeHeight: v('eyeHeight'), eyeTilt: v('eyeTilt'),
+      noseSlim: v('noseSlim'), noseBridge: v('noseBridge'), noseLength: v('noseLength'),
+      mouthSmile: v('mouthSmile'), mouthWidth: v('mouthWidth'), mouthThickness: v('mouthThickness'),
+    );
+  }
+}
+
+class PortraitHairParams {
+  const PortraitHairParams({this.exposure = 0.0, this.highlight = 0.0, this.smooth = 0.0});
+  final double exposure, highlight, smooth;
+  Map<String, dynamic> toJson() => {'exposure': exposure, 'highlight': highlight, 'smooth': smooth};
+  factory PortraitHairParams.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PortraitHairParams();
+    return PortraitHairParams(
+      exposure: (json['exposure'] as num?)?.toDouble() ?? 0.0,
+      highlight: (json['highlight'] as num?)?.toDouble() ?? 0.0,
+      smooth: (json['smooth'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class PortraitRelightParams {
+  const PortraitRelightParams({
+    this.exposureEv = 0.0, this.warmth = 0.0, this.offsetX = 0.0,
+    this.offsetY = 0.0, this.radius = 1.0, this.feather = 0.7,
+  });
+  final double exposureEv, warmth, offsetX, offsetY, radius, feather;
+  PortraitRelightParams copyWith({double? exposureEv, double? warmth, double? offsetX, double? offsetY, double? radius, double? feather}) =>
+      PortraitRelightParams(
+        exposureEv: exposureEv ?? this.exposureEv, warmth: warmth ?? this.warmth,
+        offsetX: offsetX ?? this.offsetX, offsetY: offsetY ?? this.offsetY,
+        radius: radius ?? this.radius, feather: feather ?? this.feather,
+      );
+  Map<String, dynamic> toJson() => {'exposureEv': exposureEv, 'warmth': warmth, 'offsetX': offsetX, 'offsetY': offsetY, 'radius': radius, 'feather': feather};
+  factory PortraitRelightParams.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PortraitRelightParams();
+    final ev = json['exposureEv'] ?? json['amount'];
+    return PortraitRelightParams(
+      exposureEv: (ev as num?)?.toDouble() ?? 0.0,
+      warmth: (json['warmth'] as num?)?.toDouble() ?? 0.0,
+      offsetX: (json['offsetX'] as num?)?.toDouble() ?? 0.0,
+      offsetY: (json['offsetY'] as num?)?.toDouble() ?? 0.0,
+      radius: (json['radius'] as num?)?.toDouble() ?? 1.0,
+      feather: (json['feather'] as num?)?.toDouble() ?? 0.7,
+    );
+  }
+}
+
+class PortraitClothesParams {
+  const PortraitClothesParams({this.smooth = 0.0, this.brightness = 0.0});
+  final double smooth, brightness;
+  Map<String, dynamic> toJson() => {'smooth': smooth, 'brightness': brightness};
+  factory PortraitClothesParams.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PortraitClothesParams();
+    return PortraitClothesParams(
+      smooth: (json['smooth'] as num?)?.toDouble() ?? (json['amount'] as num?)?.toDouble() ?? 0.0,
       brightness: (json['brightness'] as num?)?.toDouble() ?? 0.0,
     );
   }
@@ -433,8 +501,10 @@ class PortraitEditState {
     this.mouth = const PortraitMouthParams(),
     this.backdrop = const PortraitBackdropParams(),
     this.dodgeBurn = const PortraitDodgeBurnParams(),
-    this.relight = const PortraitSimpleModuleParams(),
-    this.clothes = const PortraitSimpleModuleParams(),
+    this.shape = const PortraitShapeParams(),
+    this.hair = const PortraitHairParams(),
+    this.relight = const PortraitRelightParams(),
+    this.clothes = const PortraitClothesParams(),
     this.disabled = const <String>{},
     this.opacity = 1.0,
     this.flipHorizontal = false,
@@ -454,8 +524,10 @@ class PortraitEditState {
   final PortraitMouthParams mouth;
   final PortraitBackdropParams backdrop;
   final PortraitDodgeBurnParams dodgeBurn;
-  final PortraitSimpleModuleParams relight;
-  final PortraitSimpleModuleParams clothes;
+  final PortraitShapeParams shape;
+  final PortraitHairParams hair;
+  final PortraitRelightParams relight;
+  final PortraitClothesParams clothes;
   final Set<String> disabled;
   final double opacity;
   final bool flipHorizontal;
@@ -485,8 +557,10 @@ class PortraitEditState {
     PortraitMouthParams? mouth,
     PortraitBackdropParams? backdrop,
     PortraitDodgeBurnParams? dodgeBurn,
-    PortraitSimpleModuleParams? relight,
-    PortraitSimpleModuleParams? clothes,
+    PortraitShapeParams? shape,
+    PortraitHairParams? hair,
+    PortraitRelightParams? relight,
+    PortraitClothesParams? clothes,
     Set<String>? disabled,
     double? opacity,
     bool? flipHorizontal,
@@ -504,6 +578,8 @@ class PortraitEditState {
         mouth: mouth ?? this.mouth,
         backdrop: backdrop ?? this.backdrop,
         dodgeBurn: dodgeBurn ?? this.dodgeBurn,
+        shape: shape ?? this.shape,
+        hair: hair ?? this.hair,
         relight: relight ?? this.relight,
         clothes: clothes ?? this.clothes,
         disabled: disabled ?? this.disabled,
@@ -527,6 +603,8 @@ class PortraitEditState {
         'mouth': mouth.toJson(),
         'backdrop': backdrop.toJson(),
         'dodgeBurn': dodgeBurn.toJson(),
+        'shape': shape.toJson(),
+        'hair': hair.toJson(),
         'relight': relight.toJson(),
         'clothes': clothes.toJson(),
         'disabled': (disabled.toList()..sort()),
@@ -595,8 +673,10 @@ class PortraitEditState {
       mouth: PortraitMouthParams.fromJson(section('mouth')),
       backdrop: PortraitBackdropParams.fromJson(section('backdrop')),
       dodgeBurn: PortraitDodgeBurnParams.fromJson(section('dodgeBurn')),
-      relight: PortraitSimpleModuleParams.fromJson(section('relight')),
-      clothes: PortraitSimpleModuleParams.fromJson(section('clothes')),
+      shape: PortraitShapeParams.fromJson(section('shape')),
+      hair: PortraitHairParams.fromJson(section('hair')),
+      relight: PortraitRelightParams.fromJson(section('relight')),
+      clothes: PortraitClothesParams.fromJson(section('clothes')),
       disabled: disabledSet,
       opacity: ((params['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
       flipHorizontal: params['flipHorizontal'] == true,
