@@ -3,69 +3,24 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'frame_rpc.dart';
 import 'spektra_models.dart';
 
 /// 将 RPC 请求编码为 spektralab-host 二进制帧：[u32 LE headerLen][u32 LE 0][JSON bytes]。
-Uint8List encodeSpektraFrame(Map<String, dynamic> message) {
-  final jsonBytes = utf8.encode(jsonEncode(message));
-  final out = Uint8List(8 + jsonBytes.length);
-  final bd = ByteData.sublistView(out);
-  bd.setUint32(0, jsonBytes.length, Endian.little);
-  bd.setUint32(4, 0, Endian.little);
-  out.setRange(8, 8 + jsonBytes.length, jsonBytes);
-  return out;
-}
+Uint8List encodeSpektraFrame(Map<String, dynamic> message) =>
+    encodeFrameRpc(message);
 
-/// 单帧解码结果。
-class SpektraDecodedFrame {
-  const SpektraDecodedFrame(this.header, this.payload);
-  final Map<String, dynamic> header;
-  final Uint8List payload;
-}
+/// 单帧解码结果（复用公共 FrameRpcDecoded）。
+typedef SpektraDecodedFrame = FrameRpcDecoded;
 
-/// 增量二进制帧解码器，正确处理粘包/半包与超大帧防护。
-class SpektraFrameDecoder {
-  final BytesBuilder _buffer = BytesBuilder(copy: false);
-  static const int _maxHeaderBytes = 32 * 1024 * 1024;
-  static const int _maxPayloadBytes = 128 * 1024 * 1024;
-
-  List<SpektraDecodedFrame> add(List<int> chunk) {
-    _buffer.add(chunk);
-    var data = _buffer.takeBytes();
-    final frames = <SpektraDecodedFrame>[];
-    var offset = 0;
-
-    while (data.length - offset >= 8) {
-      final bd = ByteData.sublistView(data, offset, offset + 8);
-      final headerLen = bd.getUint32(0, Endian.little);
-      final payloadLen = bd.getUint32(4, Endian.little);
-      if (headerLen > _maxHeaderBytes || payloadLen > _maxPayloadBytes) {
-        throw const FormatException('Spektra 宿主返回了超出上限的数据帧');
-      }
-      final totalLen = 8 + headerLen + payloadLen;
-      if (data.length - offset < totalLen) break;
-
-      final headerBytes = data.sublist(offset + 8, offset + 8 + headerLen);
-      final payloadBytes = payloadLen > 0
-          ? Uint8List.fromList(data.sublist(offset + 8 + headerLen, offset + totalLen))
-          : Uint8List(0);
-      final decoded = jsonDecode(utf8.decode(headerBytes));
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('Spektra 宿主响应头不是 JSON 对象');
-      }
-      frames.add(SpektraDecodedFrame(decoded, payloadBytes));
-      offset += totalLen;
-    }
-
-    if (offset < data.length) {
-      _buffer.add(data.sublist(offset));
-    }
-    return frames;
-  }
-
-  void clear() {
-    _buffer.clear();
-  }
+/// 增量二进制帧解码器（复用公共 FrameRpcDecoder，保留 32 MiB Header 兼容上限）。
+class SpektraFrameDecoder extends FrameRpcDecoder {
+  SpektraFrameDecoder()
+      : super(
+          maxHeaderBytes: 32 * 1024 * 1024,
+          maxPayloadBytes: 128 * 1024 * 1024,
+          label: 'Spektra 宿主',
+        );
 }
 
 class SpektraHostException implements Exception {

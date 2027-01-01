@@ -1,0 +1,125 @@
+// build.rs — compiles the minimal ORT 1.24.4 DirectML C API bridge
+// (engines/portrait/native/portrait_ort_bridge.cpp) with MSVC and links the
+// resulting object statically. The bridge never links onnxruntime.lib — all
+// ORT entry points are resolved with GetProcAddress at runtime, keeping the
+// portrait engine process isolated from the host app's ORT 1.32.0.
+// If the toolchain or the API-24 headers are unavailable, a cfg fallback keeps
+// `cargo build`/`cargo test` green (the engine then reports GPU unavailable).
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn main() {
+    println!("cargo:rustc-check-cfg=cfg(ort_bridge_unavailable)");
+    println!("cargo:rerun-if-changed=native/portrait_ort_bridge.cpp");
+    println!("cargo:rerun-if-changed=native/portrait_ort_bridge.h");
+
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    fs::create_dir_all(&out_dir).unwrap();
+
+    // 1) Locate the ORT API-24 headers (1.24.4 DirectML build first).
+    let mut include_candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = env::var("HALOLAB_ORT_INCLUDE") {
+        for part in dir.split(';') {
+            if !part.trim().is_empty() {
+                include_candidates.push(PathBuf::from(part.trim()));
+            }
+        }
+    }
+    include_candidates.push(PathBuf::from(
+        r"E:\HaloLabModels\runtime\ort_dml\1.24.4\build\native\include",
+    ));
+    include_candidates.push(PathBuf::from(
+        r"D:\devtools\ort\onnxruntime-win-x64-1.32.0\include",
+    ));
+
+    let include_dir = match include_candidates
+        .iter()
+        .find(|p| {
+            p.join("onnxruntime_c_api.h")
+                .is_file()
+                && fs::read_to_string(p.join("onnxruntime_c_api.h"))
+                    .map(|t| t.lines().any(|l| l.trim() == "#define ORT_API_VERSION 24"))
+                    .unwrap_or(false)
+        })
+        .cloned()
+    {
+        Some(dir) => dir,
+        None => {
+            // No API-24 headers: build without the bridge (engine reports GPU unavailable).
+            println!("cargo:warning=ORT API-24 headers not found; building without the native bridge");
+            println!("cargo:rustc-cfg=ort_bridge_unavailable");
+            return;
+        }
+    };
+
+    // 2) Locate MSVC via vswhere.
+    let program_files_x86 =
+        env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+    let vswhere = PathBuf::from(&program_files_x86).join(
+        "Microsoft Visual Studio/Installer/vswhere.exe",
+    );
+    let vs_install = match Command::new(&vswhere)
+        .args([
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property",
+            "installationPath",
+        ])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        _ => String::new(),
+    };
+    let vcvarsall = if !vs_install.is_empty() {
+        PathBuf::from(&vs_install).join("VC/Auxiliary/Build/vcvarsall.bat")
+    } else {
+        PathBuf::from(r"D:\devtools\VSBuildTools\VC\Auxiliary\Build\vcvarsall.bat")
+    };
+    if !vcvarsall.is_file() {
+        println!("cargo:warning=vcvarsall.bat not found ({}); building without the native bridge", vcvarsall.display());
+        println!("cargo:rustc-cfg=ort_bridge_unavailable");
+        return;
+    }
+
+    // 3) Compile + archive via a generated batch file (robust quoting).
+    let obj = out_dir.join("portrait_ort_bridge.obj");
+    let lib = out_dir.join("portrait_ort_bridge.lib");
+    let bat = out_dir.join("build_bridge.bat");
+    let bat_content = format!(
+        "@echo off\n\
+call \"{vcvars}\" x64 >nul 2>&1\n\
+cl /nologo /c /std:c++17 /O2 /MD /EHsc /utf-8 /I\"{inc}\" /Fo\"{obj}\" \"{src}\"\n\
+if errorlevel 1 exit /b 1\n\
+lib /nologo /OUT:\"{lib}\" \"{obj}\"\n\
+if errorlevel 1 exit /b 1\n\
+",
+        vcvars = vcvarsall.display(),
+        inc = include_dir.display(),
+        obj = obj.display(),
+        lib = lib.display(),
+        src = manifest_dir.join("native/portrait_ort_bridge.cpp").display(),
+    );
+    fs::write(&bat, bat_content).unwrap();
+
+    let status = Command::new("cmd")
+        .args(["/C", &bat.to_string_lossy()])
+        .current_dir(&manifest_dir)
+        .status();
+    let compiled = matches!(status, Ok(s) if s.success()) && lib.is_file();
+    if !compiled {
+        println!("cargo:warning=ORT bridge compilation failed; building without the native bridge");
+        println!("cargo:rustc-cfg=ort_bridge_unavailable");
+        return;
+    }
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=portrait_ort_bridge");
+    println!("cargo:rerun-if-env-changed=HALOLAB_ORT_INCLUDE");
+}

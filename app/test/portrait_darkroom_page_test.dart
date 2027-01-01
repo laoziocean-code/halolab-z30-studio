@@ -1,0 +1,320 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:halolab_z30_studio/core/portrait_engine_client.dart';
+import 'package:halolab_z30_studio/core/studio_state.dart';
+import 'package:halolab_z30_studio/features/portrait/portrait_models.dart';
+import 'package:halolab_z30_studio/features/portrait/portrait_sidecar_store.dart';
+import 'package:halolab_z30_studio/features/portrait_darkroom_page.dart';
+
+class _FakePortraitClient extends PortraitEngineClient {
+  bool maskOverlaySeen = false;
+  bool fullResSeen = false;
+  bool throwExportError = false;
+  Map<String, dynamic>? lastParams;
+  final List<Map<String, dynamic>> maskCalls = [];
+
+  @override
+  String nextJobId([String prefix = 'job']) => '$prefix-fake-1';
+
+  @override
+  Future<PortraitInitResult> initialize({
+    String? executablePath,
+    String modelsDir = '',
+    String cacheDir = '',
+    String preferredDevice = 'auto',
+    int ramBudgetMb = 4096,
+    int vramLimitMb = 4096,
+    String engineMode = 'real',
+    String? mockFault,
+  }) async {
+    return const PortraitInitResult(
+      engineVersion: 'test-real',
+      protocol: '1.0.0',
+      protocolCompatible: true,
+      activeDevice: 'cpu',
+      degraded: false,
+      isMock: false,
+    );
+  }
+
+  @override
+  Future<PortraitCapabilities> getCapabilities({String? mockFault}) async =>
+      const PortraitCapabilities(
+        engineVersion: 'test-real',
+        activeDevice: 'cpu',
+        birefnetMaxEdge: 1024,
+        maxPreviewEdge: 2048,
+        supportedFormats: ['jpeg'],
+        supportedModules: ['tone', 'skin'],
+        models: [],
+        isMock: false,
+      );
+
+  @override
+  Future<Map<String, dynamic>> verifyModels({String modelsDir = ''}) async => {
+        'verifiedCount': 4,
+        'models': [
+          for (var i = 0; i < 4; i++) {'id': 'm$i', 'status': 'ok'}
+        ],
+      };
+
+  @override
+  Future<PortraitImportedImage> importImage(String path,
+          {bool generateThumbnail = false}) async =>
+      PortraitImportedImage(
+        path: path,
+        fileSize: 100,
+        sha256: 'a' * 64,
+        width: 64,
+        height: 64,
+        exifOrientation: 1,
+        colorSpace: 'srgb',
+        isRaw: false,
+      );
+
+  @override
+  Future<Map<String, dynamic>> createEditSession({
+    required String sessionId,
+    required String sourcePath,
+    Map<String, dynamic>? initialState,
+  }) async => {'sessionId': sessionId};
+
+  @override
+  Future<Map<String, dynamic>> updateMask({
+    required String sessionId,
+    required String target,
+    required String op,
+    Map<String, dynamic>? stroke,
+    List<Map<String, dynamic>>? strokes,
+  }) async {
+    maskCalls.add({'target': target, 'op': op, 'strokes': strokes});
+    return {'strokeCount': strokes?.length ?? 1};
+  }
+
+  @override
+  Future<Map<String, dynamic>> applyAdjustment({
+    required String sessionId,
+    required int revision,
+    required Map<String, dynamic> params,
+  }) async {
+    lastParams = params;
+    return {'revision': revision};
+  }
+
+  Uint8List get _rgba {
+    final b = Uint8List(4 * 4 * 4);
+    for (var i = 0; i < b.length; i += 4) {
+      b[i] = 120;
+      b[i + 1] = 130;
+      b[i + 2] = 140;
+      b[i + 3] = 255;
+    }
+    return b;
+  }
+
+  @override
+  Future<PortraitRgbaFrame> generatePreview({
+    required String sessionId,
+    required int revision,
+    int maxEdge = 2048,
+    Map<String, dynamic>? region,
+    bool includeMaskOverlay = false,
+    String? jobId,
+    String? mockFault,
+    int? mockDelayMs,
+  }) async {
+    if (includeMaskOverlay) maskOverlaySeen = true;
+    return PortraitRgbaFrame(
+      rgba: _rgba,
+      width: 4,
+      height: 4,
+      revision: revision,
+      colorSpace: 'srgb',
+      activeDevice: 'cpu',
+    );
+  }
+
+  @override
+  Future<PortraitFullResResult> renderFullResolution({
+    required String sessionId,
+    String? jobId,
+    Map<String, dynamic>? region,
+    String outputFormat = 'rgbaTile',
+  }) async {
+    fullResSeen = true;
+    return PortraitFullResResult(
+      sessionId: sessionId,
+      revision: 1,
+      width: 4,
+      height: 4,
+      sourceWidth: 64,
+      sourceHeight: 64,
+      outputFormat: outputFormat,
+      rgba: _rgba,
+    );
+  }
+
+  @override
+  Future<List<PortraitFaceBox>> detectFaces({required String sessionId}) async =>
+      const [
+        PortraitFaceBox(
+          faceId: 'face_1',
+          x: 0.2,
+          y: 0.2,
+          w: 0.3,
+          h: 0.3,
+          score: 0.99,
+        ),
+      ];
+
+  @override
+  Future<PortraitExportResult> exportImage({
+    required String sessionId,
+    required String outputPath,
+    String format = 'jpeg',
+    int quality = 92,
+    String subsampling = '444',
+    String tiffCompression = 'deflate',
+    String colorSpace = 'srgb',
+    bool preserveExif = true,
+    bool preserveIcc = true,
+    String? jobId,
+    int? mockDelayMs,
+  }) async {
+    if (throwExportError) {
+      throw const PortraitEngineException(
+        'Refusing overwrite',
+        code: 'OUTPUT_OVERWRITES_SOURCE',
+      );
+    }
+    return PortraitExportResult(
+      outputPath: outputPath,
+      format: format,
+      width: 64,
+      height: 64,
+      bytes: 123,
+      atomic: true,
+      bitDepth: format == 'tiff16' ? 16 : 8,
+    );
+  }
+
+  @override
+  Future<bool> cancelJob({String? jobId, String? requestId}) async => true;
+
+  @override
+  Future<void> shutdown() async {}
+}
+
+Future<void> _pumpReal(WidgetTester tester, [int ms = 300]) async {
+  await tester.runAsync(() => Future<void>.delayed(Duration(milliseconds: ms)));
+  await tester.pump(Duration(milliseconds: ms));
+}
+
+void main() {
+  testWidgets('PortraitDarkroomPage wires status, faces, view modes, 1:1 and export error',
+      (tester) async {
+    tester.view.physicalSize = const Size(1500, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final fake = _FakePortraitClient();
+    final state = StudioState();
+    final dir = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('portrait_page_test_'));
+    final store = PortraitSidecarStore(baseDir: dir);
+    const photoPath = r'D:\Photos\fake_portrait.jpg';
+    await tester.runAsync(() => store.save(
+          photoPath,
+          const PortraitEditState(
+            revision: 5,
+            masks: {
+              'face': [
+                PortraitMaskStroke(points: [PortraitStrokePoint(x: 0.5, y: 0.5)]),
+              ],
+            },
+          ),
+        ));
+
+    state.sendPhotosToPortraitDarkroom(const [photoPath]);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: PortraitDarkroomPage(
+            state: state,
+            client: fake,
+            sidecarStore: store,
+            exportPathPicker: (_, __) async => r'D:\Photos\out.jpg',
+          ),
+        ),
+      ));
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    });
+    await tester.pump();
+    await _pumpReal(tester, 500);
+    await tester.pump();
+
+    expect(find.text('REAL'), findsOneWidget);
+    expect(find.text('CPU'), findsOneWidget);
+    expect(find.text('模型 4/4 通过'), findsOneWidget);
+    expect(find.textContaining(r'E:\HaloLabModels\portrait'), findsOneWidget);
+    expect(fake.maskCalls.any((m) => m['op'] == 'replace'), isTrue);
+    final controlsList = find.byType(ListView).last;
+    await tester.drag(controlsList, const Offset(0, -900));
+    await tester.pump();
+    await tester.drag(controlsList, const Offset(0, -900));
+    await tester.pump();
+    expect(find.textContaining('几何液化 Liquify · M3'), findsOneWidget);
+    expect(find.textContaining('LaMa 消除画笔 heal / patch · M3'), findsOneWidget);
+    await tester.drag(controlsList, const Offset(0, 1800));
+    await tester.pump();
+    await tester.drag(controlsList, const Offset(0, 900));
+    await tester.pump();
+
+    // Select single face and write per-face faceParams override.
+    await tester.ensureVisible(find.text('脸 face_1'));
+    await tester.pump();
+    await tester.tap(find.text('脸 face_1'), warnIfMissed: false);
+    await tester.pump();
+    await _pumpReal(tester, 200);
+    expect(find.textContaining('faceParams[face_1]'), findsOneWidget);
+    final evSlider = find.byType(Slider).at(1);
+    await tester.drag(evSlider, const Offset(40, 0), warnIfMissed: false);
+    await _pumpReal(tester, 300);
+    expect(fake.lastParams?['faceParams'], isNotNull);
+    expect((fake.lastParams!['faceParams'] as Map).containsKey('face_1'), isTrue);
+
+    // Mask overlay & 1:1 tile.
+    await tester.ensureVisible(find.text('掩码叠加'));
+    await tester.pump();
+    await tester.tap(find.text('掩码叠加'));
+    await _pumpReal(tester, 200);
+    expect(fake.maskOverlaySeen, isTrue);
+
+    await tester.ensureVisible(find.text('100% / 1:1'));
+    await tester.pump();
+    await tester.tap(find.text('100% / 1:1'));
+    await _pumpReal(tester, 200);
+    expect(fake.fullResSeen, isTrue);
+
+    // Export dialog & persistent structured error.
+    fake.throwExportError = true;
+    await tester.ensureVisible(find.text('导出成片'));
+    await tester.pump();
+    await tester.tap(find.text('导出成片'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('导出参数'), findsOneWidget);
+    await tester.tap(find.text('开始导出'));
+    await _pumpReal(tester, 200);
+    expect(find.textContaining('OUTPUT_OVERWRITES_SOURCE: Refusing overwrite'),
+        findsOneWidget);
+    expect(find.text('导出成片'), findsOneWidget);
+
+    state.dispose();
+    await tester.runAsync(() => dir!.delete(recursive: true));
+  });
+}

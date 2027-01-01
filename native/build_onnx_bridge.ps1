@@ -1,8 +1,9 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
+$RepoRoot = Split-Path -Parent $PSScriptRoot
 $OrtRoot = 'D:\devtools\ort\onnxruntime-win-x64-1.32.0'
 $VsDev = 'D:\devtools\VSBuildTools\Common7\Tools\Launch-VsDevShell.ps1'
-$Src = 'D:\Z30刷机\halolab-z30-studio\native\z30_onnx_eye.cpp'
-$OutDir = 'D:\Z30刷机\halolab-z30-studio\native\build'
+$Src = Join-Path $RepoRoot 'native\z30_onnx_eye.cpp'
+$OutDir = Join-Path $RepoRoot 'native\build'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 # Clean up bulky PDBs & zip cache to protect D: drive space
