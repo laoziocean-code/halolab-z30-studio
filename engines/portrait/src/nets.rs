@@ -8,11 +8,10 @@ use std::sync::Arc;
 
 use image::{imageops::FilterType, Rgb, RgbImage};
 
-use crate::imageio;
 use crate::ort::{OrtModel, OrtRuntime, OrtOutputs};
 
-pub const DETECT_CACHE_VERSION: u32 = 1;
-pub const DETECT_CACHE_MAGIC: &[u8] = b"HLD1";
+pub const DETECT_CACHE_VERSION: u32 = 2;
+pub const DETECT_CACHE_MAGIC: &[u8] = b"HLD2";
 
 #[derive(Debug, Clone, Copy)]
 pub struct KeyPoint {
@@ -46,6 +45,8 @@ pub struct Detection {
     pub selfie: Option<SelfieMasks>,
     pub birefnet: Option<RgbImage>, // 8-bit alpha mask at 1024-maxEdge
     pub eye_states: Vec<f32>,       // per face: open prob (mean of eyes, -1 if unavailable)
+    /// Per-face 478-point landmarks in src pixels (inner Vec empty if unavailable).
+    pub landmarks478: Vec<Vec<KeyPoint>>,
 }
 
 fn sigmoid(v: f32) -> f32 {
@@ -355,8 +356,10 @@ pub struct ModelBundleInner {
     pub runtime: OrtRuntime,
     pub yunet: OrtModel,
     pub selfie: OrtModel,
-    pub birefnet: OrtModel,
     pub ocec: Option<OrtModel>,
+    pub landmarker478: Option<OrtModel>,
+    pub models_dir: PathBuf,
+    pub device: String,
 }
 
 /// Arc-shared bundle so GPU->CPU fallback can swap models while a session
@@ -378,6 +381,12 @@ impl std::ops::Deref for ModelBundle {
 
 impl ModelBundle {
     pub fn open(models_dir: &Path, device: &str) -> Result<Self, String> {
+        Self::open_with_matting(models_dir, device, false)
+    }
+
+    /// BiRefNet is lazy-loaded at first `birefnet` matting run so `selfie_only`
+    /// sessions never load/run BiRefNet (saves VRAM and ~5.3s cold latency).
+    pub fn open_with_matting(models_dir: &Path, device: &str, _preload_birefnet: bool) -> Result<Self, String> {
         let runtime = OrtRuntime::init(&PathBuf::new())?;
         let open = |id: &str| -> Result<OrtModel, String> {
             let path = models_dir.join(id);
@@ -386,10 +395,77 @@ impl ModelBundle {
         };
         let yunet = open("face_detection_yunet_2023mar.onnx")?;
         let selfie = open("selfie_multiclass_256x256.onnx")?;
-        let birefnet = open("BiRefNet_lite_fp16.onnx")?;
         let ocec = open("ocec_s.onnx").ok();
-        Ok(ModelBundle(Arc::new(ModelBundleInner { runtime, yunet, selfie, birefnet, ocec })))
+        let landmarker478 = OrtModel::open(&models_dir.join("face_landmarks_478.onnx"), "cpu").ok();
+        Ok(ModelBundle(Arc::new(ModelBundleInner {
+            runtime, yunet, selfie, ocec, landmarker478,
+            models_dir: models_dir.to_path_buf(), device: device.to_string(),
+        })))
     }
+}
+
+/// MediaPipe Face Landmarker (478 pts): NHWC [1,256,256,3] RGB [0,1] on a square
+/// crop around the YuNet face box. Outputs: Identity [1,1,1,1434] crop pixels,
+/// Identity_1 [1,1,1] face-presence logit.
+pub fn landmarks_478(img: &RgbImage, f: &FaceBox, model: &OrtModel) -> Option<(Vec<KeyPoint>, f32)> {
+    let margin = 1.3f32;
+    let side = (f.w.max(f.h) * margin).round().max(32.0) as u32;
+    let cx = f.x + f.w * 0.5;
+    let cy = f.y + f.h * 0.5;
+    let mut x0 = (cx - side as f32 * 0.5).round() as i64;
+    let mut y0 = (cy - side as f32 * 0.5).round() as i64;
+    x0 = x0.clamp(0, (img.width() as i64 - side as i64).max(0));
+    y0 = y0.clamp(0, (img.height() as i64 - side as i64).max(0));
+    if side as i64 > img.width() as i64 || side as i64 > img.height() as i64 {
+        // Clamp side to image bounds and re-center the crop window.
+        let side2 = side.min(img.width()).min(img.height()).max(1);
+        let x0b = ((cx - side2 as f32 * 0.5).round() as i64).clamp(0, img.width() as i64 - side2 as i64);
+        let y0b = ((cy - side2 as f32 * 0.5).round() as i64).clamp(0, img.height() as i64 - side2 as i64);
+        return run_lm_on_crop(img, x0b as u32, y0b as u32, side2, model);
+    }
+    run_lm_on_crop(img, x0 as u32, y0 as u32, side, model)
+}
+
+fn run_lm_on_crop(img: &RgbImage, x0: u32, y0: u32, side: u32, model: &OrtModel) -> Option<(Vec<KeyPoint>, f32)> {
+    let crop = image::imageops::crop_imm(img, x0, y0, side, side).to_image();
+    let resized = if side != 256 { image::imageops::resize(&crop, 256, 256, FilterType::Triangle) } else { crop };
+    let nhwc = to_nhwc_rgb01(&resized);
+    let dims = [1i64, 256, 256, 3];
+    let outs = model.run(&nhwc, &dims).ok()?;
+    let lm_out = outs.iter().find(|o| o.data.len() >= 1434).or_else(|| outs.first())?;
+    if lm_out.data.len() < 1434 { return None; }
+    let presence = outs.iter()
+        .find(|o| o.name == "Identity_1" || o.dims == [1, 1, 1])
+        .or_else(|| outs.iter().find(|o| o.data.len() == 1))
+        .map(|o| o.data[0])
+        .unwrap_or(1.0);
+    let mut pts = Vec::with_capacity(478);
+    for i in 0..478 {
+        let lx = lm_out.data[i * 3];
+        let ly = lm_out.data[i * 3 + 1];
+        let (nx, ny) = if lx.abs().max(ly.abs()) <= 2.0 { (lx * 256.0, ly * 256.0) } else { (lx, ly) };
+        pts.push(KeyPoint { x: x0 as f32 + nx / 256.0 * side as f32, y: y0 as f32 + ny / 256.0 * side as f32 });
+    }
+    Some((pts, presence))
+}
+
+pub fn landmarks_plausible(f: &FaceBox, pts: &[KeyPoint]) -> bool {
+    if pts.len() != 478 { return false; }
+    let dim = f.w.max(f.h).max(1.0);
+    let e0x = (pts[33].x + pts[133].x) * 0.5;
+    let e0y = (pts[33].y + pts[133].y) * 0.5;
+    let e1x = (pts[362].x + pts[263].x) * 0.5;
+    let e1y = (pts[362].y + pts[263].y) * 0.5;
+    let mcx = (pts[13].x + pts[14].x) * 0.5;
+    let mcy = (pts[13].y + pts[14].y) * 0.5;
+    let eye_dist = ((e1x - e0x).powi(2) + (e1y - e0y).powi(2)).sqrt();
+    if eye_dist < f.w * 0.15 || eye_dist > f.w * 0.75 { return false; }
+    // Accept either canonical orientation (image-left eye = 33) or mirrored.
+    let k0 = f.kps[0]; let k1 = f.kps[1];
+    let direct = ((e0x - k0.x).hypot(e0y - k0.y) + (e1x - k1.x).hypot(e1y - k1.y)) * 0.5;
+    let swapped = ((e1x - k0.x).hypot(e1y - k0.y) + (e0x - k1.x).hypot(e0y - k1.y)) * 0.5;
+    let km = (mcx - (f.kps[3].x + f.kps[4].x) * 0.5).hypot(mcy - (f.kps[3].y + f.kps[4].y) * 0.5);
+    direct.min(swapped) < dim * 0.18 && km < dim * 0.24
 }
 
 pub fn run_detection(
@@ -398,18 +474,61 @@ pub fn run_detection(
     score_thresh: f32,
     use_eye_state: bool,
 ) -> Result<Detection, String> {
+    run_detection_opts(bundle, rgb, score_thresh, use_eye_state, true)
+}
+
+pub fn run_detection_opts(
+    bundle: &ModelBundle,
+    rgb: &RgbImage,
+    score_thresh: f32,
+    use_eye_state: bool,
+    use_birefnet: bool,
+) -> Result<Detection, String> {
     let src_w = rgb.width();
     let src_h = rgb.height();
     let mut faces = yunet_decode(rgb, &bundle.yunet, score_thresh)?;
 
-    // Keep largest face first before computing per-face eye states so indices align.
     faces.sort_by(|a, b| (b.w * b.h).partial_cmp(&(a.w * a.h)).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Propagate errors so DirectML OOM can trigger the engine's CPU fallback.
-    let selfie = Some(selfie_parse(rgb, &bundle.selfie)?);
-    let birefnet = Some(birefnet_alpha(rgb, &bundle.birefnet, 1024)?);
+    // 478-point landmarks: strongly negative presence logit rejects YuNet false
+    // positives; weak/inconsistent fits fall back to YuNet 5-point geometry.
+    let mut landmarks478 = Vec::with_capacity(faces.len());
+    let mut keep_flags = Vec::with_capacity(faces.len());
+    if let Some(lm_model) = &bundle.landmarker478 {
+        for f in &faces {
+            match landmarks_478(rgb, f, lm_model) {
+                Some((_pts, presence)) if presence < -3.0 => {
+                    landmarks478.push(Vec::new());
+                    keep_flags.push(false);
+                }
+                Some((pts, _presence)) if landmarks_plausible(f, &pts) => {
+                    landmarks478.push(pts);
+                    keep_flags.push(true);
+                }
+                _ => {
+                    landmarks478.push(Vec::new());
+                    keep_flags.push(true);
+                }
+            }
+        }
+    } else {
+        landmarks478.resize_with(faces.len(), Vec::new);
+        keep_flags.resize(faces.len(), true);
+    }
+    if keep_flags.iter().any(|k| !*k) {
+        let mut fi = 0usize;
+        faces.retain(|_| { let k = keep_flags[fi]; fi += 1; k });
+        let mut li = 0usize;
+        landmarks478.retain(|_| { let k = keep_flags[li]; li += 1; k });
+    }
 
-    // Eye-state per face (optional model; failure is non-fatal).
+    let selfie = Some(selfie_parse(rgb, &bundle.selfie)?);
+    let birefnet = if use_birefnet {
+        let bm = OrtModel::open(&bundle.models_dir.join("BiRefNet_lite_fp16.onnx"), &bundle.device)
+            .map_err(|e| format!("open lazy BiRefNet model: {e}"))?;
+        Some(birefnet_alpha(rgb, &bm, 1024)?)
+    } else { None };
+
     let mut eye_states = Vec::with_capacity(faces.len());
     if use_eye_state {
         if let Some(ocec) = &bundle.ocec {
@@ -422,17 +541,9 @@ pub fn run_detection(
                     let cy = (eye.y - eh / 2.0).max(0.0) as u32;
                     let ex2 = ((eye.x + ew / 2.0) as u32).min(src_w - 1);
                     let ey2 = ((eye.y + eh / 2.0) as u32).min(src_h - 1);
-                    if ex2 <= cx || ey2 <= cy {
-                        probs.push(0.5);
-                        continue;
-                    }
-                    let crop = RgbImage::from_fn(ex2 - cx, ey2 - cy, |x, y| {
-                        *rgb.get_pixel(cx + x, cy + y)
-                    });
-                    match ocec_eye_state(&crop, ocec) {
-                        Ok(p) => probs.push(p),
-                        Err(_) => probs.push(0.5),
-                    }
+                    if ex2 <= cx || ey2 <= cy { probs.push(0.5); continue; }
+                    let crop = RgbImage::from_fn(ex2 - cx, ey2 - cy, |x, y| *rgb.get_pixel(cx + x, cy + y));
+                    match ocec_eye_state(&crop, ocec) { Ok(p) => probs.push(p), Err(_) => probs.push(0.5) }
                 }
                 eye_states.push(probs.iter().sum::<f32>() / probs.len().max(1) as f32);
             }
@@ -443,11 +554,12 @@ pub fn run_detection(
         eye_states = vec![-1.0; faces.len()];
     }
 
-    Ok(Detection { src_w, src_h, faces, selfie, birefnet, eye_states })
+    Ok(Detection { src_w, src_h, faces, selfie, birefnet, eye_states, landmarks478 })
 }
 
-pub fn detection_cache_path(cache_dir: &Path, sha256: &str) -> PathBuf {
-    cache_dir.join(format!("{sha256}.detect"))
+pub fn detection_cache_path(cache_dir: &Path, sha256: &str, matting: &str) -> PathBuf {
+    let tag = if matting == "selfie_only" { "selfie" } else { "biref" };
+    cache_dir.join(format!("{sha256}.{tag}.detect"))
 }
 
 pub fn save_detection(path: &Path, det: &Detection) -> Result<(), String> {
@@ -457,7 +569,7 @@ pub fn save_detection(path: &Path, det: &Detection) -> Result<(), String> {
     buf.extend_from_slice(&det.src_w.to_le_bytes());
     buf.extend_from_slice(&det.src_h.to_le_bytes());
     buf.extend_from_slice(&(det.faces.len() as u32).to_le_bytes());
-    for f in &det.faces {
+    for (fi, f) in det.faces.iter().enumerate() {
         buf.extend_from_slice(&f.score.to_le_bytes());
         buf.extend_from_slice(&f.x.to_le_bytes());
         buf.extend_from_slice(&f.y.to_le_bytes());
@@ -466,6 +578,13 @@ pub fn save_detection(path: &Path, det: &Detection) -> Result<(), String> {
         for k in &f.kps {
             buf.extend_from_slice(&k.x.to_le_bytes());
             buf.extend_from_slice(&k.y.to_le_bytes());
+        }
+        let lm = det.landmarks478.get(fi).map(|v| v.as_slice()).unwrap_or(&[]);
+        let lm_len = if lm.len() == 478 { 478u32 } else { 0 };
+        buf.extend_from_slice(&lm_len.to_le_bytes());
+        for p in lm.iter().take(478) {
+            buf.extend_from_slice(&p.x.to_le_bytes());
+            buf.extend_from_slice(&p.y.to_le_bytes());
         }
     }
     if let Some(s) = &det.selfie {
@@ -493,15 +612,6 @@ pub fn save_detection(path: &Path, det: &Detection) -> Result<(), String> {
     fs::write(path, &buf).map_err(|e| format!("write detection cache: {e}"))
 }
 
-fn bytemuck_cast(bytes: &[f32]) -> Vec<u8> {
-    // Safe f32 -> byte copy without bytemuck dependency.
-    let mut out = Vec::with_capacity(bytes.len() * 4);
-    for v in bytes {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out
-}
-
 pub fn load_detection(path: &Path) -> Option<Detection> {
     let buf = fs::read(path).ok()?;
     if buf.len() < 4 + 4 + 4 + 4 || &buf[0..4] != DETECT_CACHE_MAGIC {
@@ -515,6 +625,7 @@ pub fn load_detection(path: &Path) -> Option<Detection> {
     let n_faces = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?) as usize;
     off += 4;
     let mut faces = Vec::with_capacity(n_faces);
+    let mut landmarks478 = Vec::with_capacity(n_faces);
     for _ in 0..n_faces {
         if off + 60 > buf.len() {
             return None;
@@ -537,8 +648,27 @@ pub fn load_detection(path: &Path) -> Option<Detection> {
             off += 4;
         }
         faces.push(FaceBox { x, y, w, h, score, kps });
+        if off + 4 <= buf.len() {
+            let n_lm = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?) as usize;
+            off += 4;
+            if n_lm == 478 && off + 478 * 8 <= buf.len() {
+                let mut lm = Vec::with_capacity(478);
+                for _ in 0..478 {
+                    let lx = f32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
+                    off += 4;
+                    let ly = f32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
+                    off += 4;
+                    lm.push(KeyPoint { x: lx, y: ly });
+                }
+                landmarks478.push(lm);
+            } else {
+                landmarks478.push(Vec::new());
+            }
+        } else {
+            landmarks478.push(Vec::new());
+        }
     }
-    let mut det = Detection { src_w, src_h, faces, selfie: None, birefnet: None, eye_states: Vec::new() };
+    let mut det = Detection { src_w, src_h, faces, selfie: None, birefnet: None, eye_states: Vec::new(), landmarks478 };
     if off < buf.len() {
         let has_selfie = buf[off];
         off += 1;

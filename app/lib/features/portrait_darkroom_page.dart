@@ -59,7 +59,12 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   String _viewMode = 'effect'; // original | mask | effect
   bool _holdBefore = false;
   bool _zoom100 = false;
-  final Map<String, dynamic> _region = const {'x': 0.25, 'y': 0.25, 'w': 0.5, 'h': 0.5};
+  final Map<String, dynamic> _region = const {
+    'x': 0.25,
+    'y': 0.25,
+    'w': 0.5,
+    'h': 0.5
+  };
   bool _engineReady = false;
   bool _initializing = false;
   bool _rendering = false;
@@ -84,21 +89,22 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   bool get _isMock => _init?.isMock ?? _caps?.isMock ?? false;
 
   String get _deviceLabel {
-    final dev = (_init?.activeDevice ?? _caps?.activeDevice ?? _client.activeDevice)
-        .toLowerCase();
+    final dev =
+        (_init?.activeDevice ?? _caps?.activeDevice ?? _client.activeDevice)
+            .toLowerCase();
     return dev.contains('directml') || dev == 'gpu' || dev == 'cuda'
         ? 'DirectML'
         : 'CPU';
   }
 
-  String? get _currentPhoto =>
-      _photos.isEmpty ? null : _photos[_selectedIdx.clamp(0, _photos.length - 1)];
+  String? get _currentPhoto => _photos.isEmpty
+      ? null
+      : _photos[_selectedIdx.clamp(0, _photos.length - 1)];
 
   bool get _effectiveBefore => _viewMode == 'original' || _holdBefore;
 
-  Map<String, dynamic> get _activeRegion => _zoom100
-      ? _region
-      : const {'x': 0.0, 'y': 0.0, 'w': 1.0, 'h': 1.0};
+  Map<String, dynamic> get _activeRegion =>
+      _zoom100 ? _region : const {'x': 0.0, 'y': 0.0, 'w': 1.0, 'h': 1.0};
 
   @override
   void initState() {
@@ -161,7 +167,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       final msg = ev.data['message'] as String?;
       setState(() {
         if (exportJob == null || ev.jobId == exportJob) _jobProgress = frac;
-        if (msg != null && msg.isNotEmpty && (exportJob == null || ev.jobId == exportJob)) {
+        if (msg != null &&
+            msg.isNotEmpty &&
+            (exportJob == null || ev.jobId == exportJob)) {
           _statusText = msg;
         }
       });
@@ -196,7 +204,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       final caps = await _client.getCapabilities();
       String modelStatus;
       try {
-        final verify = await _client.verifyModels(modelsDir: kDefaultPortraitModelsDir);
+        final verify =
+            await _client.verifyModels(modelsDir: kDefaultPortraitModelsDir);
         final models = (verify['models'] as List? ?? const []).length;
         final verified = (verify['verifiedCount'] as num?)?.toInt() ?? models;
         final total = models > 0 ? models : verified;
@@ -261,7 +270,15 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     if (!Platform.isWindows) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['jpg', 'jpeg', 'png', 'bmp', 'tif', 'tiff', 'nef'],
+      allowedExtensions: const [
+        'jpg',
+        'jpeg',
+        'png',
+        'bmp',
+        'tif',
+        'tiff',
+        'nef'
+      ],
       allowMultiple: true,
     );
     if (result == null) return;
@@ -330,7 +347,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       await _client.createEditSession(
         sessionId: sessionId,
         sourcePath: path,
-        initialState: initial.toJson(sourcePath: path, sourceSha256: info.sha256),
+        initialState:
+            initial.toJson(sourcePath: path, sourceSha256: info.sha256),
       );
       // 恢复会话后将 sidecar 中的画笔蒙版以 op:'replace' 重放到引擎。
       for (final entry in initial.masks.entries) {
@@ -357,7 +375,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
           });
         }
       } catch (_) {
-        if (mounted && epoch == _sessionEpoch) setState(() => _faces = const []);
+        if (mounted && epoch == _sessionEpoch)
+          setState(() => _faces = const []);
       }
       _requestPreview(immediate: true);
       if (mounted && epoch == _sessionEpoch) {
@@ -553,13 +572,15 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         }
         return;
       }
-      if (!mounted || epoch != _sessionEpoch || gen != _previewGeneration) return;
+      if (!mounted || epoch != _sessionEpoch || gen != _previewGeneration)
+        return;
       setState(() {
         _rendering = false;
         _statusText = '预览错误：${e.code} ${e.message}';
       });
     } catch (e) {
-      if (!mounted || epoch != _sessionEpoch || gen != _previewGeneration) return;
+      if (!mounted || epoch != _sessionEpoch || gen != _previewGeneration)
+        return;
       setState(() {
         _rendering = false;
         _statusText = '预览错误：INTERNAL_ERROR $e';
@@ -573,7 +594,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     final stamped = prev.copyWith(revision: ++_revisionSeq);
     setState(() => _edit = stamped);
     if (_currentPhoto != null) {
-      unawaited(_store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
+      unawaited(
+          _store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
     }
     _requestPreview(immediate: true);
   }
@@ -584,7 +606,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     final stamped = next.copyWith(revision: ++_revisionSeq);
     setState(() => _edit = stamped);
     if (_currentPhoto != null) {
-      unawaited(_store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
+      unawaited(
+          _store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
     }
     _requestPreview(immediate: true);
   }
@@ -730,7 +753,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       selected = await FilePicker.platform.saveFile(
         dialogTitle: '导出人像成片（禁止覆盖原图）',
         fileName: _fileName(defaultOut),
-        allowedExtensions: format == 'tiff16' ? const ['tif', 'tiff'] : const ['jpg', 'jpeg'],
+        allowedExtensions:
+            format == 'tiff16' ? const ['tif', 'tiff'] : const ['jpg', 'jpeg'],
         type: FileType.custom,
       );
     }
@@ -875,7 +899,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         for (final e in _edit.faceParams.entries)
           e.key: Map<String, dynamic>.from(e.value),
       };
-      final section = Map<String, dynamic>.from(nextFaces[fid]?[module] as Map? ?? {});
+      final section =
+          Map<String, dynamic>.from(nextFaces[fid]?[module] as Map? ?? {});
       section[key] = value;
       nextFaces[fid] = <String, dynamic>{
         ...?nextFaces[fid],
@@ -886,34 +911,99 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
 
     switch (globalModule ?? module) {
       case 'tone':
-        final t = _edit.tone;
         return _edit.copyWith(
-          tone: t.copyWith(
-            exposureEv: key == 'exposureEv' ? value : null,
-            warmth: key == 'warmth' ? value : null,
-            saturation: key == 'saturation' ? value : null,
-          ),
+          tone:
+              PortraitToneParams.fromJson({..._edit.tone.toJson(), key: value}),
         );
       case 'skin':
         return _edit.copyWith(
-          skin: _edit.skin.copyWith(
-            smooth: key == 'smooth' ? value : null,
-            blemish: key == 'blemish' ? value : null,
-          ),
+          skin:
+              PortraitSkinParams.fromJson({..._edit.skin.toJson(), key: value}),
         );
       case 'eyes':
-        return _edit.copyWith(eyes: _edit.eyes.copyWith(amount: value));
+        return _edit.copyWith(
+          eyes:
+              PortraitEyesParams.fromJson({..._edit.eyes.toJson(), key: value}),
+        );
       case 'mouth':
-        return _edit.copyWith(mouth: _edit.mouth.copyWith(amount: value));
+        return _edit.copyWith(
+          mouth: PortraitMouthParams.fromJson(
+              {..._edit.mouth.toJson(), key: value}),
+        );
       case 'backdrop':
-        return _edit.copyWith(backdrop: _edit.backdrop.copyWith(amount: value));
+        return _edit.copyWith(
+          backdrop: PortraitBackdropParams.fromJson(
+              {..._edit.backdrop.toJson(), key: value}),
+        );
       case 'dodgeBurn':
-        return _edit.copyWith(dodgeBurn: _edit.dodgeBurn.copyWith(amount: value));
+        return _edit.copyWith(
+          dodgeBurn: PortraitDodgeBurnParams.fromJson(
+              {..._edit.dodgeBurn.toJson(), key: value}),
+        );
       case 'relight':
-        return _edit.copyWith(relight: _edit.relight.copyWith(amount: value));
+        return _edit.copyWith(
+          relight: _edit.relight.copyWith(amount: value),
+        );
       default:
         return _edit;
     }
+  }
+
+  void _resetModule(String moduleId) {
+    final fid = _edit.selectedFaceId;
+    if (fid != null && fid.isNotEmpty) {
+      final nextFaces = <String, Map<String, dynamic>>{
+        for (final e in _edit.faceParams.entries)
+          e.key: Map<String, dynamic>.from(e.value),
+      };
+      final entry = Map<String, dynamic>.from(nextFaces[fid] ?? {});
+      entry.remove(moduleId);
+      nextFaces[fid] = entry;
+      _commitEdit(_edit.copyWith(faceParams: nextFaces), immediate: true);
+      return;
+    }
+    switch (moduleId) {
+      case 'tone':
+        _commitEdit(_edit.copyWith(tone: const PortraitToneParams()),
+            immediate: true);
+      case 'skin':
+        _commitEdit(_edit.copyWith(skin: const PortraitSkinParams()),
+            immediate: true);
+      case 'eyes':
+        _commitEdit(_edit.copyWith(eyes: const PortraitEyesParams()),
+            immediate: true);
+      case 'mouth':
+        _commitEdit(_edit.copyWith(mouth: const PortraitMouthParams()),
+            immediate: true);
+      case 'backdrop':
+        _commitEdit(_edit.copyWith(backdrop: const PortraitBackdropParams()),
+            immediate: true);
+      case 'dodgeBurn':
+        _commitEdit(_edit.copyWith(dodgeBurn: const PortraitDodgeBurnParams()),
+            immediate: true);
+      case 'relight':
+        _commitEdit(_edit.copyWith(relight: const PortraitSimpleModuleParams()),
+            immediate: true);
+    }
+  }
+
+  Widget _groupSlider(String module, String label, String key, double fallback,
+      {double min = 0.0, double max = 1.0, int? decimals}) {
+    final v = _moduleValue(module, key, fallback);
+    final d = decimals ?? (min < 0 || max <= 2 && max != 1 ? 2 : 0);
+    final display = d == 0
+        ? '${(v * (max <= 1 && min >= 0 ? 100 : 1)).round()}'
+        : v.toStringAsFixed(d);
+    final scope = _edit.selectedFaceId ?? 'global';
+    return _buildSliderRow(
+      label: label,
+      value: v,
+      min: min,
+      max: max,
+      display: display,
+      onChanged: (nv) => _commitEdit(_withModuleValue(module, key, nv),
+          coalesceKey: '$module.$key.$scope'),
+    );
   }
 
   void _selectFace(String? faceId) {
@@ -1064,11 +1154,15 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
           ),
           GlassBadge(
             label: _deviceLabel,
-            color: _deviceLabel == 'DirectML' ? HaloColors.tealBright : HaloColors.inkSecondary,
+            color: _deviceLabel == 'DirectML'
+                ? HaloColors.tealBright
+                : HaloColors.inkSecondary,
           ),
           GlassBadge(
             label: '模型 $_modelsStatus',
-            color: _modelsStatus.contains('通过') ? HaloColors.ok : HaloColors.inkMuted,
+            color: _modelsStatus.contains('通过')
+                ? HaloColors.ok
+                : HaloColors.inkMuted,
           ),
           Text(
             'modelsDir: $kDefaultPortraitModelsDir',
@@ -1079,7 +1173,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             ),
           ),
           if (_crashed)
-            Text('引擎已崩溃', style: TextStyle(fontSize: 11, color: HaloColors.danger)),
+            Text('引擎已崩溃',
+                style: TextStyle(fontSize: 11, color: HaloColors.danger)),
         ],
       ),
     );
@@ -1106,14 +1201,16 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
           Icon(icon, size: 15, color: color),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(text, style: TextStyle(fontSize: 12, color: HaloColors.ink)),
+            child: Text(text,
+                style: TextStyle(fontSize: 12, color: HaloColors.ink)),
           ),
           if (actionLabel != null && onAction != null)
             GlassButton(label: actionLabel, compact: true, onPressed: onAction),
           if (onClose != null)
             IconButton(
               visualDensity: VisualDensity.compact,
-              icon: Icon(Icons.close_rounded, size: 15, color: HaloColors.inkMuted),
+              icon: Icon(Icons.close_rounded,
+                  size: 15, color: HaloColors.inkMuted),
               onPressed: onClose,
             ),
         ],
@@ -1130,9 +1227,17 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         children: [
           Row(
             children: [
-              Text('胶片条', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+              Text('胶片条',
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: HaloColors.ink)),
               const Spacer(),
-              Text('${_photos.length}', style: TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted)),
+              Text('${_photos.length}',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'JetBrainsMono',
+                      color: HaloColors.inkMuted)),
             ],
           ),
           const SizedBox(height: 8),
@@ -1142,11 +1247,17 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.photo_library_outlined, size: 26, color: HaloColors.inkMuted),
+                        Icon(Icons.photo_library_outlined,
+                            size: 26, color: HaloColors.inkMuted),
                         const SizedBox(height: 8),
-                        Text('暂无照片', style: TextStyle(fontSize: 12, color: HaloColors.inkMuted)),
+                        Text('暂无照片',
+                            style: TextStyle(
+                                fontSize: 12, color: HaloColors.inkMuted)),
                         const SizedBox(height: 8),
-                        GlassButton(label: '选择照片', compact: true, onPressed: _pickPhotos),
+                        GlassButton(
+                            label: '选择照片',
+                            compact: true,
+                            onPressed: _pickPhotos),
                       ],
                     ),
                   )
@@ -1163,23 +1274,45 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(8),
-                            color: selected ? HaloColors.tealSoftBg : HaloColors.surfaceSunken,
-                            border: Border.all(color: selected ? HaloColors.teal.withValues(alpha: 0.55) : HaloColors.hairline),
+                            color: selected
+                                ? HaloColors.tealSoftBg
+                                : HaloColors.surfaceSunken,
+                            border: Border.all(
+                                color: selected
+                                    ? HaloColors.teal.withValues(alpha: 0.55)
+                                    : HaloColors.hairline),
                           ),
                           child: Row(
                             children: [
                               Container(
                                 width: 38,
                                 height: 38,
-                                decoration: BoxDecoration(borderRadius: BorderRadius.circular(5), color: HaloColors.wellDark),
+                                decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(5),
+                                    color: HaloColors.wellDark),
                                 clipBehavior: Clip.antiAlias,
-                                child: File(p).existsSync() && !p.toLowerCase().endsWith('.nef')
-                                    ? Image.file(File(p), fit: BoxFit.cover, cacheWidth: 120, errorBuilder: (_, __, ___) => Icon(Icons.image_outlined, size: 16, color: HaloColors.inkMuted))
-                                    : Icon(Icons.raw_on_rounded, size: 16, color: HaloColors.inkMuted),
+                                child: File(p).existsSync() &&
+                                        !p.toLowerCase().endsWith('.nef')
+                                    ? Image.file(File(p),
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 120,
+                                        errorBuilder: (_, __, ___) => Icon(
+                                            Icons.image_outlined,
+                                            size: 16,
+                                            color: HaloColors.inkMuted))
+                                    : Icon(Icons.raw_on_rounded,
+                                        size: 16, color: HaloColors.inkMuted),
                               ),
                               const SizedBox(width: 8),
                               Expanded(
-                                child: Text(_fileName(p), maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: selected ? HaloColors.ink : HaloColors.inkSecondary)),
+                                child: Text(_fileName(p),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        color: selected
+                                            ? HaloColors.ink
+                                            : HaloColors.inkSecondary)),
                               ),
                             ],
                           ),
@@ -1262,13 +1395,22 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                   _requestPreview(immediate: true);
                 },
               ),
-              GlassButton(label: '撤销', icon: Icons.undo_rounded, compact: true, onPressed: _history.canUndo ? _undo : null),
-              GlassButton(label: '重做', icon: Icons.redo_rounded, compact: true, onPressed: _history.canRedo ? _redo : null),
+              GlassButton(
+                  label: '撤销',
+                  icon: Icons.undo_rounded,
+                  compact: true,
+                  onPressed: _history.canUndo ? _undo : null),
+              GlassButton(
+                  label: '重做',
+                  icon: Icons.redo_rounded,
+                  compact: true,
+                  onPressed: _history.canRedo ? _redo : null),
               if (_rendering)
                 SizedBox(
                   width: 14,
                   height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 1.8, color: HaloColors.tealBright),
+                  child: CircularProgressIndicator(
+                      strokeWidth: 1.8, color: HaloColors.tealBright),
                 ),
             ],
           ),
@@ -1286,11 +1428,15 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                   ? Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.face_retouching_natural_outlined, size: 40, color: HaloColors.inkMuted),
+                        Icon(Icons.face_retouching_natural_outlined,
+                            size: 40, color: HaloColors.inkMuted),
                         const SizedBox(height: 10),
                         Text(
-                          _currentPhoto == null ? '导入或从暗房筛图发送人像照片开始精修' : '等待引擎返回 RGBA8 预览帧…',
-                          style: TextStyle(fontSize: 12.5, color: HaloColors.inkMuted),
+                          _currentPhoto == null
+                              ? '导入或从暗房筛图发送人像照片开始精修'
+                              : '等待引擎返回 RGBA8 预览帧…',
+                          style: TextStyle(
+                              fontSize: 12.5, color: HaloColors.inkMuted),
                         ),
                       ],
                     )
@@ -1305,18 +1451,25 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                         );
                         return GestureDetector(
                           onTapUp: (d) {
-                            final hit = painter.faceAt(d.localPosition, Size(constraints.maxWidth, constraints.maxHeight));
+                            final hit = painter.faceAt(
+                                d.localPosition,
+                                Size(constraints.maxWidth,
+                                    constraints.maxHeight));
                             if (hit != null) _selectFace(hit);
                           },
                           onHorizontalDragUpdate: (d) {
-                            if (d.localPosition.dx < constraints.maxWidth * 0.35) {
-                              if (!_holdBefore) setState(() => _holdBefore = true);
+                            if (d.localPosition.dx <
+                                constraints.maxWidth * 0.35) {
+                              if (!_holdBefore)
+                                setState(() => _holdBefore = true);
                             } else if (_holdBefore) {
                               setState(() => _holdBefore = false);
                             }
                           },
-                          onHorizontalDragEnd: (_) => setState(() => _holdBefore = false),
-                          onHorizontalDragCancel: () => setState(() => _holdBefore = false),
+                          onHorizontalDragEnd: (_) =>
+                              setState(() => _holdBefore = false),
+                          onHorizontalDragCancel: () =>
+                              setState(() => _holdBefore = false),
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -1347,14 +1500,22 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                   _statusText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11.5, fontFamily: 'JetBrainsMono', color: HaloColors.inkSecondary),
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontFamily: 'JetBrainsMono',
+                      color: HaloColors.inkSecondary),
                 ),
               ),
               if (_previewW > 0 && _previewH > 0)
-                Text('$_previewW×$_previewH RGBA8', style: TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted)),
+                Text('$_previewW×$_previewH RGBA8',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'JetBrainsMono',
+                        color: HaloColors.inkMuted)),
               if (_lastExportPath != null) ...[
                 const SizedBox(width: 10),
-                Text('已存 ${_fileName(_lastExportPath!)}', style: TextStyle(fontSize: 11, color: HaloColors.ok)),
+                Text('已存 ${_fileName(_lastExportPath!)}',
+                    style: TextStyle(fontSize: 11, color: HaloColors.ok)),
               ],
             ],
           ),
@@ -1372,9 +1533,17 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         children: [
           Row(
             children: [
-              Text('精修模块', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+              Text('精修模块',
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: HaloColors.ink)),
               const Spacer(),
-              Text('rev ${_edit.revision}', style: TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted)),
+              Text('rev ${_edit.revision}',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'JetBrainsMono',
+                      color: HaloColors.inkMuted)),
             ],
           ),
           const SizedBox(height: 8),
@@ -1383,7 +1552,10 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              GlassCapsule(label: '全局', selected: selectedFace == null, onTap: () => _selectFace(null)),
+              GlassCapsule(
+                  label: '全局',
+                  selected: selectedFace == null,
+                  onTap: () => _selectFace(null)),
               for (var i = 0; i < _faces.length; i++)
                 GlassCapsule(
                   label: '脸 ${_faces[i].faceId}',
@@ -1395,7 +1567,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
           if (selectedFace != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Text('当前调参写入 faceParams[$selectedFace]', style: TextStyle(fontSize: 11, color: HaloColors.tealBright)),
+              child: Text('当前调参写入 faceParams[$selectedFace]',
+                  style: TextStyle(fontSize: 11, color: HaloColors.tealBright)),
             ),
           const SizedBox(height: 6),
           _buildSliderRow(
@@ -1404,14 +1577,45 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             min: 0.0,
             max: 1.0,
             display: '${(_edit.opacity * 100).round()}%',
-            onChanged: (v) => _commitEdit(_edit.copyWith(opacity: v), coalesceKey: 'opacity'),
+            onChanged: (v) =>
+                _commitEdit(_edit.copyWith(opacity: v), coalesceKey: 'opacity'),
           ),
           Row(
             children: [
-              Expanded(child: Text('水平翻转预览', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary))),
+              Expanded(
+                  child: Text('水平翻转预览',
+                      style: TextStyle(
+                          fontSize: 12, color: HaloColors.inkSecondary))),
               Switch.adaptive(
                 value: _edit.flipHorizontal,
-                onChanged: (v) => _commitEdit(_edit.copyWith(flipHorizontal: v), immediate: true),
+                onChanged: (v) => _commitEdit(_edit.copyWith(flipHorizontal: v),
+                    immediate: true),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('主体抠图模式',
+              style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ChoiceChip(
+                key: const ValueKey('matting_birefnet'),
+                label: const Text('高质量 BiRefNet'),
+                selected: _edit.subjectMatting == 'birefnet',
+                onSelected: (_) => _commitEdit(
+                    _edit.copyWith(subjectMatting: 'birefnet'),
+                    immediate: true),
+              ),
+              ChoiceChip(
+                key: const ValueKey('matting_selfie_only'),
+                label: const Text('轻量快速 Selfie'),
+                selected: _edit.subjectMatting == 'selfie_only',
+                onSelected: (_) => _commitEdit(
+                    _edit.copyWith(subjectMatting: 'selfie_only'),
+                    immediate: true),
               ),
             ],
           ),
@@ -1425,8 +1629,11 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 value: _toneValue('exposureEv', 0.0),
                 min: -2.0,
                 max: 2.0,
-                display: '${_toneValue('exposureEv', 0.0) >= 0 ? '+' : ''}${_toneValue('exposureEv', 0.0).toStringAsFixed(2)}',
-                onChanged: (v) => _commitEdit(_withModuleValue('tone', 'exposureEv', v), coalesceKey: 'tone.exposureEv.${selectedFace ?? 'global'}'),
+                display:
+                    '${_toneValue('exposureEv', 0.0) >= 0 ? '+' : ''}${_toneValue('exposureEv', 0.0).toStringAsFixed(2)}',
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'exposureEv', v),
+                    coalesceKey: 'tone.exposureEv.${selectedFace ?? 'global'}'),
               ),
               _buildSliderRow(
                 label: '色温偏移',
@@ -1434,7 +1641,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 min: -1.0,
                 max: 1.0,
                 display: _toneValue('warmth', 0.0).toStringAsFixed(2),
-                onChanged: (v) => _commitEdit(_withModuleValue('tone', 'warmth', v), coalesceKey: 'tone.warmth.${selectedFace ?? 'global'}'),
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'warmth', v),
+                    coalesceKey: 'tone.warmth.${selectedFace ?? 'global'}'),
               ),
               _buildSliderRow(
                 label: '饱和度',
@@ -1442,104 +1651,112 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 min: 0.0,
                 max: 2.0,
                 display: _toneValue('saturation', 1.0).toStringAsFixed(2),
-                onChanged: (v) => _commitEdit(_withModuleValue('tone', 'saturation', v), coalesceKey: 'tone.saturation.${selectedFace ?? 'global'}'),
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'saturation', v),
+                    coalesceKey: 'tone.saturation.${selectedFace ?? 'global'}'),
               ),
             ],
           ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.skin,
             title: '皮肤 (Skin)',
+            onReset: () => _resetModule('skin'),
             children: [
-              _buildSliderRow(
-                label: '质感磨皮',
-                value: _moduleValue('skin', 'smooth', 0.0),
-                min: 0.0,
-                max: 1.0,
-                display: '${(_moduleValue('skin', 'smooth', 0.0) * 100).round()}',
-                onChanged: (v) => _commitEdit(_withModuleValue('skin', 'smooth', v), coalesceKey: 'skin.smooth.${selectedFace ?? 'global'}'),
+              _groupSlider('skin', '质感磨皮', 'smooth', 0.0),
+              _groupSlider('skin', '毛孔纹理保留', 'texturePreserve', 0.65),
+              _groupSlider('skin', '祛痘/斑点', 'blemish', 0.0),
+              _groupSlider('skin', '油光抑制', 'oilControl', 0.0),
+              _groupSlider('skin', '肤色均匀', 'evenTone', 0.0),
+              const Divider(height: 10),
+              Text('Face / Neck / Body 分区磨皮',
+                  style: TextStyle(fontSize: 11, color: HaloColors.inkMuted)),
+              _groupSlider('skin', '面部磨皮 (Face)', 'faceSmooth', 0.0),
+              _groupSlider('skin', '颈部磨皮 (Neck)', 'neckSmooth', 0.0),
+              _groupSlider('skin', '身体磨皮 (Body)', 'bodySmooth', 0.0),
+              Row(
+                children: [
+                  Expanded(
+                      child: Text('保护痣',
+                          style: TextStyle(
+                              fontSize: 11.5, color: HaloColors.inkSecondary))),
+                  Switch(
+                    value: _edit.skin.protectMoles,
+                    onChanged: (v) => _commitEdit(_edit.copyWith(
+                        skin: _edit.skin.copyWith(protectMoles: v))),
+                  ),
+                ],
               ),
-              _buildSliderRow(
-                label: '祛痘/斑点',
-                value: _moduleValue('skin', 'blemish', 0.0),
-                min: 0.0,
-                max: 1.0,
-                display: '${(_moduleValue('skin', 'blemish', 0.0) * 100).round()}',
-                onChanged: (v) => _commitEdit(_withModuleValue('skin', 'blemish', v), coalesceKey: 'skin.blemish.${selectedFace ?? 'global'}'),
-              ),
+              _groupSlider('skin', '痣保护阈值', 'moleThreshold', 12.0,
+                  min: 2.0, max: 40.0, decimals: 1),
             ],
           ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.eyes,
             title: '眼部 (Eyes)',
+            onReset: () => _resetModule('eyes'),
             children: [
-              _buildSliderRow(
-                label: '明眸增强',
-                value: _moduleValue('eyes', 'amount', 0.0),
-                min: 0.0,
-                max: 1.0,
-                display: '${(_moduleValue('eyes', 'amount', 0.0) * 100).round()}',
-                onChanged: (v) => _commitEdit(_withModuleValue('eyes', 'amount', v), coalesceKey: 'eyes.amount.${selectedFace ?? 'global'}'),
-              ),
+              _groupSlider('eyes', '明眸增强', 'amount', 0.0),
+              _groupSlider('eyes', '黑眼圈', 'darkCircle', 0.0),
+              _groupSlider('eyes', '眼袋', 'eyeBag', 0.0),
+              _groupSlider('eyes', '眼白提亮', 'eyeWhite', 0.0),
+              _groupSlider('eyes', '去红血丝', 'redness', 0.0),
             ],
           ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.mouth,
-            title: '唇部 (Mouth)',
+            title: '唇齿 (Mouth)',
+            onReset: () => _resetModule('mouth'),
             children: [
-              _buildSliderRow(
-                label: '气色润泽',
-                value: _moduleValue('mouth', 'amount', 0.0),
-                min: 0.0,
-                max: 1.0,
-                display: '${(_moduleValue('mouth', 'amount', 0.0) * 100).round()}',
-                onChanged: (v) => _commitEdit(_withModuleValue('mouth', 'amount', v), coalesceKey: 'mouth.amount.${selectedFace ?? 'global'}'),
-              ),
+              _groupSlider('mouth', '气色润泽', 'amount', 0.0),
+              _groupSlider('mouth', '牙齿美白', 'teethWhiten', 0.0),
+              _groupSlider('mouth', '唇色浓淡', 'lipColor', 0.0,
+                  min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('mouth', '唇色色相偏移', 'lipHue', 0.0,
+                  min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('mouth', '唇色饱和度', 'lipSaturation', 0.0,
+                  min: -1.0, max: 1.0, decimals: 2),
             ],
           ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.backdrop,
-            title: '背景虚化 (Backdrop)',
+            title: '背景平滑与亮度 (Backdrop)',
+            onReset: () => _resetModule('backdrop'),
             children: [
-              _buildSliderRow(
-                label: '背景柔化',
-                value: _moduleValue('backdrop', 'amount', 0.0),
-                min: 0.0,
-                max: 1.0,
-                display: '${(_moduleValue('backdrop', 'amount', 0.0) * 100).round()}',
-                onChanged: (v) => _commitEdit(_edit.copyWith(backdrop: _edit.backdrop.copyWith(amount: v)), coalesceKey: 'backdrop.amount'),
-              ),
+              _groupSlider('backdrop', '背景平滑', 'amount', 0.0),
+              _groupSlider('backdrop', '背景亮度均匀', 'brightness', 0.0,
+                  min: -1.0, max: 1.0, decimals: 2),
             ],
           ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.dodgeBurn,
-            title: '中性灰 (Dodge & Burn)',
+            title: '中性灰光影 (Dodge & Burn)',
+            onReset: () => _resetModule('dodgeBurn'),
             children: [
-              _buildSliderRow(
-                label: '立体光影',
-                value: _moduleValue('dodgeBurn', 'amount', 0.0),
-                min: 0.0,
-                max: 1.0,
-                display: '${(_moduleValue('dodgeBurn', 'amount', 0.0) * 100).round()}',
-                onChanged: (v) => _commitEdit(_edit.copyWith(dodgeBurn: _edit.dodgeBurn.copyWith(amount: v)), coalesceKey: 'dodgeBurn.amount'),
-              ),
+              _groupSlider('dodgeBurn', '立体光影', 'amount', 0.0),
+              _groupSlider('dodgeBurn', '局部提亮 Dodge', 'dodge', 0.0),
+              _groupSlider('dodgeBurn', '局部压暗 Burn', 'burn', 0.0),
             ],
           ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.relight,
-            title: '径向补光 (Relight)',
+            title: '径向补光 (Relight · M3)',
+            m3Disabled: true,
             children: [
               _buildSliderRow(
-                label: '面部补光',
-                value: _moduleValue('relight', 'amount', 0.0),
-                min: 0.0,
-                max: 1.0,
-                display: '${(_moduleValue('relight', 'amount', 0.0) * 100).round()}',
-                onChanged: (v) => _commitEdit(_edit.copyWith(relight: _edit.relight.copyWith(amount: v)), coalesceKey: 'relight.amount'),
-              ),
+                  label: '面部补光 · M3',
+                  value: 0.0,
+                  min: 0.0,
+                  max: 1.0,
+                  display: 'M3',
+                  onChanged: null),
             ],
           ),
           const Divider(height: 18),
-          Text('M3 未交付模块（引擎尚未生效，已禁用）', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.inkMuted)),
+          Text('M3 未交付模块（引擎尚未生效，已禁用）',
+              style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: HaloColors.inkMuted)),
           const SizedBox(height: 4),
           _buildM3ModuleTile('几何液化 Liquify · M3'),
           _buildM3ModuleTile('LaMa 消除画笔 heal / patch · M3'),
@@ -1558,23 +1775,37 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
               ),
             ],
           ),
+          _buildM3ModuleTile('预设与批处理 Presets / Batch · M3'),
           const Divider(height: 18),
           InkWell(
-            onTap: () => setState(() => _diagnosticsExpanded = !_diagnosticsExpanded),
+            onTap: () =>
+                setState(() => _diagnosticsExpanded = !_diagnosticsExpanded),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  Text('引擎诊断与故障注入', style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted)),
+                  Text('引擎诊断与故障注入',
+                      style: TextStyle(
+                          fontSize: 11.5, color: HaloColors.inkMuted)),
                   const Spacer(),
-                  Icon(_diagnosticsExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 16, color: HaloColors.inkMuted),
+                  Icon(
+                      _diagnosticsExpanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 16,
+                      color: HaloColors.inkMuted),
                 ],
               ),
             ),
           ),
           if (_diagnosticsExpanded) ...[
             const SizedBox(height: 6),
-            Text('引擎: ${_init?.engineVersion ?? '未连接'} · 模型数: ${_caps?.models.length ?? 0}', style: TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.inkSecondary)),
+            Text(
+                '引擎: ${_init?.engineVersion ?? '未连接'} · 模型数: ${_caps?.models.length ?? 0}',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'JetBrainsMono',
+                    color: HaloColors.inkSecondary)),
             const SizedBox(height: 8),
             Wrap(
               spacing: 6,
@@ -1583,13 +1814,16 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 GlassButton(
                   label: '模拟 OOM 降级',
                   compact: true,
-                  onPressed: _isMock && _activeSessionId != null ? () => _requestPreview(immediate: true, mockFault: 'oom') : null,
+                  onPressed: _isMock && _activeSessionId != null
+                      ? () => _requestPreview(immediate: true, mockFault: 'oom')
+                      : null,
                 ),
                 GlassButton(
                   label: '模拟崩溃',
                   compact: true,
                   danger: true,
-                  onPressed: _isMock && _engineReady ? _injectCrashForTest : null,
+                  onPressed:
+                      _isMock && _engineReady ? _injectCrashForTest : null,
                 ),
               ],
             ),
@@ -1604,7 +1838,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          Expanded(child: Text(title, style: TextStyle(fontSize: 12, color: HaloColors.inkMuted))),
+          Expanded(
+              child: Text(title,
+                  style: TextStyle(fontSize: 12, color: HaloColors.inkMuted))),
           Switch(value: false, onChanged: null),
         ],
       ),
@@ -1616,6 +1852,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     required String title,
     required List<Widget> children,
     bool m3Disabled = false,
+    VoidCallback? onReset,
   }) {
     final enabled = !m3Disabled && _edit.isModuleEnabled(moduleId);
     return Container(
@@ -1631,12 +1868,30 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         children: [
           Row(
             children: [
-              Expanded(child: Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: enabled ? HaloColors.ink : HaloColors.inkMuted))),
+              Expanded(
+                  child: Text(title,
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color:
+                              enabled ? HaloColors.ink : HaloColors.inkMuted))),
+              if (onReset != null && !m3Disabled)
+                IconButton(
+                  key: ValueKey('reset_$moduleId'),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '重置本组参数',
+                  icon: Icon(Icons.restart_alt_rounded,
+                      size: 16, color: HaloColors.inkMuted),
+                  onPressed: enabled ? onReset : null,
+                ),
               SizedBox(
                 height: 24,
                 child: Switch(
                   value: enabled,
-                  onChanged: m3Disabled ? null : (_) => _commitEdit(_edit.toggleModule(moduleId), immediate: true),
+                  onChanged: m3Disabled
+                      ? null
+                      : (_) => _commitEdit(_edit.toggleModule(moduleId),
+                          immediate: true),
                 ),
               ),
             ],
@@ -1661,12 +1916,25 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         children: [
           Row(
             children: [
-              Text(label, style: TextStyle(fontSize: 11.5, color: onChanged == null ? HaloColors.inkMuted : HaloColors.inkSecondary)),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      color: onChanged == null
+                          ? HaloColors.inkMuted
+                          : HaloColors.inkSecondary)),
               const Spacer(),
-              Text(display, style: TextStyle(fontSize: 11, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted)),
+              Text(display,
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'JetBrainsMono',
+                      color: HaloColors.inkMuted)),
             ],
           ),
-          Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged),
+          Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              onChanged: onChanged),
         ],
       ),
     );
@@ -1739,7 +2007,8 @@ class _FaceBoxesPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = selected ? 2.6 : 1.6
         ..color = selected ? const Color(0xFF2DD4BF) : const Color(0xCCFFFFFF);
-      canvas.drawRRect(RRect.fromRectAndRadius(r, const Radius.circular(4)), paint);
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(r, const Radius.circular(4)), paint);
       final hitPaint = Paint()..color = Colors.transparent;
       canvas.drawRect(r.inflate(4), hitPaint);
     }

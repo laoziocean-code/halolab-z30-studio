@@ -146,47 +146,83 @@ class PortraitToneParams {
   }
 }
 
-/// 皮肤磨皮与匀色参数（M1 占位契约）。
+/// 皮肤精修参数（M2b：Face/Neck/Body 分区、纹理保留、痘痘/痣保护、油光抑制）。
 class PortraitSkinParams {
   const PortraitSkinParams({
     this.smooth = 0.0,
+    this.faceSmooth = 0.0,
+    this.neckSmooth = 0.0,
+    this.bodySmooth = 0.0,
     this.blemish = 0.0,
     this.evenTone = 0.0,
+    this.oilControl = 0.0,
     this.texturePreserve = 0.65,
+    this.protectMoles = true,
+    this.moleThreshold = 12.0,
   });
 
   final double smooth;
+  final double faceSmooth;
+  final double neckSmooth;
+  final double bodySmooth;
   final double blemish;
   final double evenTone;
+  final double oilControl;
   final double texturePreserve;
+  final bool protectMoles;
+  final double moleThreshold;
 
   PortraitSkinParams copyWith({
     double? smooth,
+    double? faceSmooth,
+    double? neckSmooth,
+    double? bodySmooth,
     double? blemish,
     double? evenTone,
+    double? oilControl,
     double? texturePreserve,
+    bool? protectMoles,
+    double? moleThreshold,
   }) =>
       PortraitSkinParams(
         smooth: smooth ?? this.smooth,
+        faceSmooth: faceSmooth ?? this.faceSmooth,
+        neckSmooth: neckSmooth ?? this.neckSmooth,
+        bodySmooth: bodySmooth ?? this.bodySmooth,
         blemish: blemish ?? this.blemish,
         evenTone: evenTone ?? this.evenTone,
+        oilControl: oilControl ?? this.oilControl,
         texturePreserve: texturePreserve ?? this.texturePreserve,
+        protectMoles: protectMoles ?? this.protectMoles,
+        moleThreshold: moleThreshold ?? this.moleThreshold,
       );
 
   Map<String, dynamic> toJson() => {
         'smooth': smooth,
+        'faceSmooth': faceSmooth,
+        'neckSmooth': neckSmooth,
+        'bodySmooth': bodySmooth,
         'blemish': blemish,
         'evenTone': evenTone,
+        'oilControl': oilControl,
         'texturePreserve': texturePreserve,
+        'protectMoles': protectMoles,
+        'moleThreshold': moleThreshold,
       };
 
   factory PortraitSkinParams.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const PortraitSkinParams();
     return PortraitSkinParams(
       smooth: (json['smooth'] as num?)?.toDouble() ?? 0.0,
+      faceSmooth: (json['faceSmooth'] as num?)?.toDouble() ?? 0.0,
+      neckSmooth: (json['neckSmooth'] as num?)?.toDouble() ?? 0.0,
+      bodySmooth: (json['bodySmooth'] as num?)?.toDouble() ?? 0.0,
       blemish: (json['blemish'] as num?)?.toDouble() ?? 0.0,
       evenTone: (json['evenTone'] as num?)?.toDouble() ?? 0.0,
+      oilControl: (json['oilControl'] as num?)?.toDouble() ?? 0.0,
       texturePreserve: (json['texturePreserve'] as num?)?.toDouble() ?? 0.65,
+      protectMoles: json['protectMoles'] as bool? ?? true,
+      moleThreshold: (json['moleThreshold'] as num?)?.toDouble() ?? 12.0,
     );
   }
 }
@@ -221,6 +257,171 @@ class PortraitSimpleModuleParams {
   }
 }
 
+/// 眼部独立精修参数（明眸、黑眼圈、眼袋、眼白提亮、去红血丝）。
+class PortraitEyesParams {
+  const PortraitEyesParams({
+    this.amount = 0.0,
+    this.darkCircle = 0.0,
+    this.eyeBag = 0.0,
+    this.eyeWhite = 0.0,
+    this.redness = 0.0,
+  });
+
+  final double amount;
+  final double darkCircle;
+  final double eyeBag;
+  final double eyeWhite;
+  final double redness;
+
+  PortraitEyesParams copyWith({
+    double? amount,
+    double? darkCircle,
+    double? eyeBag,
+    double? eyeWhite,
+    double? redness,
+  }) =>
+      PortraitEyesParams(
+        amount: amount ?? this.amount,
+        darkCircle: darkCircle ?? this.darkCircle,
+        eyeBag: eyeBag ?? this.eyeBag,
+        eyeWhite: eyeWhite ?? this.eyeWhite,
+        redness: redness ?? this.redness,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'amount': amount,
+        'darkCircle': darkCircle,
+        'eyeBag': eyeBag,
+        'eyeWhite': eyeWhite,
+        'redness': redness,
+      };
+
+  factory PortraitEyesParams.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PortraitEyesParams();
+    return PortraitEyesParams(
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      darkCircle: (json['darkCircle'] as num?)?.toDouble() ?? 0.0,
+      eyeBag: (json['eyeBag'] as num?)?.toDouble() ?? 0.0,
+      eyeWhite: (json['eyeWhite'] as num?)?.toDouble() ?? 0.0,
+      redness: (json['redness'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+/// 唇齿独立精修参数（气色、牙齿美白、唇色浓淡/色相/饱和度）。
+class PortraitMouthParams {
+  const PortraitMouthParams({
+    this.amount = 0.0,
+    this.teethWhiten = 0.0,
+    this.lipColor = 0.0,
+    this.lipHue = 0.0,
+    this.lipSaturation = 0.0,
+  });
+
+  final double amount;
+  final double teethWhiten;
+  final double lipColor;
+  final double lipHue;
+  final double lipSaturation;
+
+  PortraitMouthParams copyWith({
+    double? amount,
+    double? teethWhiten,
+    double? lipColor,
+    double? lipHue,
+    double? lipSaturation,
+  }) =>
+      PortraitMouthParams(
+        amount: amount ?? this.amount,
+        teethWhiten: teethWhiten ?? this.teethWhiten,
+        lipColor: lipColor ?? this.lipColor,
+        lipHue: lipHue ?? this.lipHue,
+        lipSaturation: lipSaturation ?? this.lipSaturation,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'amount': amount,
+        'teethWhiten': teethWhiten,
+        'lipColor': lipColor,
+        'lipHue': lipHue,
+        'lipSaturation': lipSaturation,
+      };
+
+  factory PortraitMouthParams.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PortraitMouthParams();
+    return PortraitMouthParams(
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      teethWhiten: (json['teethWhiten'] as num?)?.toDouble() ?? 0.0,
+      lipColor: (json['lipColor'] as num?)?.toDouble() ?? 0.0,
+      lipHue: (json['lipHue'] as num?)?.toDouble() ?? 0.0,
+      lipSaturation: (json['lipSaturation'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+/// 背景平滑与亮度均匀参数。
+class PortraitBackdropParams {
+  const PortraitBackdropParams({this.amount = 0.0, this.brightness = 0.0});
+
+  final double amount;
+  final double brightness;
+
+  PortraitBackdropParams copyWith({double? amount, double? brightness}) =>
+      PortraitBackdropParams(
+        amount: amount ?? this.amount,
+        brightness: brightness ?? this.brightness,
+      );
+
+  Map<String, dynamic> toJson() => {'amount': amount, 'brightness': brightness};
+
+  factory PortraitBackdropParams.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PortraitBackdropParams();
+    return PortraitBackdropParams(
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      brightness: (json['brightness'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+/// Dodge & Burn 局部提亮/压暗与轮廓塑形参数。
+class PortraitDodgeBurnParams {
+  const PortraitDodgeBurnParams({
+    this.amount = 0.0,
+    this.dodge = 0.0,
+    this.burn = 0.0,
+  });
+
+  final double amount;
+  final double dodge;
+  final double burn;
+
+  PortraitDodgeBurnParams copyWith({
+    double? amount,
+    double? dodge,
+    double? burn,
+  }) =>
+      PortraitDodgeBurnParams(
+        amount: amount ?? this.amount,
+        dodge: dodge ?? this.dodge,
+        burn: burn ?? this.burn,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'amount': amount,
+        'dodge': dodge,
+        'burn': burn,
+      };
+
+  factory PortraitDodgeBurnParams.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PortraitDodgeBurnParams();
+    return PortraitDodgeBurnParams(
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      dodge: (json['dodge'] as num?)?.toDouble() ?? 0.0,
+      burn: (json['burn'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
 /// `.portrait.json` 核心编辑状态（`schemaVersion: 1`）。
 class PortraitEditState {
   const PortraitEditState({
@@ -228,10 +429,10 @@ class PortraitEditState {
     this.revision = 1,
     this.tone = const PortraitToneParams(),
     this.skin = const PortraitSkinParams(),
-    this.eyes = const PortraitSimpleModuleParams(),
-    this.mouth = const PortraitSimpleModuleParams(),
-    this.backdrop = const PortraitSimpleModuleParams(),
-    this.dodgeBurn = const PortraitSimpleModuleParams(),
+    this.eyes = const PortraitEyesParams(),
+    this.mouth = const PortraitMouthParams(),
+    this.backdrop = const PortraitBackdropParams(),
+    this.dodgeBurn = const PortraitDodgeBurnParams(),
     this.relight = const PortraitSimpleModuleParams(),
     this.clothes = const PortraitSimpleModuleParams(),
     this.disabled = const <String>{},
@@ -240,6 +441,7 @@ class PortraitEditState {
     this.masks = const <String, List<PortraitMaskStroke>>{},
     this.faceParams = const <String, Map<String, dynamic>>{},
     this.selectedFaceId,
+    this.subjectMatting = 'birefnet',
   });
 
   static const int currentSchemaVersion = 1;
@@ -248,10 +450,10 @@ class PortraitEditState {
   final int revision;
   final PortraitToneParams tone;
   final PortraitSkinParams skin;
-  final PortraitSimpleModuleParams eyes;
-  final PortraitSimpleModuleParams mouth;
-  final PortraitSimpleModuleParams backdrop;
-  final PortraitSimpleModuleParams dodgeBurn;
+  final PortraitEyesParams eyes;
+  final PortraitMouthParams mouth;
+  final PortraitBackdropParams backdrop;
+  final PortraitDodgeBurnParams dodgeBurn;
   final PortraitSimpleModuleParams relight;
   final PortraitSimpleModuleParams clothes;
   final Set<String> disabled;
@@ -260,6 +462,9 @@ class PortraitEditState {
   final Map<String, List<PortraitMaskStroke>> masks;
   final Map<String, Map<String, dynamic>> faceParams;
   final String? selectedFaceId;
+
+  /// 主体抠图模式：`birefnet`（高质量）或 `selfie_only`（轻量快速护显存）。
+  final String subjectMatting;
 
   bool isModuleEnabled(String moduleId) => !disabled.contains(moduleId);
 
@@ -276,10 +481,10 @@ class PortraitEditState {
     int? revision,
     PortraitToneParams? tone,
     PortraitSkinParams? skin,
-    PortraitSimpleModuleParams? eyes,
-    PortraitSimpleModuleParams? mouth,
-    PortraitSimpleModuleParams? backdrop,
-    PortraitSimpleModuleParams? dodgeBurn,
+    PortraitEyesParams? eyes,
+    PortraitMouthParams? mouth,
+    PortraitBackdropParams? backdrop,
+    PortraitDodgeBurnParams? dodgeBurn,
     PortraitSimpleModuleParams? relight,
     PortraitSimpleModuleParams? clothes,
     Set<String>? disabled,
@@ -288,6 +493,7 @@ class PortraitEditState {
     Map<String, List<PortraitMaskStroke>>? masks,
     Map<String, Map<String, dynamic>>? faceParams,
     Object? selectedFaceId = _unset,
+    String? subjectMatting,
   }) =>
       PortraitEditState(
         schemaVersion: schemaVersion ?? this.schemaVersion,
@@ -308,6 +514,7 @@ class PortraitEditState {
         selectedFaceId: identical(selectedFaceId, _unset)
             ? this.selectedFaceId
             : selectedFaceId as String?,
+        subjectMatting: subjectMatting ?? this.subjectMatting,
       );
 
   static const Object _unset = Object();
@@ -325,6 +532,8 @@ class PortraitEditState {
         'disabled': (disabled.toList()..sort()),
         'opacity': opacity,
         'flipHorizontal': flipHorizontal,
+        'subjectMatting':
+            subjectMatting == 'selfie_only' ? 'selfie_only' : 'birefnet',
         if (faceParams.isNotEmpty) 'faceParams': faceParams,
         if (selectedFaceId != null) 'selectedFaceId': selectedFaceId,
       };
@@ -382,10 +591,10 @@ class PortraitEditState {
       revision: (json['revision'] as num?)?.toInt() ?? 1,
       tone: PortraitToneParams.fromJson(section('tone')),
       skin: PortraitSkinParams.fromJson(section('skin')),
-      eyes: PortraitSimpleModuleParams.fromJson(section('eyes')),
-      mouth: PortraitSimpleModuleParams.fromJson(section('mouth')),
-      backdrop: PortraitSimpleModuleParams.fromJson(section('backdrop')),
-      dodgeBurn: PortraitSimpleModuleParams.fromJson(section('dodgeBurn')),
+      eyes: PortraitEyesParams.fromJson(section('eyes')),
+      mouth: PortraitMouthParams.fromJson(section('mouth')),
+      backdrop: PortraitBackdropParams.fromJson(section('backdrop')),
+      dodgeBurn: PortraitDodgeBurnParams.fromJson(section('dodgeBurn')),
       relight: PortraitSimpleModuleParams.fromJson(section('relight')),
       clothes: PortraitSimpleModuleParams.fromJson(section('clothes')),
       disabled: disabledSet,
@@ -399,6 +608,9 @@ class PortraitEditState {
               e.key.toString(): Map<String, dynamic>.from(e.value as Map),
       },
       selectedFaceId: params['selectedFaceId']?.toString(),
+      subjectMatting: params['subjectMatting'] == 'selfie_only'
+          ? 'selfie_only'
+          : 'birefnet',
     );
   }
 }

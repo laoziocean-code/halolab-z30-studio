@@ -41,7 +41,7 @@
 | `Depth Anything V2` Base / Large / Giant | CC-BY-NC-4.0 | **禁用** | 仅 Small 为 Apache-2.0 |
 | `CelebAMask-HQ` / `FFHQ-Retouch` 训练的 face-parsing | 数据集非商用 | **禁用** | 替代：MediaPipe Face Landmarker + Selfie Multiclass + Lab 色度引导 |
 | `opencv_zoo` YuNet (`face_detection_yunet_2023mar.onnx`) | 模型目录 `models/face_detection_yunet/LICENSE` 为 MIT（(c) 2020 Shiqi Yu）；仓库根 LICENSE 为 Apache-2.0 | 允许（已内置） | `ShiqiYu/libfacedetection.train` 无 GitHub license 字段，权重随 opencv_zoo 模型目录的 MIT LICENSE 分发 |
-| `MediaPipe` Face Landmarker / Selfie Multiclass / Hand / Pose | Apache-2.0（`google-ai-edge/mediapipe`） | 允许（按需获取） | 转换/镜像须保留 Apache-2.0 声明 |
+| `MediaPipe` Face Landmarker / Selfie Multiclass / Hand / Pose | Apache-2.0（`google-ai-edge/mediapipe`） | 允许（已按需获取） | 转换/镜像须保留 Apache-2.0 声明；M2b 使用 `t9749/mediapipe-face-landmarker-onnx`（Apache-2.0，固定 commit `5c3cc92b…`，文件 SHA-256 `3CDFB2D9…2626A2E3`）转换自官方 `face_landmarker.task`，落 `E:\HaloLabModels\portrait\face_landmarks_478.onnx` 不入库 |
 | `BiRefNet` (`BiRefNet_lite` / `_HR`) | MIT（`ZhengPeng7/BiRefNet`、`onnx-community/*BiRefNet*`） | 允许（按需获取） | HR 版本显存风险，6 GB 卡默认用 lite |
 | `LaMa` | Apache-2.0（代码与 ONNX 权重） | 允许 | Places2 数据 CC BY 4.0 需署名；可用 MI-GAN（MIT）替代 |
 | `Depth Anything V2 Small` | Apache-2.0（`depth-anything/Depth-Anything-V2-Small-hf`） | 允许（按需获取） | 替代 MoGe-2 深度 |

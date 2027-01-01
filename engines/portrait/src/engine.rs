@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use image::RgbImage;
-use rayon::prelude::*;
+use crate::imageio::Rgb16Image;
 
-use crate::dsp::{self, apply_tone, box_filter, guided_filter, grey, rasterize_strokes, LabImage, Stroke, ToneParams};
+use crate::dsp::{self, LabImage, Stroke};
 use crate::imageio;
 use crate::json::Value;
 use crate::nets::{self, Detection, ModelBundle};
+use crate::retouch::{self, WorkCrop};
 use crate::protocol::{err_response, event_envelope, ok_response, ErrorCode, PROTOCOL_VERSION};
 use crate::sha256::sha256_file_hex;
 
@@ -70,9 +71,10 @@ struct RealSession {
     revision: i64,
     params: Value,
     masks: BTreeMap<String, Vec<Stroke>>,
-    rgb: Arc<RgbImage>,
+    rgb16: Arc<Rgb16Image>,
     preview_base: Option<Arc<RgbImage>>,
     det: Option<Detection>,
+    det_matting: String,
 }
 
 struct RealState {
@@ -96,7 +98,7 @@ struct SessionSnapshot {
     revision: i64,
     params: Value,
     masks: BTreeMap<String, Vec<Stroke>>,
-    rgb: Arc<RgbImage>,
+    rgb16: Arc<Rgb16Image>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -398,6 +400,7 @@ impl RealPortraitEngine {
             ("selfie_multiclass", "face_parsing", "Apache-2.0"),
             ("birefnet_lite", "subject_matting", "MIT"),
             ("ocec_s", "eye_state", "MIT"),
+            ("face_landmarks_478", "face_landmarks", "Apache-2.0"),
         ] {
             let mut m = Value::object();
             m.insert("id", id.into());
@@ -496,7 +499,7 @@ impl RealPortraitEngine {
         if !path.is_file() {
             return Err(EngineError::new(ErrorCode::SourceNotFound, format!("Source image not found: {path_str}")));
         }
-        let (_rgb, src) = imageio::import_image(path).map_err(|e| EngineError::new(ErrorCode::ReadError, e))?;
+        let (_rgb16, src) = imageio::import_image16(path).map_err(|e| EngineError::new(ErrorCode::ReadError, e))?;
         let sha = sha256_file_hex(path).map_err(|e| EngineError::new(ErrorCode::ReadError, format!("Failed to hash source image: {e}")))?;
         let mut res = Value::object();
         res.insert("path", path_str.into());
@@ -518,8 +521,8 @@ impl RealPortraitEngine {
         if !Path::new(source_path).is_file() {
             return Err(EngineError::new(ErrorCode::SourceNotFound, format!("Source image not found: {source_path}")));
         }
-        let (rgb, src) = imageio::import_image(Path::new(source_path)).map_err(|e| EngineError::new(ErrorCode::ReadError, e))?;
-        let rgb = Arc::new(rgb);
+        let (rgb16, src) = imageio::import_image16(Path::new(source_path)).map_err(|e| EngineError::new(ErrorCode::ReadError, e))?;
+        let rgb16 = Arc::new(rgb16);
         let sha = sha256_file_hex(Path::new(source_path)).unwrap_or_default();
         let initial_state = params.get("initialState").cloned().unwrap_or_else(Value::object);
         let initial_rev = initial_state.get("revision").and_then(Value::as_i64).unwrap_or(0);
@@ -533,7 +536,7 @@ impl RealPortraitEngine {
                 }
             }
         }
-        let preview_base = if rgb.width().max(rgb.height()) <= PREVIEW_BASE_EDGE { Some(rgb.clone()) } else { None };
+        let preview_base = if rgb16.width().max(rgb16.height()) <= PREVIEW_BASE_EDGE { Some(Arc::new(imageio::rgb16_to_rgb8(&rgb16))) } else { None };
 
         let active_sessions = {
             let mut st = self.state.lock().unwrap();
@@ -545,9 +548,10 @@ impl RealPortraitEngine {
                 revision: initial_rev,
                 params: initial_params,
                 masks,
-                rgb: rgb.clone(),
+                rgb16: rgb16.clone(),
                 preview_base,
                 det: None,
+                det_matting: String::new(),
             });
             st.sessions.len()
         };
@@ -556,8 +560,8 @@ impl RealPortraitEngine {
         res.insert("sessionId", session_id.into());
         res.insert("sourcePath", source_path.into());
         res.insert("revision", initial_rev.into());
-        res.insert("sourceWidth", rgb.width().into());
-        res.insert("sourceHeight", rgb.height().into());
+        res.insert("sourceWidth", rgb16.width().into());
+        res.insert("sourceHeight", rgb16.height().into());
         res.insert("activeSessions", active_sessions.into());
         let _ = src;
         Ok(res)
@@ -572,7 +576,12 @@ impl RealPortraitEngine {
         if revision < session.revision {
             return Err(EngineError::new(ErrorCode::Superseded, format!("Revision {revision} is older than current {}", session.revision)));
         }
+        let prev_matting = retouch::matting_mode(&session.params).to_string();
         merge_json(&mut session.params, &patch);
+        if retouch::matting_mode(&session.params) != prev_matting {
+            session.det = None;
+            session.det_matting.clear();
+        }
         session.revision = revision;
         let mut res = Value::object();
         res.insert("sessionId", session_id.into());
@@ -643,18 +652,19 @@ impl RealPortraitEngine {
             revision: s.revision,
             params: s.params.clone(),
             masks: s.masks.clone(),
-            rgb: s.rgb.clone(),
+            rgb16: s.rgb16.clone(),
         })
     }
 
-    fn preview_base(&self, session_id: &str, full: &Arc<RgbImage>) -> Result<Arc<RgbImage>, EngineError> {
+    fn preview_base(&self, session_id: &str, full16: &Arc<Rgb16Image>) -> Result<Arc<RgbImage>, EngineError> {
         {
             let st = self.state.lock().unwrap();
             let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
             if let Some(b) = &s.preview_base { return Ok(b.clone()); }
         }
-        let (w, h) = work_dims(full.width(), full.height(), PREVIEW_BASE_EDGE);
-        let base = Arc::new(image::imageops::resize(full.as_ref(), w, h, image::imageops::FilterType::Lanczos3));
+        let (w, h) = work_dims(full16.width(), full16.height(), PREVIEW_BASE_EDGE);
+        let small16 = imageio::resize16(full16, w, h);
+        let base = Arc::new(imageio::rgb16_to_rgb8(&small16));
         {
             let mut st = self.state.lock().unwrap();
             if let Some(s) = st.sessions.get_mut(session_id) {
@@ -666,52 +676,65 @@ impl RealPortraitEngine {
     }
 
     fn ensure_detection(&self, session_id: &str, job_id: Option<&str>, flag: &Arc<AtomicBool>) -> Result<Detection, EngineError> {
-        let (rgb, sha, cache_dir, bundle, active_device) = {
+        let (rgb16, sha, cache_dir, bundle, active_device, params) = {
             let st = self.state.lock().unwrap();
             let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
-            if let Some(det) = &s.det { return Ok(det.clone()); }
-            (s.rgb.clone(), s.sha256.clone(), st.cache_dir.clone(), st.bundle.clone(), st.active_device.clone())
+            (s.rgb16.clone(), s.sha256.clone(), st.cache_dir.clone(), st.bundle.clone(), st.active_device.clone(), s.params.clone())
         };
-
+        let matting = retouch::matting_mode(&params).to_string();
+        let use_biref = matting != "selfie_only";
+        {
+            let st = self.state.lock().unwrap();
+            if let Some(s) = st.sessions.get(session_id) {
+                if let Some(det) = &s.det {
+                    if s.det_matting == matting {
+                        return Ok(det.clone());
+                    }
+                }
+            }
+        }
         if flag.load(Ordering::SeqCst) {
             return Err(EngineError::new(ErrorCode::Cancelled, "Cancelled before detection"));
         }
-
         if let Ok(()) = fs::create_dir_all(&cache_dir) {
-            let cache_path = nets::detection_cache_path(&cache_dir, &sha);
+            let cache_path = nets::detection_cache_path(&cache_dir, &sha, &matting);
             let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nets::load_detection(&cache_path))).ok().flatten();
             if let Some(det) = loaded {
-                if det.src_w == rgb.width() && det.src_h == rgb.height() && det.selfie.is_some() && det.birefnet.is_some() {
+                if det.src_w == rgb16.width() && det.src_h == rgb16.height() && det.selfie.is_some() && (!use_biref || det.birefnet.is_some()) {
                     let mut st = self.state.lock().unwrap();
-                    if let Some(s) = st.sessions.get_mut(session_id) { s.det = Some(det.clone()); }
+                    if let Some(s) = st.sessions.get_mut(session_id) { s.det = Some(det.clone()); s.det_matting = matting.clone(); }
                     return Ok(det);
                 }
             }
         }
-
+        let (dw, dh) = work_dims(rgb16.width(), rgb16.height(), 1600);
+        let det_small16 = imageio::resize16(&rgb16, dw, dh);
+        let det_small8 = imageio::rgb16_to_rgb8(&det_small16);
         let mut bundle = bundle.ok_or_else(|| EngineError::new(ErrorCode::ModelMissing, "Model bundle not loaded; initialize with valid models"))?;
-        // Opt-in verification hook (env-only, never set by UI): simulate a DirectML
-        // OOM on first detection to exercise the real CPU fallback + warning path.
         let force_oom = std::env::var("HALOLAB_PORTRAIT_FORCE_OOM").map(|v| v == "1").unwrap_or(false);
         let mut det_result = if force_oom && active_device == "directml" {
             Err("injected DirectML OOM fault (HALOLAB_PORTRAIT_FORCE_OOM=1)".to_string())
         } else {
-            nets::run_detection(&bundle, &rgb, 0.5, true)
+            nets::run_detection_opts(&bundle, &det_small8, 0.5, true, use_biref)
         };
         if det_result.is_err() && active_device == "directml" && self.gpu_oom_fallback(job_id) {
             if let Some(b) = self.state.lock().unwrap().bundle.clone() {
                 bundle = b;
-                det_result = nets::run_detection(&bundle, &rgb, 0.5, true);
+                det_result = nets::run_detection_opts(&bundle, &det_small8, 0.5, true, use_biref);
             }
         }
-        let det = det_result.map_err(|e| EngineError::new(ErrorCode::ReadError, format!("detection failed: {e}")))?;
-
-        if det.selfie.is_some() && det.birefnet.is_some() {
-            let cache_path = nets::detection_cache_path(&cache_dir, &sha);
+        let small_det = det_result.map_err(|e| EngineError::new(ErrorCode::ReadError, format!("detection failed: {e}")))?;
+        let sx = rgb16.width() as f32 / dw.max(1) as f32;
+        let sy = rgb16.height() as f32 / dh.max(1) as f32;
+        let mut det = retouch::map_detection(&small_det, sx, sy, 0.0, 0.0);
+        det.src_w = rgb16.width();
+        det.src_h = rgb16.height();
+        if det.selfie.is_some() && (!use_biref || det.birefnet.is_some()) {
+            let cache_path = nets::detection_cache_path(&cache_dir, &sha, &matting);
             let _ = nets::save_detection(&cache_path, &det);
         }
         let mut st = self.state.lock().unwrap();
-        if let Some(s) = st.sessions.get_mut(session_id) { s.det = Some(det.clone()); }
+        if let Some(s) = st.sessions.get_mut(session_id) { s.det = Some(det.clone()); s.det_matting = matting; }
         Ok(det)
     }
 
@@ -767,39 +790,33 @@ impl RealPortraitEngine {
 
         let snap = self.snapshot_session(session_id)?;
         let revision = params.get("revision").and_then(Value::as_i64).unwrap_or(snap.revision);
-        let full_w = snap.rgb.width();
-        let full_h = snap.rgb.height();
+        let full_w = snap.rgb16.width();
+        let full_h = snap.rgb16.height();
         let crop = pixel_crop(full_w, full_h, region);
-
-        self.emit_progress(job_id, "prepare", 0.05, "preparing preview base");
-        let base = self.preview_base(session_id, &snap.rgb)?;
-        let work: RgbImage = if region.is_some() {
-            let cropped = image::imageops::crop_imm(snap.rgb.as_ref(), crop.cx, crop.cy, crop.cw, crop.ch).to_image();
-            let (w, h) = work_dims(cropped.width(), cropped.height(), max_edge);
-            image::imageops::resize(&cropped, w, h, image::imageops::FilterType::Lanczos3)
+        self.emit_progress(job_id, "prepare", 0.05, "preparing 16-bit preview base");
+        let _base = self.preview_base(session_id, &snap.rgb16)?;
+        let work16: Rgb16Image = if region.is_some() {
+            let cropped16 = image::imageops::crop_imm(snap.rgb16.as_ref(), crop.cx, crop.cy, crop.cw, crop.ch).to_image();
+            let (w, h) = work_dims(cropped16.width(), cropped16.height(), max_edge);
+            imageio::resize16(&cropped16, w, h)
         } else {
-            let (w, h) = work_dims(base.width(), base.height(), max_edge);
-            if (w, h) == (base.width(), base.height()) { base.as_ref().clone() } else { image::imageops::resize(base.as_ref(), w, h, image::imageops::FilterType::Lanczos3) }
+            let (w, h) = work_dims(full_w, full_h, max_edge);
+            imageio::resize16(&snap.rgb16, w, h)
         };
-        let (w, h) = work.dimensions();
+        let (w, h) = work16.dimensions();
         if let Some(code) = check_abort() { return Err(EngineError::new(code, "Preview aborted before detection")); }
-
         let det_full = self.ensure_detection(session_id, job_id, &guard.flag)?;
         if let Some(code) = check_abort() { return Err(EngineError::new(code, "Preview aborted after detection")); }
         let det_work = detection_for_crop(&det_full, &crop, w, h);
-
-        self.emit_progress(job_id, "render", 0.2, "running retouch pipeline");
+        self.emit_progress(job_id, "render", 0.2, "running f32 Lab retouch pipeline");
         let progress = |frac: f32, msg: &str| self.emit_progress(job_id, "render", 0.2 + frac as f64 * 0.7, msg);
-        let lab = render_pipeline(&work, &det_work, &snap.params, &snap.masks, &crop, &progress, &check_abort)?;
+        let wcrop = work_crop(&crop, w, h);
+        let lab = retouch::render_u16(&work16, &det_work, &snap.params, &snap.masks, wcrop, &progress, &check_abort)
+            .map_err(|c| EngineError::new(c, "Preview render aborted"))?;
         if let Some(code) = check_abort() { return Err(EngineError::new(code, "Preview cancelled after render")); }
-
         let mut rgb = dsp::lab_to_rgb(&lab);
-        if include_overlay {
-            overlay_masks(&mut rgb, &det_work, &snap.masks, &crop);
-        }
-        if flip_h {
-            rgb = image::imageops::flip_horizontal(&rgb);
-        }
+        if include_overlay { retouch::overlay_masks(&mut rgb, &det_work, &snap.masks, wcrop); }
+        if flip_h { rgb = image::imageops::flip_horizontal(&rgb); }
         let payload = rgb_to_rgba(&rgb);
 
         let (active_device, degraded, fallback_code) = {
@@ -835,34 +852,34 @@ impl RealPortraitEngine {
         let check_cancel = || if flag.load(Ordering::SeqCst) { Some(ErrorCode::Cancelled) } else { None };
 
         let snap = self.snapshot_session(session_id)?;
-        let full_w = snap.rgb.width();
-        let full_h = snap.rgb.height();
+        let full_w = snap.rgb16.width();
+        let full_h = snap.rgb16.height();
         let crop = pixel_crop(full_w, full_h, region);
         if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Full-resolution render cancelled")); }
-
-        self.emit_progress(job_id, "detect", 0.1, "preparing full-resolution render");
+        self.emit_progress(job_id, "detect", 0.1, "preparing full-resolution 16-bit render");
         let det_full = self.ensure_detection(session_id, job_id, &guard.flag)?;
         let det_work = detection_for_crop(&det_full, &crop, crop.cw, crop.ch);
-        let work: Cow<'_, RgbImage> = if crop.cx == 0 && crop.cy == 0 && crop.cw == full_w && crop.ch == full_h {
-            Cow::Borrowed(snap.rgb.as_ref())
+        let work16: Cow<'_, Rgb16Image> = if crop.cx == 0 && crop.cy == 0 && crop.cw == full_w && crop.ch == full_h {
+            Cow::Borrowed(snap.rgb16.as_ref())
         } else {
-            Cow::Owned(image::imageops::crop_imm(snap.rgb.as_ref(), crop.cx, crop.cy, crop.cw, crop.ch).to_image())
+            Cow::Owned(image::imageops::crop_imm(snap.rgb16.as_ref(), crop.cx, crop.cy, crop.cw, crop.ch).to_image())
         };
         if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Full-resolution render cancelled")); }
-
         let progress = |frac: f32, msg: &str| self.emit_progress(job_id, "render", frac as f64 * 0.85, msg);
-        let lab = render_pipeline(&work, &det_work, &snap.params, &snap.masks, &crop, &progress, &check_cancel)?;
-        let mut rgb = dsp::lab_to_rgb(&lab);
-        if flip_h { rgb = image::imageops::flip_horizontal(&rgb); }
-        let (w, h) = rgb.dimensions();
+        let wcrop = WorkCrop { cx: crop.cx as f32, cy: crop.cy as f32, cw: crop.cw as f32, ch: crop.ch as f32, full_w: full_w as f32, full_h: full_h as f32 };
+        let lab = retouch::render_u16(&work16, &det_work, &snap.params, &snap.masks, wcrop, &progress, &check_cancel)
+            .map_err(|c| EngineError::new(c, "Full-resolution render aborted"))?;
+        let mut rgb16_out = dsp::lab_to_rgb16(&lab);
+        let (w, h) = rgb16_out.dimensions();
         if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Full-resolution render cancelled")); }
-
         if output_format == "rgbaTile" {
             let byte_len = (w as u64).saturating_mul(h as u64).saturating_mul(4);
             if byte_len > MAX_RGBA_TILE_BYTES {
                 return Err(EngineError::new(ErrorCode::InvalidParams, format!("ROI RGBA payload ({byte_len} bytes) exceeds 120 MB limit; narrow region or use tempTiff")));
             }
-            let payload = rgb_to_rgba(&rgb);
+            let mut rgb8 = imageio::rgb16_to_rgb8(&rgb16_out);
+            if flip_h { rgb8 = image::imageops::flip_horizontal(&rgb8); }
+            let payload = rgb_to_rgba(&rgb8);
             let mut res = Value::object();
             res.insert("sessionId", session_id.into());
             res.insert("revision", snap.revision.into());
@@ -876,19 +893,18 @@ impl RealPortraitEngine {
             res.insert("colorSpace", "srgb".into());
             return Ok((res, payload));
         }
-
         if output_format != "tempTiff" {
             return Err(EngineError::new(ErrorCode::InvalidParams, format!("Unsupported outputFormat: {output_format}")));
         }
+        if flip_h { rgb16_out = image::imageops::flip_horizontal(&rgb16_out); }
         let cache_dir = self.state.lock().unwrap().cache_dir.clone();
         fs::create_dir_all(&cache_dir).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("Failed to create cache dir: {e}")))?;
         let tag = job_id.filter(|s| !s.is_empty()).unwrap_or(request_id);
         let tmp_path = cache_dir.join(format!("fullres-{}-{}.tif", sanitize_component(session_id), sanitize_component(tag)));
         let (exif, icc) = imageio::metadata_for_path(Path::new(&snap.source_path));
-        let bytes = imageio::build_tiff16_with_metadata(&rgb, "deflate", &exif, &icc).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("TIFF encode failed: {e}")))?;
+        let bytes = imageio::build_tiff16_from_u16(rgb16_out.as_raw(), w, h, "deflate", &exif, &icc).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("TIFF encode failed: {e}")))?;
         if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Full-resolution write cancelled")); }
         imageio::atomic_write(&tmp_path, &bytes).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("Failed to write temp TIFF: {e}")))?;
-
         let mut res = Value::object();
         res.insert("sessionId", session_id.into());
         res.insert("revision", snap.revision.into());
@@ -925,49 +941,65 @@ impl RealPortraitEngine {
             return Err(EngineError::new(ErrorCode::Cancelled, "Export cancelled before render"));
         }
         let snap = self.snapshot_session(session_id)?;
-        let full_w = snap.rgb.width();
-        let full_h = snap.rgb.height();
-        let crop = pixel_crop(full_w, full_h, None);
-
-        self.emit_progress(job_id, "detect", 0.1, "preparing export");
+        let full_w = snap.rgb16.width();
+        let full_h = snap.rgb16.height();
+        self.emit_progress(job_id, "detect", 0.1, "preparing streaming export");
         let det_full = self.ensure_detection(session_id, job_id, &guard.flag)?;
-        let det_work = detection_for_crop(&det_full, &crop, full_w, full_h);
         let check_cancel = || if guard.flag.load(Ordering::SeqCst) { Some(ErrorCode::Cancelled) } else { None };
-        let progress = |frac: f32, msg: &str| self.emit_progress(job_id, "render", 0.15 + frac as f64 * 0.65, msg);
-        let lab = render_pipeline(&snap.rgb, &det_work, &snap.params, &snap.masks, &crop, &progress, &check_cancel)?;
-        if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Export cancelled after render")); }
-        let rgb = dsp::lab_to_rgb(&lab);
-
+        let cache_dir = self.state.lock().unwrap().cache_dir.clone();
         let (exif, icc) = if preserve_exif || preserve_icc {
             imageio::metadata_for_path(Path::new(&source_path))
         } else { (Vec::new(), Vec::new()) };
         let exif_ref: &[u8] = if preserve_exif { &exif } else { &[] };
         let icc_ref: &[u8] = if preserve_icc { &icc } else { &[] };
-        let cache_dir = self.state.lock().unwrap().cache_dir.clone();
-
-        self.emit_progress(job_id, "encode", 0.88, "encoding export image");
-        let (encoded, bit_depth) = match format.as_str() {
-            "jpeg" | "jpg" => {
-                (imageio::build_jpeg(&rgb, quality, exif_ref, icc_ref, &cache_dir).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("JPEG encode failed: {e}")))?, 8u32)
-            }
+        self.emit_progress(job_id, "render", 0.15, "streaming 16-bit band render");
+        const BAND_ROWS: u32 = 192;
+        const OVERLAP: u32 = 128;
+        let (n_bytes, bit_depth, out_w, out_h) = match format.as_str() {
             "tiff" | "tiff16" => {
-                (imageio::build_tiff16_with_metadata(&rgb, compression, exif_ref, icc_ref).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("TIFF encode failed: {e}")))?, 16u32)
+                let n = imageio::write_tiff16_strips_atomic(
+                    Path::new(output_path_str), full_w, full_h, BAND_ROWS, compression, exif_ref, icc_ref,
+                    |y0, y1, out| {
+                        let rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, OVERLAP, &check_cancel)
+                            .map_err(|c| format!("render aborted: {}", c.as_str()))?;
+                        out.clear();
+                        out.extend_from_slice(&rows);
+                        Ok(())
+                    },
+                ).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("Streaming TIFF encode failed: {e}")))?;
+                (n, 16u32, full_w, full_h)
             }
-            "png" => (imageio::build_png(&rgb), 8u32),
+            "jpeg" | "jpg" | "png" => {
+                let mut raw_all: Vec<u16> = Vec::with_capacity((full_w as usize) * (full_h as usize) * 3);
+                let mut y0 = 0u32;
+                while y0 < full_h {
+                    let y1 = (y0 + BAND_ROWS).min(full_h);
+                    if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Export cancelled")); }
+                    let rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, OVERLAP, &check_cancel)
+                        .map_err(|c| EngineError::new(c, "Export render aborted"))?;
+                    raw_all.extend_from_slice(&rows);
+                    y0 = y1;
+                }
+                let full16 = Rgb16Image::from_raw(full_w, full_h, raw_all).ok_or_else(|| EngineError::new(ErrorCode::InternalError, "Invalid 16-bit export buffer"))?;
+                let rgb8 = imageio::rgb16_to_rgb8(&full16);
+                let encoded = match format.as_str() {
+                    "jpeg" | "jpg" => imageio::build_jpeg(&rgb8, quality, exif_ref, icc_ref, &cache_dir).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("JPEG encode failed: {e}")))?,
+                    _ => imageio::build_png(&rgb8),
+                };
+                imageio::atomic_write(Path::new(output_path_str), &encoded).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("Atomic write failed for {output_path_str}: {e}")))?;
+                (encoded.len() as u64, 8u32, full_w, full_h)
+            }
             _ => return Err(EngineError::new(ErrorCode::InvalidParams, format!("Unsupported export format: {format}"))),
         };
-        if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Export cancelled before atomic write")); }
-        imageio::atomic_write(Path::new(output_path_str), &encoded).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("Atomic write failed for {output_path_str}: {e}")))?;
-
-        let n_bytes = encoded.len();
+        if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Export cancelled before finish")); }
         self.emit_progress(job_id, "done", 1.0, "export complete");
         let mut res = Value::object();
         res.insert("outputPath", output_path_str.into());
         res.insert("format", format.into());
-        res.insert("width", rgb.width().into());
-        res.insert("height", rgb.height().into());
-        res.insert("bytes", (n_bytes as u64).into());
-        res.insert("bytesWritten", (n_bytes as u64).into());
+        res.insert("width", out_w.into());
+        res.insert("height", out_h.into());
+        res.insert("bytes", n_bytes.into());
+        res.insert("bytesWritten", n_bytes.into());
         res.insert("atomic", true.into());
         res.insert("bitDepth", bit_depth.into());
         Ok((res, Vec::new()))
@@ -995,6 +1027,9 @@ impl RealPortraitEngine {
                 _ => "unknown",
             };
             obj.insert("eyeState", eye_state.into());
+            let has_lm478 = det.landmarks478.get(idx).map(|v| v.len() == 478).unwrap_or(false);
+            obj.insert("landmarkSource", (if has_lm478 { "mediapipe_478" } else { "yunet_5_geometry" }).into());
+            obj.insert("landmarkCount", (if has_lm478 { 478u32 } else { 5u32 }).into());
             arr.push(obj);
         }
         let mut res = Value::object();
@@ -1142,26 +1177,18 @@ fn scale_detection(det: &Detection, sx: f32, sy: f32) -> Detection {
 }
 
 fn map_detection(det: &Detection, sx: f32, sy: f32, tx: f32, ty: f32) -> Detection {
-    let mut out = det.clone();
-    out.src_w = (det.src_w as f32 * sx).round().max(1.0) as u32;
-    out.src_h = (det.src_h as f32 * sy).round().max(1.0) as u32;
-    for f in &mut out.faces {
-        f.x = f.x * sx + tx;
-        f.y = f.y * sy + ty;
-        f.w *= sx;
-        f.h *= sy;
-        for k in &mut f.kps {
-            k.x = k.x * sx + tx;
-            k.y = k.y * sy + ty;
-        }
-    }
-    out
+    retouch::map_detection(det, sx, sy, tx, ty)
 }
 
 fn detection_for_crop(det: &Detection, crop: &CropInfo, work_w: u32, work_h: u32) -> Detection {
     let sx = work_w as f32 / crop.cw.max(1) as f32;
     let sy = work_h as f32 / crop.ch.max(1) as f32;
     map_detection(det, sx, sy, -(crop.cx as f32) * sx, -(crop.cy as f32) * sy)
+}
+
+fn work_crop(crop: &CropInfo, out_w: u32, out_h: u32) -> WorkCrop {
+    let _ = (out_w, out_h);
+    WorkCrop { cx: crop.cx as f32, cy: crop.cy as f32, cw: crop.cw as f32, ch: crop.ch as f32, full_w: crop.full_w as f32, full_h: crop.full_h as f32 }
 }
 
 fn rgb_to_rgba(rgb: &RgbImage) -> Vec<u8> {
@@ -1180,76 +1207,6 @@ fn axis_indices(n_out: usize, n_in: usize, crop_start: f32, crop_len: f32) -> Ve
     }).collect()
 }
 
-fn semantic_masks(det: &Detection, w: usize, h: usize, crop: &CropInfo) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
-    let mut face_skin = vec![0f32; w * h];
-    let mut body_skin = vec![0f32; w * h];
-    let mut hair = vec![0f32; w * h];
-    let mut clothes = vec![0f32; w * h];
-    if let Some(s) = &det.selfie {
-        let cw = s.w as usize;
-        let ch = s.h as usize;
-        if cw > 0 && ch > 0 && s.scores.len() >= 6 * cw * ch {
-            let xs = axis_indices(w, cw, crop.cx as f32 / crop.full_w as f32 * cw as f32, crop.cw as f32 / crop.full_w as f32 * cw as f32);
-            let ys = axis_indices(h, ch, crop.cy as f32 / crop.full_h as f32 * ch as f32, crop.ch as f32 / crop.full_h as f32 * ch as f32);
-            for y in 0..h {
-                for x in 0..w {
-                    let base = ys[y] * cw + xs[x];
-                    hair[w * y + x] = s.scores[cw * ch + base];
-                    body_skin[w * y + x] = s.scores[2 * cw * ch + base];
-                    face_skin[w * y + x] = s.scores[3 * cw * ch + base];
-                    clothes[w * y + x] = s.scores[4 * cw * ch + base];
-                }
-            }
-        }
-    }
-    if det.selfie.is_none() && w > 0 && h > 0 {
-        for f in &det.faces {
-            let fx0 = (f.x.floor() as i64).max(0).min(w as i64 - 1) as usize;
-            let fy0 = (f.y.floor() as i64).max(0).min(h as i64 - 1) as usize;
-            let fx1 = ((f.x + f.w).ceil() as i64).max(fx0 as i64 + 1).min(w as i64) as usize;
-            let fy1 = ((f.y + f.h).ceil() as i64).max(fy0 as i64 + 1).min(h as i64) as usize;
-            for y in fy0..fy1 { for x in fx0..fx1 { face_skin[y * w + x] = face_skin[y * w + x].max(0.7); } }
-            let ny0 = fy1.min(h - 1);
-            let nh = (f.h as usize / 3).max(2).min(h - ny0);
-            for y in ny0..ny0 + nh { for x in fx0..fx1 { face_skin[y * w + x] = face_skin[y * w + x].max(0.5); } }
-        }
-    }
-    (face_skin, body_skin, hair, clothes)
-}
-
-fn overlay_masks(rgb: &mut RgbImage, det: &Detection, masks: &BTreeMap<String, Vec<Stroke>>, crop: &CropInfo) {
-    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-    let (face_skin, body_skin, _, _) = semantic_masks(det, w, h, crop);
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let sem = (face_skin[i] + body_skin[i] * 0.5).clamp(0.0, 1.0);
-            if sem > 0.01 {
-                let px = rgb.get_pixel_mut(x as u32, y as u32);
-                for (c, target) in [0u8, 255, 120].iter().enumerate() {
-                    px[c] = (px[c] as f32 * (1.0 - 0.45 * sem) + *target as f32 * (0.45 * sem)) as u8;
-                }
-            }
-        }
-    }
-    for strokes in masks.values() {
-        if strokes.is_empty() { continue; }
-        let m = rasterize_strokes(strokes, w, h, None);
-        for i in 0..w * h {
-            let a = m[i].clamp(0.0, 1.0) * 0.55;
-            if a <= 0.001 { continue; }
-            let px = rgb.get_pixel_mut((i % w) as u32, (i / w) as u32);
-            px[0] = (px[0] as f32 * (1.0 - a) + 255.0 * a) as u8;
-            px[1] = (px[1] as f32 * (1.0 - a)) as u8;
-            px[2] = (px[2] as f32 * (1.0 - a) + 255.0 * a) as u8;
-        }
-    }
-}
-
-fn is_module_disabled(params: &Value, module: &str) -> bool {
-    params.get("disabled").and_then(Value::as_array).map(|a| a.iter().any(|v| v.as_str() == Some(module))).unwrap_or(false)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_pipeline(
     rgb: &RgbImage,
@@ -1260,245 +1217,14 @@ fn render_pipeline(
     progress: &dyn Fn(f32, &str),
     abort: &dyn Fn() -> Option<ErrorCode>,
 ) -> Result<LabImage, EngineError> {
-    let check = |ab: &dyn Fn() -> Option<ErrorCode>| -> Result<(), EngineError> {
-        match ab() { Some(code) => Err(EngineError::new(code, "Render aborted")), None => Ok(()) }
-    };
-
-    check(abort)?;
-    progress(0.05, "tone module");
-    let mut lab = dsp::rgb_to_lab(rgb);
-    if !is_module_disabled(params, "tone") {
-        let tone = params.get("tone").cloned().unwrap_or_else(Value::object);
-        let tp = ToneParams {
-            exposure_ev: tone.get("exposureEv").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-            contrast: tone.get("contrast").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-            highlights: tone.get("highlights").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-            shadows: tone.get("shadows").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-            warmth: tone.get("warmth").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-            saturation: tone.get("saturation").and_then(Value::as_f64).unwrap_or(1.0) as f32,
-        };
-        if tp.exposure_ev != 0.0 || tp.contrast != 0.0 || tp.highlights != 0.0 || tp.shadows != 0.0 || tp.warmth != 0.0 || tp.saturation != 1.0 {
-            apply_tone(&mut lab, &tp);
-        }
-    }
-
-    check(abort)?;
-    progress(0.2, "building semantic masks");
-    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-    let guide = grey(rgb.as_raw());
-    let subject = det.birefnet.as_ref().map(|m| {
-        let mw = m.width() as usize;
-        let mh = m.height() as usize;
-        let mut out = vec![1f32; w * h];
-        if mw > 0 && mh > 0 {
-            let xs = axis_indices(w, mw, crop.cx as f32 / crop.full_w as f32 * mw as f32, crop.cw as f32 / crop.full_w as f32 * mw as f32);
-            let ys = axis_indices(h, mh, crop.cy as f32 / crop.full_h as f32 * mh as f32, crop.ch as f32 / crop.full_h as f32 * mh as f32);
-            for y in 0..h { for x in 0..w { out[y * w + x] = m.get_pixel(xs[x] as u32, ys[y] as u32)[0] as f32 / 255.0; } }
-        }
-        out
-    }).unwrap_or_else(|| vec![1.0; w * h]);
-    let subject: Vec<f32> = {
-        let soft = box_filter(&subject, w, h, 2);
-        subject.iter().zip(&soft).map(|(a, b)| (a * 0.5 + b * 0.5).clamp(0.0, 1.0)).collect()
-    };
-    let (face_skin, body_skin, _hair, _clothes) = semantic_masks(det, w, h, crop);
-
-    check(abort)?;
-    progress(0.35, "skin module");
-    if !is_module_disabled(params, "skin") {
-        let skin = params.get("skin").cloned().unwrap_or_else(Value::object);
-        let smooth = skin.get("smooth").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-        let even_tone = skin.get("evenTone").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-        let blemish = skin.get("blemish").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-        let texture_preserve = skin.get("texturePreserve").and_then(Value::as_f64).unwrap_or(0.3) as f32;
-        let mut skin_mask = combine_max(&[&face_skin, &body_skin]);
-        for key in ["skin", "face"] {
-            if let Some(strokes) = masks.get(key).filter(|s| !s.is_empty()) {
-                let manual = rasterize_strokes(strokes, w, h, None);
-                for (m, v) in skin_mask.iter_mut().zip(manual) { *m = m.max(v).clamp(0.0, 1.0); }
-            }
-        }
-        apply_skin_effects(&mut lab, &guide, &skin_mask, smooth, even_tone, blemish, texture_preserve);
-
-        for (idx, f) in det.faces.iter().enumerate() {
-            let Some(ov) = face_module_override(params, idx, "skin") else { continue; };
-            let sm = ov.get("smooth").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            let et = ov.get("evenTone").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            let bl = ov.get("blemish").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            if sm <= 0.0 && et <= 0.0 && bl <= 0.0 { continue; }
-            let mut ellipse = vec![0f32; w * h];
-            stamp_ellipse(&mut ellipse, w, h, f.x + f.w * 0.5, f.y + f.h * 0.5, f.w * 0.5, f.h * 0.5, 0.65);
-            let tp = ov.get("texturePreserve").and_then(Value::as_f64).unwrap_or(texture_preserve as f64) as f32;
-            apply_skin_effects(&mut lab, &guide, &ellipse, sm, et, bl, tp);
-        }
-    }
-
-    check(abort)?;
-    progress(0.55, "eyes & mouth modules");
-    let eyes_enabled = !is_module_disabled(params, "eyes");
-    let mouth_enabled = !is_module_disabled(params, "mouth");
-    if eyes_enabled || mouth_enabled {
-        let global_eyes = if eyes_enabled { params.get("eyes").and_then(|v| v.get("amount")).and_then(Value::as_f64).unwrap_or(0.0) as f32 } else { 0.0 };
-        let global_mouth = if mouth_enabled { params.get("mouth").and_then(|v| v.get("amount")).and_then(Value::as_f64).unwrap_or(0.0) as f32 } else { 0.0 };
-        for (idx, f) in det.faces.iter().enumerate() {
-            let eyes_amount = face_module_override(params, idx, "eyes")
-                .and_then(|ov| ov.get("amount")).and_then(Value::as_f64).map(|v| v as f32).unwrap_or(global_eyes);
-            let mouth_amount = face_module_override(params, idx, "mouth")
-                .and_then(|ov| ov.get("amount")).and_then(Value::as_f64).map(|v| v as f32).unwrap_or(global_mouth);
-            if eyes_amount == 0.0 && mouth_amount == 0.0 { continue; }
-            if f.kps.len() < 5 { continue; }
-            if eyes_amount != 0.0 {
-                let mut eye_mask = vec![0f32; w * h];
-                for eye in [f.kps[0], f.kps[1]] { stamp_ellipse(&mut eye_mask, w, h, eye.x, eye.y, f.w * 0.16, f.h * 0.10, 0.8); }
-                let cl = contrast_boost(&lab.l, &eye_mask, 1.0 + eyes_amount * 0.4, w);
-                lab.l.par_chunks_mut(w).zip(cl.par_chunks(w)).zip(eye_mask.par_chunks(w)).for_each(|((row, crow), mrow)| {
-                    for i in 0..row.len() { row[i] += (crow[i] - row[i]) * mrow[i]; }
-                });
-            }
-            if mouth_amount != 0.0 {
-                let mx = (f.kps[3].x + f.kps[4].x) * 0.5;
-                let my = (f.kps[3].y + f.kps[4].y) * 0.5;
-                let mut mouth_mask = vec![0f32; w * h];
-                stamp_ellipse(&mut mouth_mask, w, h, mx, my, f.w * 0.22, f.h * 0.10, 0.7);
-                lab.a.par_chunks_mut(w).zip(mouth_mask.par_chunks(w)).for_each(|(row, mrow)| { for i in 0..row.len() { row[i] += mouth_amount * 8.0 * mrow[i]; } });
-                lab.b.par_chunks_mut(w).zip(mouth_mask.par_chunks(w)).for_each(|(row, mrow)| { for i in 0..row.len() { row[i] -= mouth_amount * 4.0 * mrow[i]; } });
-            }
-        }
-    }
-
-    check(abort)?;
-    progress(0.72, "backdrop module");
-    if !is_module_disabled(params, "backdrop") {
-        let backdrop_amount = params.get("backdrop").and_then(|v| v.get("amount")).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-        let mut bg_mask: Vec<f32> = subject.iter().map(|s| 1.0 - s).collect();
-        if let Some(strokes) = masks.get("backdrop").filter(|s| !s.is_empty()) {
-            let manual = rasterize_strokes(strokes, w, h, None);
-            for (m, v) in bg_mask.iter_mut().zip(manual) { *m = m.max(v).clamp(0.0, 1.0); }
-        }
-        if backdrop_amount > 0.0 {
-            let subject_soft = box_filter(&subject, w, h, 2);
-            for (bg, s) in bg_mask.iter_mut().zip(subject_soft) { *bg = (1.0 - s).max(*bg).clamp(0.0, 1.0); }
-            let radius = (6.0 * backdrop_amount.max(0.05)).max(4.0) as usize;
-            let weight = box_filter(&bg_mask, w, h, radius.max(2));
-            let blur_weighted = |src: &[f32]| -> Vec<f32> {
-                let weighted: Vec<f32> = src.iter().zip(&bg_mask).map(|(v, m)| v * m).collect();
-                let num = box_filter(&weighted, w, h, radius);
-                let fallback = box_filter(src, w, h, radius);
-                (0..w * h).map(|i| if weight[i] > 1e-4 { num[i] / weight[i] } else { fallback[i] }).collect()
-            };
-            let bl = blur_weighted(&lab.l);
-            let ba = blur_weighted(&lab.a);
-            let bb = blur_weighted(&lab.b);
-            let k = backdrop_amount.clamp(0.0, 1.0);
-            for (chan, blurred) in [(&mut lab.l, &bl), (&mut lab.a, &ba), (&mut lab.b, &bb)] {
-                chan.par_chunks_mut(w).zip(blurred.par_chunks(w)).zip(bg_mask.par_chunks(w)).for_each(|((row, brow), mrow)| {
-                    for i in 0..row.len() { row[i] += (brow[i] - row[i]) * k * mrow[i]; }
-                });
-            }
-        }
-    }
-
-    check(abort)?;
-    progress(0.86, "dodge/burn module");
-    if !is_module_disabled(params, "dodgeBurn") {
-        let dodge_amount = params.get("dodgeBurn").and_then(|v| v.get("amount")).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-        if dodge_amount != 0.0 {
-            let mask = match masks.get("dodgeBurn") { Some(strokes) if !strokes.is_empty() => rasterize_strokes(strokes, w, h, None), _ => luminance_dodge_mask(&lab.l, w) };
-            lab.l.par_chunks_mut(w).zip(mask.par_chunks(w)).for_each(|(row, mrow)| { for i in 0..row.len() { row[i] += dodge_amount * 12.0 * mrow[i]; } });
-        }
-    }
-
-    check(abort)?;
-    progress(0.95, "compositing opacity");
-    let opacity = params.get("opacity").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-    if opacity < 1.0 {
-        let orig = dsp::rgb_to_lab(rgb);
-        for (chan, ochan) in [(&mut lab.l, &orig.l), (&mut lab.a, &orig.a), (&mut lab.b, &orig.b)] {
-            chan.par_iter_mut().zip(ochan.par_iter()).for_each(|(v, o)| *v = o + (*v - o) * opacity);
-        }
-    }
-    Ok(lab)
-}
-
-fn face_module_override<'a>(params: &'a Value, idx: usize, module: &str) -> Option<&'a Value> {
-    let fp = params.get("faceParams")?.as_object()?;
-    let canonical = format!("face_{idx}");
-    let entry = fp.get(&canonical).or_else(|| fp.get(&idx.to_string())).or_else(|| {
-        let sel = params.get("selectedFaceId").and_then(Value::as_str)?;
-        let sel_idx = sel.strip_prefix("face_").and_then(|s| s.parse::<usize>().ok()).or_else(|| sel.parse::<usize>().ok())?;
-        if sel_idx == idx { fp.get(sel) } else { None }
-    })?;
-    let m = entry.get(module)?;
-    if m.as_object().is_some() { Some(m) } else { None }
+    let wcrop = work_crop(crop, crop.cw, crop.ch);
+    retouch::render_u8(rgb, det, params, masks, wcrop, progress, abort)
+        .map_err(|c| EngineError::new(c, "Render aborted"))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn apply_skin_effects(lab: &mut LabImage, guide: &[f32], skin_mask: &[f32], smooth: f32, even_tone: f32, blemish: f32, texture_preserve: f32) {
-    let (w, h) = (lab.w, lab.h);
-    if smooth > 0.0 {
-        let tp = texture_preserve.clamp(0.0, 1.0);
-        let eps = 0.015 + tp * 0.035;
-        let smoothed = guided_filter(guide, &lab.l, None, w, h, 6, eps);
-        let amount = smooth.clamp(0.0, 1.0) * (1.0 - tp * 0.35);
-        lab.l.par_chunks_mut(w).zip(smoothed.par_chunks(w)).zip(skin_mask.par_chunks(w)).for_each(|((row, srow), mrow)| {
-            for i in 0..row.len() { row[i] += (srow[i] - row[i]) * amount * mrow[i].clamp(0.0, 1.0); }
-        });
-    }
-    if even_tone > 0.0 {
-        let mean_a = box_filter(&lab.a, w, h, 12);
-        let mean_b = box_filter(&lab.b, w, h, 12);
-        let k = even_tone.clamp(0.0, 1.0) * 0.5;
-        lab.a.par_chunks_mut(w).zip(mean_a.par_chunks(w)).zip(skin_mask.par_chunks(w)).for_each(|((row, mrow), mask)| {
-            for i in 0..row.len() { row[i] += (mrow[i] - row[i]) * k * mask[i].clamp(0.0, 1.0); }
-        });
-        lab.b.par_chunks_mut(w).zip(mean_b.par_chunks(w)).zip(skin_mask.par_chunks(w)).for_each(|((row, mrow), mask)| {
-            for i in 0..row.len() { row[i] += (mrow[i] - row[i]) * k * mask[i].clamp(0.0, 1.0); }
-        });
-    }
-    if blemish > 0.0 {
-        let detail = guided_filter(guide, &lab.l, None, w, h, 2, 0.05);
-        let amount = blemish.clamp(0.0, 1.0) * 0.5;
-        lab.l.par_chunks_mut(w).zip(detail.par_chunks(w)).zip(skin_mask.par_chunks(w)).for_each(|((row, drow), mrow)| {
-            for i in 0..row.len() { row[i] += (drow[i] - row[i]) * amount * mrow[i].clamp(0.0, 1.0); }
-        });
-    }
-}
-
-fn combine_max(layers: &[&Vec<f32>]) -> Vec<f32> {
-    let mut out = vec![0f32; layers.first().map(|l| l.len()).unwrap_or(0)];
-    for l in layers { for (o, v) in out.iter_mut().zip(l.iter()) { *o = o.max(*v).clamp(0.0, 1.0); } }
-    out
-}
-
-fn stamp_ellipse(mask: &mut [f32], w: usize, h: usize, cx: f32, cy: f32, rx: f32, ry: f32, softness: f32) {
-    if w == 0 || h == 0 { return; }
-    let x0 = ((cx - rx) as i64).clamp(0, w as i64 - 1) as usize;
-    let x1 = ((cx + rx) as i64).clamp(0, w as i64 - 1) as usize;
-    let y0 = ((cy - ry) as i64).clamp(0, h as i64 - 1) as usize;
-    let y1 = ((cy + ry) as i64).clamp(0, h as i64 - 1) as usize;
-    if x1 < x0 || y1 < y0 { return; }
-    for y in y0..=y1 {
-        for x in x0..=x1 {
-            let dx = (x as f32 - cx) / rx.max(1.0);
-            let dy = (y as f32 - cy) / ry.max(1.0);
-            let d = (dx * dx + dy * dy).sqrt();
-            let val = if d <= softness { 1.0 - d / softness.max(1e-6) } else if d <= 1.0 { 1.0 - d } else { 0.0 };
-            if val > 0.0 { mask[y * w + x] = mask[y * w + x].max(val); }
-        }
-    }
-}
-
-fn luminance_dodge_mask(l: &[f32], _w: usize) -> Vec<f32> {
-    l.par_iter().map(|&v| { let t = ((v - 50.0) / 50.0).abs().min(1.0); (1.0 - t) * 0.5 }).collect()
-}
-
-fn contrast_boost(l: &[f32], mask: &[f32], factor: f32, w: usize) -> Vec<f32> {
-    let mean = l.iter().sum::<f32>() / l.len().max(1) as f32;
-    let mut out = vec![0f32; l.len()];
-    out.par_chunks_mut(w.max(1)).zip(l.par_chunks(w.max(1))).zip(mask.par_chunks(w.max(1))).for_each(|((orow, lrow), mrow)| {
-        for i in 0..orow.len() { let c = (lrow[i] - mean) * factor + mean; orow[i] = lrow[i] + (c - lrow[i]) * mrow[i]; }
-    });
-    out
+    retouch::legacy_skin_effects(lab, guide, skin_mask, smooth, even_tone, blemish, texture_preserve);
 }
 
 #[cfg(test)]
@@ -1531,7 +1257,7 @@ mod tests {
             KeyPoint { x: 30.0, y: 35.0 }, KeyPoint { x: 60.0, y: 35.0 }, KeyPoint { x: 45.0, y: 50.0 },
             KeyPoint { x: 35.0, y: 65.0 }, KeyPoint { x: 55.0, y: 65.0 },
         ];
-        Detection { src_w: 100, src_h: 80, faces: vec![crate::nets::FaceBox { x: 20.0, y: 20.0, w: 50.0, h: 60.0, score: 0.99, kps }], selfie: None, birefnet: None, eye_states: vec![0.8] }
+        Detection { src_w: 100, src_h: 80, faces: vec![crate::nets::FaceBox { x: 20.0, y: 20.0, w: 50.0, h: 60.0, score: 0.99, kps }], selfie: None, birefnet: None, eye_states: vec![0.8], landmarks478: vec![Vec::new()] }
     }
 
     fn test_engine_with_session(tag: &str, w: u32, h: u32) -> (RealPortraitEngine, PathBuf, PathBuf) {
@@ -1551,7 +1277,7 @@ mod tests {
             st.initialized = true;
             st.sessions.insert("s1".into(), RealSession {
                 source_path: src_str, sha256: "testsha".into(), revision: 3,
-                params: Value::object(), masks: BTreeMap::new(), rgb: Arc::new(rgb), preview_base: None, det: Some(fake_det()),
+                params: Value::object(), masks: BTreeMap::new(), rgb16: Arc::new(image::DynamicImage::ImageRgb8(rgb).into_rgb16()), preview_base: None, det: Some(fake_det()), det_matting: "birefnet".into(),
             });
         }
         (engine, dir, src)
@@ -1833,5 +1559,93 @@ mod tests {
         assert_eq!(sd.exit_code, 0);
         assert_eq!(sd.header.get("ok").and_then(Value::as_bool), Some(true));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn true_16bit_gradient_tiff_roundtrip_preserves_over_500_levels() {
+        use std::collections::HashSet;
+        let dir = temp_dir("u16grad");
+        let w = 1024u32; let h = 64u32;
+        let mut raw16 = Vec::with_capacity((w * h * 3) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                let v = ((x as f32 / (w - 1) as f32) * 60000.0 + 2000.0).round() as u16;
+                raw16.extend_from_slice(&[v, v.saturating_sub(300), v.saturating_sub(600)]);
+            }
+        }
+        let src16 = Rgb16Image::from_raw(w, h, raw16).unwrap();
+        let in_unique: HashSet<u16> = src16.as_raw().iter().step_by(3).copied().collect();
+        assert!(in_unique.len() > 1000, "input unique u16={}", in_unique.len());
+        let tif_in = dir.join("grad16_in.tif");
+        let bytes = imageio::build_tiff16_from_u16(src16.as_raw(), w, h, "deflate", &[], &[]).unwrap();
+        fs::write(&tif_in, &bytes).unwrap();
+
+        let engine = RealPortraitEngine::new(Arc::new(|_, _| {}));
+        engine.state.lock().unwrap().cache_dir = dir.join("cache");
+        let mut cp = Value::object();
+        cp.insert("sessionId", "g16".into());
+        cp.insert("sourcePath", tif_in.to_string_lossy().into_owned().into());
+        let created = engine.dispatch(&req("c16", "createEditSession", cp, None), &[]);
+        assert_eq!(created.header.get("ok").and_then(Value::as_bool), Some(true), "{:?}", created.header);
+
+        // Inject synthetic face-free detection so no ORT model session is needed.
+        {
+            let mut st = engine.state.lock().unwrap();
+            let sess = st.sessions.get_mut("g16").unwrap();
+            sess.det = Some(Detection { src_w: w, src_h: h, faces: vec![], selfie: None, birefnet: None, eye_states: vec![], landmarks478: vec![] });
+            sess.det_matting = "birefnet".into();
+        }
+        let adj = Value::parse(&format!("{{\"sessionId\":\"g16\",\"revision\":2,\"params\":{{\"skin\":{{\"smooth\":0.25,\"evenTone\":0.2}},\"opacity\":0.35}}}}")).unwrap();
+        assert_eq!(engine.dispatch(&req("a16", "applyAdjustment", adj, None), &[]).header.get("ok").and_then(Value::as_bool), Some(true));
+        let out_tif = dir.join("grad16_out.tif");
+        let exp = Value::parse(&format!("{{\"sessionId\":\"g16\",\"outputPath\":{:?},\"format\":\"tiff16\",\"compression\":\"deflate\",\"preserveExif\":false,\"preserveIcc\":false}}", out_tif.to_string_lossy())).unwrap();
+        let er = engine.dispatch(&req("e16", "exportImage", exp, None), &[]);
+        assert_eq!(er.header.get("ok").and_then(Value::as_bool), Some(true), "{:?}", er.header);
+        let decoded = image::load_from_memory_with_format(&fs::read(&out_tif).unwrap(), image::ImageFormat::Tiff).unwrap();
+        assert_eq!(decoded.color(), image::ColorType::Rgb16);
+        let out_unique: HashSet<u16> = decoded.to_rgb16().as_raw().iter().step_by(3).copied().collect();
+        assert!(out_unique.len() > 500, "exported unique u16={} (8-bit shell would be <=256)", out_unique.len());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn streaming_band_boundaries_have_no_hard_seams() {
+        let w = 320u32; let h = 600u32;
+        let mut src = Rgb16Image::new(w, h);
+        for y in 0..h { for x in 0..w {
+            let v = (28000.0 + 12000.0 * ((x as f32 * 0.045).sin() * (y as f32 * 0.03).cos())).round() as u16;
+            src.put_pixel(x, y, image::Rgb([v, v - 1800, v - 3500]));
+        } }
+        let det = Detection { src_w: w, src_h: h, faces: vec![], selfie: None, birefnet: None, eye_states: vec![], landmarks478: vec![] };
+        let params = Value::parse("{\"skin\":{\"smooth\":0.6,\"evenTone\":0.5},\"backdrop\":{\"amount\":0.4},\"dodgeBurn\":{\"amount\":0.3}}").unwrap();
+        let masks = BTreeMap::new();
+        let abort = || None;
+        let mut assembled = vec![0u16; (w * h * 3) as usize];
+        let mut y0 = 0u32;
+        while y0 < h {
+            let y1 = (y0 + 192).min(h);
+            let rows = retouch::render_band_u16(&src, &det, &params, &masks, y0, y1, 128, &abort).unwrap();
+            assembled[(y0 as usize * w as usize * 3)..(y1 as usize * w as usize * 3)].copy_from_slice(&rows);
+            y0 = y1;
+        }
+        // Mean absolute vertical gradient at strip boundaries vs adjacent interior rows.
+        let row_diff = |y: u32| -> f64 {
+            let mut s = 0f64;
+            for x in 0..w as usize {
+                for c in 0..3 {
+                    let a = assembled[(y as usize * w as usize + x) * 3 + c] as f64;
+                    let b = assembled[((y - 1) as usize * w as usize + x) * 3 + c] as f64;
+                    s += (a - b).abs();
+                }
+            }
+            s / (w as f64 * 3.0)
+        };
+        for boundary in [192u32, 384u32] {
+            let bdiff = row_diff(boundary);
+            let mut interior = 0f64;
+            for dy in [10u32, 20, 30, 40, 50] { interior += row_diff(boundary + dy); }
+            interior /= 5.0;
+            assert!(bdiff <= interior * 3.0 + 8.0, "seam at {boundary}: boundary_diff={bdiff:.2} interior={interior:.2}");
+        }
     }
 }

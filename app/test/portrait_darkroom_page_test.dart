@@ -80,7 +80,8 @@ class _FakePortraitClient extends PortraitEngineClient {
     required String sessionId,
     required String sourcePath,
     Map<String, dynamic>? initialState,
-  }) async => {'sessionId': sessionId};
+  }) async =>
+      {'sessionId': sessionId};
 
   @override
   Future<Map<String, dynamic>> updateMask({
@@ -158,7 +159,8 @@ class _FakePortraitClient extends PortraitEngineClient {
   }
 
   @override
-  Future<List<PortraitFaceBox>> detectFaces({required String sessionId}) async =>
+  Future<List<PortraitFaceBox>> detectFaces(
+          {required String sessionId}) async =>
       const [
         PortraitFaceBox(
           faceId: 'face_1',
@@ -214,7 +216,8 @@ Future<void> _pumpReal(WidgetTester tester, [int ms = 300]) async {
 }
 
 void main() {
-  testWidgets('PortraitDarkroomPage wires status, faces, view modes, 1:1 and export error',
+  testWidgets(
+      'PortraitDarkroomPage wires status, faces, view modes, 1:1 and export error',
       (tester) async {
     tester.view.physicalSize = const Size(1500, 1000);
     tester.view.devicePixelRatio = 1.0;
@@ -223,8 +226,8 @@ void main() {
 
     final fake = _FakePortraitClient();
     final state = StudioState();
-    final dir = await tester.runAsync(
-        () => Directory.systemTemp.createTemp('portrait_page_test_'));
+    final dir = await tester
+        .runAsync(() => Directory.systemTemp.createTemp('portrait_page_test_'));
     final store = PortraitSidecarStore(baseDir: dir);
     const photoPath = r'D:\Photos\fake_portrait.jpg';
     await tester.runAsync(() => store.save(
@@ -233,7 +236,8 @@ void main() {
             revision: 5,
             masks: {
               'face': [
-                PortraitMaskStroke(points: [PortraitStrokePoint(x: 0.5, y: 0.5)]),
+                PortraitMaskStroke(
+                    points: [PortraitStrokePoint(x: 0.5, y: 0.5)]),
               ],
             },
           ),
@@ -262,16 +266,16 @@ void main() {
     expect(find.text('模型 4/4 通过'), findsOneWidget);
     expect(find.textContaining(r'E:\HaloLabModels\portrait'), findsOneWidget);
     expect(fake.maskCalls.any((m) => m['op'] == 'replace'), isTrue);
-    final controlsList = find.byType(ListView).last;
-    await tester.drag(controlsList, const Offset(0, -900));
-    await tester.pump();
-    await tester.drag(controlsList, const Offset(0, -900));
+    final controlsList = find.byType(Scrollable).last;
+    await tester.scrollUntilVisible(
+        find.textContaining('几何液化 Liquify · M3'), 400,
+        scrollable: controlsList);
     await tester.pump();
     expect(find.textContaining('几何液化 Liquify · M3'), findsOneWidget);
     expect(find.textContaining('LaMa 消除画笔 heal / patch · M3'), findsOneWidget);
-    await tester.drag(controlsList, const Offset(0, 1800));
-    await tester.pump();
-    await tester.drag(controlsList, const Offset(0, 900));
+    expect(find.textContaining('预设与批处理 Presets / Batch · M3'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('脸 face_1'), -400,
+        scrollable: controlsList);
     await tester.pump();
 
     // Select single face and write per-face faceParams override.
@@ -285,7 +289,8 @@ void main() {
     await tester.drag(evSlider, const Offset(40, 0), warnIfMissed: false);
     await _pumpReal(tester, 300);
     expect(fake.lastParams?['faceParams'], isNotNull);
-    expect((fake.lastParams!['faceParams'] as Map).containsKey('face_1'), isTrue);
+    expect(
+        (fake.lastParams!['faceParams'] as Map).containsKey('face_1'), isTrue);
 
     // Mask overlay & 1:1 tile.
     await tester.ensureVisible(find.text('掩码叠加'));
@@ -313,6 +318,81 @@ void main() {
     expect(find.textContaining('OUTPUT_OVERWRITES_SOURCE: Refusing overwrite'),
         findsOneWidget);
     expect(find.text('导出成片'), findsOneWidget);
+
+    state.dispose();
+    await tester.runAsync(() => dir!.delete(recursive: true));
+  });
+
+  testWidgets(
+      'M2b sliders, subjectMatting selector and module reset write params',
+      (tester) async {
+    tester.view.physicalSize = const Size(1500, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final fake = _FakePortraitClient();
+    final state = StudioState();
+    final dir = await tester
+        .runAsync(() => Directory.systemTemp.createTemp('portrait_m2b_test_'));
+    final store = PortraitSidecarStore(baseDir: dir);
+    const photoPath = r'D:\Photos\fake_m2b.jpg';
+    state.sendPhotosToPortraitDarkroom(const [photoPath]);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: PortraitDarkroomPage(
+            state: state,
+            client: fake,
+            sidecarStore: store,
+            exportPathPicker: (_, __) async => r'D:\Photos\out.jpg',
+          ),
+        ),
+      ));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    });
+    await tester.pump();
+
+    final selfieChip = find.byKey(const ValueKey('matting_selfie_only'));
+    await tester.ensureVisible(selfieChip);
+    await tester.pump();
+    await tester.tap(selfieChip);
+    await _pumpReal(tester, 200);
+    expect(fake.lastParams?['subjectMatting'], 'selfie_only');
+
+    final birefChip = find.byKey(const ValueKey('matting_birefnet'));
+    await tester.ensureVisible(birefChip);
+    await tester.pump();
+    tester.widget<ChoiceChip>(birefChip).onSelected!(true);
+    await _pumpReal(tester, 200);
+    expect(fake.lastParams?['subjectMatting'], 'birefnet');
+
+    final controlsList = find.byType(Scrollable).last;
+    for (final label in ['油光抑制', '黑眼圈', '眼袋', '眼白提亮', '去红血丝', '牙齿美白']) {
+      await tester.scrollUntilVisible(find.text(label), 300,
+          scrollable: controlsList);
+      expect(find.text(label), findsOneWidget);
+    }
+    // Adjust darkCircle slider via dragging its Slider widget.
+    final darkRow =
+        find.ancestor(of: find.text('黑眼圈'), matching: find.byType(Column));
+    final darkSlider =
+        find.descendant(of: darkRow.first, matching: find.byType(Slider));
+    if (darkSlider.evaluate().isNotEmpty) {
+      await tester.drag(darkSlider.first, const Offset(60, 0),
+          warnIfMissed: false);
+      await _pumpReal(tester, 200);
+      final eyes = fake.lastParams?['eyes'] as Map?;
+      expect(eyes, isNotNull);
+    }
+
+    final resetEyes = find.byKey(const ValueKey('reset_eyes'));
+    await tester.scrollUntilVisible(find.text('眼部 (Eyes)'), -300,
+        scrollable: controlsList);
+    await tester.ensureVisible(resetEyes);
+    await tester.pump();
+    await tester.tap(resetEyes, warnIfMissed: false);
+    await _pumpReal(tester, 200);
 
     state.dispose();
     await tester.runAsync(() => dir!.delete(recursive: true));

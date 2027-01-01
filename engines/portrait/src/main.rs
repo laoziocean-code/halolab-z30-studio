@@ -1,11 +1,13 @@
 mod dsp;
 mod engine;
+mod features;
 mod imageio;
 mod json;
 mod mock_engine;
 mod nets;
 mod ort;
 mod protocol;
+mod retouch;
 mod sha256;
 
 use crate::json::Value;

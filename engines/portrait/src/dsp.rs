@@ -4,6 +4,7 @@
 //! tone adjustments and mask rasterization.
 
 use image::{Rgb, RgbImage};
+use crate::imageio::Rgb16Image;
 use rayon::prelude::*;
 
 pub struct LabImage {
@@ -21,11 +22,27 @@ pub fn rgb_to_lab(rgb: &RgbImage) -> LabImage {
     let mut a = vec![0f32; w * h];
     let mut b = vec![0f32; w * h];
     for (i, px) in rgb.as_raw().chunks_exact(3).enumerate() {
-        let (l_, a_, b_) = srgb_to_lab(px[0], px[1], px[2]);
+        let (l_, a_, b_) = srgb_to_lab_f32(px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0);
         l[i] = l_;
         a[i] = a_;
         b[i] = b_;
     }
+    LabImage { w, h, l, a, b }
+}
+
+/// True 16-bit -> CIE Lab f32 conversion (no intermediate 8-bit quantization).
+pub fn rgb16_to_lab(rgb: &Rgb16Image) -> LabImage {
+    let w = rgb.width() as usize;
+    let h = rgb.height() as usize;
+    let raw = rgb.as_raw();
+    let triples: Vec<(f32, f32, f32)> = (0..w * h).into_par_iter().map(|i| {
+        let p = &raw[i * 3..i * 3 + 3];
+        srgb_to_lab_f32(p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0)
+    }).collect();
+    let mut l = Vec::with_capacity(w * h);
+    let mut a = Vec::with_capacity(w * h);
+    let mut b = Vec::with_capacity(w * h);
+    for (lv, av, bv) in triples { l.push(lv); a.push(av); b.push(bv); }
     LabImage { w, h, l, a, b }
 }
 
@@ -40,11 +57,37 @@ pub fn lab_to_rgb(lab: &LabImage) -> RgbImage {
     RgbImage::from_raw(lab.w as u32, lab.h as u32, out).unwrap()
 }
 
+/// CIE Lab f32 -> true 16-bit RGB (65535 full range).
+pub fn lab_to_rgb16(lab: &LabImage) -> Rgb16Image {
+    let mut out = vec![0u16; lab.w * lab.h * 3];
+    out.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
+        let (r, g, b) = lab_to_srgb_f32(lab.l[i], lab.a[i], lab.b[i]);
+        px[0] = (r.clamp(0.0, 1.0) * 65535.0).round() as u16;
+        px[1] = (g.clamp(0.0, 1.0) * 65535.0).round() as u16;
+        px[2] = (b.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    });
+    Rgb16Image::from_raw(lab.w as u32, lab.h as u32, out).unwrap()
+}
+
+pub fn grey16(values: &[u16]) -> Vec<f32> {
+    values
+        .chunks_exact(3)
+        .map(|px| {
+            let lum = 0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32;
+            lum / 65535.0 * 100.0
+        })
+        .collect()
+}
+
 // sRGB (0-255) -> CIE L*a*b* (D65), standard sRGB matrix.
 fn srgb_to_lab(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
-    let rl = srgb_to_linear(r as f32 / 255.0);
-    let gl = srgb_to_linear(g as f32 / 255.0);
-    let bl = srgb_to_linear(b as f32 / 255.0);
+    srgb_to_lab_f32(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+}
+
+fn srgb_to_lab_f32(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let rl = srgb_to_linear(r);
+    let gl = srgb_to_linear(g);
+    let bl = srgb_to_linear(b);
     let x = (rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375) / 0.95047;
     let y = (rl * 0.2126729 + gl * 0.7151522 + bl * 0.0721750) / 1.00000;
     let z = (rl * 0.0193339 + gl * 0.1191920 + bl * 0.9503041) / 1.08883;
@@ -56,7 +99,7 @@ fn srgb_to_lab(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     )
 }
 
-fn lab_to_srgb(l: f32, a: f32, b: f32) -> (u8, u8, u8) {
+fn lab_to_linear_srgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
     let fy = (l + 16.0) / 116.0;
     let fx = a / 500.0 + fy;
     let fz = fy - b / 200.0;
@@ -67,9 +110,16 @@ fn lab_to_srgb(l: f32, a: f32, b: f32) -> (u8, u8, u8) {
     let rl = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z;
     let gl = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z;
     let bl = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z;
-    let r = linear_to_srgb(rl);
-    let g = linear_to_srgb(gl);
-    let b_ = linear_to_srgb(bl);
+    (rl.max(0.0), gl.max(0.0), bl.max(0.0))
+}
+
+fn lab_to_srgb_f32(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
+    let (rl, gl, bl) = lab_to_linear_srgb(l, a, b);
+    (linear_to_srgb(rl), linear_to_srgb(gl), linear_to_srgb(bl))
+}
+
+fn lab_to_srgb(l: f32, a: f32, b: f32) -> (u8, u8, u8) {
+    let (r, g, b_) = lab_to_srgb_f32(l, a, b);
     (
         (r * 255.0).round().clamp(0.0, 255.0) as u8,
         (g * 255.0).round().clamp(0.0, 255.0) as u8,
@@ -166,7 +216,7 @@ pub fn guided_filter(
     let ii: Vec<f32> = guide.iter().map(|g| g * g).collect();
     let corr_ii = box_filter(&ii, w, h, r);
     let ip2: Vec<f32> = src.iter().map(|s| s * s).collect();
-    let corr_ip2 = box_filter(&ip2, w, h, r);
+    let _corr_ip2 = box_filter(&ip2, w, h, r);
 
     let mean_a: Vec<f32> = (0..n)
         .map(|i| {
@@ -211,9 +261,8 @@ pub struct ToneParams {
 }
 
 pub fn apply_tone(lab: &mut LabImage, p: &ToneParams) {
-    let n = lab.w * lab.h;
     let exp_scale = 2.0f32.powf(p.exposure_ev / 2.0); // 1 EV ≈ ×2 in L
-    lab.l.par_iter_mut().enumerate().for_each(|(i, v)| {
+    lab.l.par_iter_mut().for_each(|v| {
         let mut l = *v;
         l *= exp_scale;
         // contrast around mid-gray (L=50)
@@ -226,10 +275,10 @@ pub fn apply_tone(lab: &mut LabImage, p: &ToneParams) {
         }
         *v = l.clamp(0.0, 100.0);
     });
-    lab.a.par_iter_mut().enumerate().for_each(|(i, v)| {
+    lab.a.par_iter_mut().for_each(|v| {
         *v += p.warmth * 2.0;
     });
-    lab.b.par_iter_mut().enumerate().for_each(|(i, v)| {
+    lab.b.par_iter_mut().for_each(|v| {
         *v += p.warmth * 1.5;
     });
     let sat = p.saturation.max(0.0);

@@ -5,11 +5,12 @@
 //! Original sources are never modified.
 
 use std::fs;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::{ColorType, DynamicImage, ImageEncoder, RgbImage};
+pub type Rgb16Image = image::ImageBuffer<image::Rgb<u16>, Vec<u16>>;
 
 pub const EXIF_ORIENTATION_TAG: u16 = 0x0112;
 
@@ -380,6 +381,126 @@ pub fn apply_orientation(img: RgbImage, orientation: u32) -> RgbImage {
         8 => image::imageops::rotate270(&img),
         _ => img,
     }
+}
+
+pub fn apply_orientation16(img: Rgb16Image, orientation: u32) -> Rgb16Image {
+    match orientation {
+        2 => image::imageops::flip_horizontal(&img),
+        3 => image::imageops::rotate180(&img),
+        4 => image::imageops::flip_vertical(&img),
+        5 => image::imageops::rotate270(&image::imageops::flip_horizontal(&img)),
+        6 => image::imageops::rotate90(&img),
+        7 => image::imageops::rotate90(&image::imageops::flip_horizontal(&img)),
+        8 => image::imageops::rotate270(&img),
+        _ => img,
+    }
+}
+
+pub fn u16_to_u8(v: u16) -> u8 {
+    ((v as u32 + 128) / 257) as u8
+}
+
+pub fn u8_to_u16(v: u8) -> u16 {
+    (v as u16) * 257
+}
+
+pub fn rgb16_to_rgb8(img: &Rgb16Image) -> RgbImage {
+    let raw: Vec<u8> = img.as_raw().iter().map(|&v| u16_to_u8(v)).collect();
+    RgbImage::from_raw(img.width(), img.height(), raw).unwrap()
+}
+
+/// Decode source preserving full 16-bit precision (16-bit inputs stay u16;
+/// 8-bit inputs are expanded by exact *257 mapping). EXIF orientation applied.
+pub fn import_image16(path: &Path) -> Result<(Rgb16Image, SourceImage), String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Failed to stat source image {}: {e}", path.display()))?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "nef" | "nrw" | "cr2" | "cr3" | "arw" | "dng") {
+        return Err(format!(
+            "RAW ({}) requires extractNefJpeg or a RAW decoder; engine stays read-only",
+            ext
+        ));
+    }
+
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let (mut exif_blob, icc_profile) = if bytes.starts_with(b"\xff\xd8") {
+        let seg = parse_jpeg_metadata(&bytes);
+        (seg.exif, seg.icc)
+    } else if bytes.starts_with(b"II") || bytes.starts_with(b"MM") {
+        (Vec::new(), tiff_icc_profile(&bytes))
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let orientation = exif_orientation(&exif_blob);
+
+    let decoded: DynamicImage = image::load_from_memory(&bytes)
+        .map_err(|e| format!("Decode failed for {}: {e}", path.display()))?;
+    let bit_depth = match decoded.color() {
+        ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16 => 16,
+        _ => 8,
+    };
+    let rgb16 = if bit_depth == 16 {
+        decoded.to_rgb16()
+    } else {
+        let u8img = decoded.to_rgb8();
+        let (w, h) = u8img.dimensions();
+        let raw16: Vec<u16> = u8img.into_raw().into_iter().map(u8_to_u16).collect();
+        Rgb16Image::from_raw(w, h, raw16).unwrap()
+    };
+    let rgb16 = apply_orientation16(rgb16, orientation);
+    let (width, height) = (rgb16.width(), rgb16.height());
+    set_exif_orientation_to_one(&mut exif_blob);
+
+    Ok((
+        rgb16,
+        SourceImage {
+            width,
+            height,
+            exif_orientation: orientation,
+            color_space: guess_color_space(&icc_profile),
+            icc_profile,
+            bit_depth,
+            file_size: meta.len(),
+            exif_app1: exif_blob,
+        },
+    ))
+}
+
+/// Downscale Rgb16Image with bilinear sampling without going through 8-bit.
+pub fn resize16(src: &Rgb16Image, w1: u32, h1: u32) -> Rgb16Image {
+    let (w0, h0) = (src.width() as usize, src.height() as usize);
+    let (w1u, h1u) = (w1.max(1) as usize, h1.max(1) as usize);
+    if w0 == w1u && h0 == h1u {
+        return src.clone();
+    }
+    let raw0 = src.as_raw();
+    let mut out = vec![0u16; w1u * h1u * 3];
+    for y in 0..h1u {
+        let gy = ((y as f32 + 0.5) * h0 as f32 / h1u as f32 - 0.5).clamp(0.0, (h0 - 1) as f32);
+        let y0 = gy.floor() as usize;
+        let y1 = (y0 + 1).min(h0 - 1);
+        let fy = gy - y0 as f32;
+        for x in 0..w1u {
+            let gx = ((x as f32 + 0.5) * w0 as f32 / w1u as f32 - 0.5).clamp(0.0, (w0 - 1) as f32);
+            let x0 = gx.floor() as usize;
+            let x1 = (x0 + 1).min(w0 - 1);
+            let fx = gx - x0 as f32;
+            for c in 0..3 {
+                let p00 = raw0[(y0 * w0 + x0) * 3 + c] as f32;
+                let p10 = raw0[(y0 * w0 + x1) * 3 + c] as f32;
+                let p01 = raw0[(y1 * w0 + x0) * 3 + c] as f32;
+                let p11 = raw0[(y1 * w0 + x1) * 3 + c] as f32;
+                let v = (p00 * (1.0 - fx) + p10 * fx) * (1.0 - fy)
+                    + (p01 * (1.0 - fx) + p11 * fx) * fy;
+                out[(y * w1u + x) * 3 + c] = v.round().clamp(0.0, 65535.0) as u16;
+            }
+        }
+    }
+    Rgb16Image::from_raw(w1 as u32, h1 as u32, out).unwrap()
 }
 
 // ── JPEG encode with EXIF/ICC injection right after SOI ─────────────────────
@@ -838,23 +959,19 @@ fn append_tiff_ifds_and_blocks(out: &mut Vec<u8>, layout: &TiffIfdLayout, has_su
 }
 
 fn build_tiff16_impl(
-    rgb: &RgbImage,
+    pixels_u16: &[u16],
+    w: u32,
+    h: u32,
     compression: &str,
     exif: &[u8],
     icc: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let w = rgb.width();
-    let h = rgb.height();
-    if w == 0 || h == 0 {
-        return Err("empty image".to_string());
+    if w == 0 || h == 0 || pixels_u16.len() < (w as usize) * (h as usize) * 3 {
+        return Err("empty or undersized 16-bit image buffer".to_string());
     }
-
-    // 8-bit -> 16-bit full range scaling (v * 257), little-endian, no predictor.
-    let mut raw = Vec::with_capacity((w as usize) * (h as usize) * 6);
-    for px in rgb.pixels() {
-        for c in 0..3 {
-            push_u16_le(&mut raw, (px[c] as u16) * 0x0101);
-        }
+    let mut raw = Vec::with_capacity(pixels_u16.len() * 2);
+    for &v in pixels_u16 {
+        push_u16_le(&mut raw, v);
     }
 
     let use_deflate = compression.eq_ignore_ascii_case("deflate")
@@ -871,28 +988,12 @@ fn build_tiff16_impl(
         raw
     };
 
-    // Layout: header(8) | IFD0 (+ EXIF tags & tag 34665) | Exif SubIFD |
-    // external tag data (bits/format arrays, ICC, EXIF strings & rationals) | strip.
-    let mut ifd0_specs = vec![
-        long_exif_tag(256, w), // ImageWidth
-        long_exif_tag(257, h), // ImageLength
-        shorts_exif_tag(258, &[16, 16, 16]), // BitsPerSample
-        short_exif_tag(259, if use_deflate { 8 } else { 1 }), // Compression
-        short_exif_tag(262, 2), // PhotometricInterpretation = RGB
-        long_exif_tag(273, 0), // StripOffsets (patched below once layout is known)
-        short_exif_tag(277, 3), // SamplesPerPixel
-        long_exif_tag(278, h), // RowsPerStrip
-        long_exif_tag(279, strip_data.len() as u32), // StripByteCounts
-        short_exif_tag(284, 1), // PlanarConfiguration = chunky
-        shorts_exif_tag(339, &[1, 1, 1]), // SampleFormat = unsigned int
-    ];
-    if !icc.is_empty() {
-        ifd0_specs.push(ExifTag {
-            tag: 34675,
-            typ: 7,
-            count: icc.len() as u32,
-            data: icc.to_vec(),
-        });
+    let mut ifd0_specs = tiff_base_specs(w, h, use_deflate, strip_data.len() as u32, if h > 0 { h } else { 1 }, icc, true);
+    if let Some(e) = ifd0_specs.iter_mut().find(|t| t.tag == 278) {
+        e.data = h.to_le_bytes().to_vec();
+    }
+    if let Some(e) = ifd0_specs.iter_mut().find(|t| t.tag == 273) {
+        e.data = 0u32.to_le_bytes().to_vec();
     }
 
     let mut exif_ifd0 = Vec::new();
@@ -923,8 +1024,49 @@ fn build_tiff16_impl(
     Ok(out)
 }
 
+fn tiff_base_specs(
+    w: u32,
+    h: u32,
+    use_deflate: bool,
+    strip_byte_count: u32,
+    rows_per_strip: u32,
+    icc: &[u8],
+    single_strip: bool,
+) -> Vec<ExifTag> {
+    let (so_typ, so_cnt, so_data) = if single_strip {
+        (4u16, 1u32, 0u32.to_le_bytes().to_vec())
+    } else {
+        let n = (h + rows_per_strip - 1) / rows_per_strip;
+        (4u16, n, vec![0u8; (n as usize) * 4])
+    };
+    let (bc_cnt, bc_data) = if single_strip {
+        (1u32, strip_byte_count.to_le_bytes().to_vec())
+    } else {
+        let n = (h + rows_per_strip - 1) / rows_per_strip;
+        (n, vec![0u8; (n as usize) * 4])
+    };
+    let mut specs = vec![
+        long_exif_tag(256, w),
+        long_exif_tag(257, h),
+        shorts_exif_tag(258, &[16, 16, 16]),
+        short_exif_tag(259, if use_deflate { 8 } else { 1 }),
+        short_exif_tag(262, 2),
+        ExifTag { tag: 273, typ: so_typ, count: so_cnt, data: so_data },
+        short_exif_tag(277, 3),
+        long_exif_tag(278, rows_per_strip),
+        ExifTag { tag: 279, typ: 4, count: bc_cnt, data: bc_data },
+        short_exif_tag(284, 1),
+        shorts_exif_tag(339, &[1, 1, 1]),
+    ];
+    if !icc.is_empty() {
+        specs.push(ExifTag { tag: 34675, typ: 7, count: icc.len() as u32, data: icc.to_vec() });
+    }
+    specs
+}
+
 pub fn build_tiff16(rgb: &RgbImage, compression: &str) -> Result<Vec<u8>, String> {
-    build_tiff16_impl(rgb, compression, &[], &[])
+    let u16s: Vec<u16> = rgb.as_raw().iter().map(|&v| u8_to_u16(v)).collect();
+    build_tiff16_impl(&u16s, rgb.width(), rgb.height(), compression, &[], &[])
 }
 
 pub fn build_tiff16_with_metadata(
@@ -933,7 +1075,148 @@ pub fn build_tiff16_with_metadata(
     exif: &[u8],
     icc: &[u8],
 ) -> Result<Vec<u8>, String> {
-    build_tiff16_impl(rgb, compression, exif, icc)
+    let u16s: Vec<u16> = rgb.as_raw().iter().map(|&v| u8_to_u16(v)).collect();
+    build_tiff16_impl(&u16s, rgb.width(), rgb.height(), compression, exif, icc)
+}
+
+pub fn build_tiff16_from_u16(
+    pixels_u16: &[u16],
+    w: u32,
+    h: u32,
+    compression: &str,
+    exif: &[u8],
+    icc: &[u8],
+) -> Result<Vec<u8>, String> {
+    build_tiff16_impl(pixels_u16, w, h, compression, exif, icc)
+}
+
+/// Stream horizontal bands directly into a multi-strip 16-bit TIFF on disk.
+/// `fill_band(y0, y1, out_u16)` must fill `(y1 - y0) * w * 3` little-endian u16
+/// values for rows `y0..y1` in global image coordinates. Peak RAM is one band.
+pub fn write_tiff16_strips_atomic<F>(
+    final_path: &Path,
+    w: u32,
+    h: u32,
+    rows_per_strip: u32,
+    compression: &str,
+    exif: &[u8],
+    icc: &[u8],
+    mut fill_band: F,
+) -> Result<u64, String>
+where
+    F: FnMut(u32, u32, &mut Vec<u16>) -> Result<(), String>,
+{
+    if w == 0 || h == 0 { return Err("empty image dimensions for TIFF".to_string()); }
+    let rps = rows_per_strip.clamp(16, h).max(1);
+    let use_deflate = !compression.eq_ignore_ascii_case("none");
+    let dir = final_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| format!("Failed to create dir {}: {e}", dir.display()))?;
+    let stem = final_path.file_stem().and_then(|s| s.to_str()).unwrap_or("export");
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{stem}.tmp-{}-{seq}.tif", std::process::id()));
+
+    let res = (|| -> Result<u64, String> {
+        let n_strips = (h + rps - 1) / rps;
+        let mut ifd0_specs = tiff_base_specs(w, h, use_deflate, 0, rps, icc, false);
+        debug_assert_eq!(ifd0_specs.iter().find(|t| t.tag == 273).map(|t| t.count).unwrap_or(0), n_strips);
+
+        let mut exif_ifd0 = Vec::new();
+        let mut exif_sub = Vec::new();
+        if exif.starts_with(b"Exif\x00\x00") {
+            let (i0, sub) = parse_tiff_exif_tags(&exif[6..]);
+            exif_ifd0 = i0;
+            exif_sub = sub;
+        }
+        if !exif_ifd0.is_empty() || !exif_sub.is_empty() {
+            exif_ifd0.retain(|t| t.tag != EXIF_ORIENTATION_TAG);
+            exif_ifd0.push(short_exif_tag(EXIF_ORIENTATION_TAG, 1));
+            ifd0_specs.extend(exif_ifd0);
+        }
+        let has_sub = !exif_sub.is_empty();
+        let layout = build_tiff_ifd_layout(&ifd0_specs, &exif_sub, 8);
+
+        let mut so_array_off: Option<u64> = None;
+        let mut bc_array_off: Option<u64> = None;
+        // For count==1 (data fits in 4 bytes) the value is inline inside the IFD
+        // entry at ifd0_off + 2 + idx*12 + 8; otherwise e.value is the array offset.
+        for (idx, e) in layout.ifd0_entries.iter().enumerate() {
+            if e.tag == 273 || e.tag == 279 {
+                let off = if e.extra.is_empty() {
+                    (layout.ifd0_off + 2 + idx * 12 + 8) as u64
+                } else {
+                    u32::from_le_bytes(e.value) as u64
+                };
+                if e.tag == 273 { so_array_off = Some(off); } else { bc_array_off = Some(off); }
+            }
+        }
+        let so_pos = so_array_off.ok_or_else(|| "missing StripOffsets entry".to_string())?;
+        let bc_pos = bc_array_off.ok_or_else(|| "missing StripByteCounts entry".to_string())?;
+
+        let file = fs::File::create(&tmp).map_err(|e| format!("Failed to create temp TIFF: {e}"))?;
+        let mut writer = std::io::BufWriter::new(file);
+        let mut header_and_ifd = Vec::with_capacity(layout.end_off);
+        header_and_ifd.extend_from_slice(b"II\x2a\x00\x08\x00\x00\x00");
+        append_tiff_ifds_and_blocks(&mut header_and_ifd, &layout, has_sub);
+        writer.write_all(&header_and_ifd).map_err(|e| format!("TIFF header write failed: {e}"))?;
+
+        let mut offsets: Vec<u32> = Vec::with_capacity(n_strips as usize);
+        let mut counts: Vec<u32> = Vec::with_capacity(n_strips as usize);
+        let mut cur_off: u64 = layout.end_off as u64;
+        let mut band_u16: Vec<u16> = Vec::with_capacity((rps as usize) * (w as usize) * 3);
+        let mut raw_bytes: Vec<u8> = Vec::with_capacity(band_u16.capacity() * 2);
+
+        let mut y0 = 0u32;
+        while y0 < h {
+            let y1 = (y0 + rps).min(h);
+            fill_band(y0, y1, &mut band_u16)?;
+            let expected_len = ((y1 - y0) as usize) * (w as usize) * 3;
+            if band_u16.len() != expected_len {
+                return Err(format!("band filler returned {} u16 values, expected {expected_len}", band_u16.len()));
+            }
+            raw_bytes.clear();
+            raw_bytes.reserve(band_u16.len() * 2);
+            for &v in &band_u16 {
+                raw_bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            if use_deflate {
+                let mut enc = libflate::zlib::Encoder::new(Vec::new()).map_err(|e| format!("zlib init: {e}"))?;
+                enc.write_all(&raw_bytes).map_err(|e| format!("zlib write: {e}"))?;
+                let comp = enc.finish().into_result().map_err(|e| format!("zlib finish: {e}"))?;
+                writer.write_all(&comp).map_err(|e| format!("strip write: {e}"))?;
+                offsets.push(cur_off as u32);
+                counts.push(comp.len() as u32);
+                cur_off += comp.len() as u64;
+            } else {
+                writer.write_all(&raw_bytes).map_err(|e| format!("strip write: {e}"))?;
+                offsets.push(cur_off as u32);
+                counts.push(raw_bytes.len() as u32);
+                cur_off += raw_bytes.len() as u64;
+            }
+            y0 = y1;
+        }
+        writer.flush().map_err(|e| format!("TIFF flush failed: {e}"))?;
+        drop(writer);
+
+        // Patch StripOffsets and StripByteCounts arrays in place.
+        let mut f = fs::OpenOptions::new().read(true).write(true).open(&tmp)
+            .map_err(|e| format!("reopen temp TIFF failed: {e}"))?;
+        let mut arr_bytes = Vec::with_capacity(offsets.len() * 4);
+        for &v in &offsets { arr_bytes.extend_from_slice(&v.to_le_bytes()); }
+        f.seek(SeekFrom::Start(so_pos)).map_err(|e| e.to_string())?;
+        f.write_all(&arr_bytes).map_err(|e| format!("patch StripOffsets failed: {e}"))?;
+        arr_bytes.clear();
+        for &v in &counts { arr_bytes.extend_from_slice(&v.to_le_bytes()); }
+        f.seek(SeekFrom::Start(bc_pos)).map_err(|e| e.to_string())?;
+        f.write_all(&arr_bytes).map_err(|e| format!("patch StripByteCounts failed: {e}"))?;
+        f.sync_all().map_err(|e| format!("sync TIFF failed: {e}"))?;
+        drop(f);
+
+        fs::rename(&tmp, final_path).map_err(|e| format!("Atomic rename failed: {e}"))?;
+        fs::metadata(final_path).map(|m| m.len()).map_err(|e| e.to_string())
+    })();
+
+    if res.is_err() { let _ = fs::remove_file(&tmp); }
+    res
 }
 
 // ── PNG 8-bit RGB encode ────────────────────────────────────────────────────
