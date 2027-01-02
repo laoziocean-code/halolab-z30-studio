@@ -1011,7 +1011,7 @@ class _FilmDevelopPageState extends State<FilmDevelopPage> {
               Expanded(
                 child: ColorGradingWorkbench(
                   state: widget.state,
-                  photos: _photos,
+                  photos: List<String>.unmodifiable(_photos),
                   selectedIdx: _selectedIdx,
                   onSelectPhoto: (idx) => setState(() => _selectedIdx = idx),
                   onImportFiles: _pickFiles,

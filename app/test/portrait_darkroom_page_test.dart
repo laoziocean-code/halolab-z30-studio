@@ -360,6 +360,17 @@ void main() {
     expect(
         (fake.lastParams!['faceParams'] as Map).containsKey('face_1'), isTrue);
 
+    // Split-line & side-by-side compare toggles
+    await tester.tap(find.byKey(const ValueKey('portrait_compare_split')));
+    await tester.pump();
+    expect(find.text('原图 Before'), findsOneWidget);
+    expect(find.text('精修后 After'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('portrait_compare_side')));
+    await tester.pump();
+    expect(find.text('原图 Before'), findsOneWidget);
+    expect(find.text('精修后 After'), findsOneWidget);
+
     // Mask overlay & 1:1 tile.
     await tester.ensureVisible(find.text('掩码叠加'));
     await tester.pump();

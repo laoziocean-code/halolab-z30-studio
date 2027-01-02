@@ -69,7 +69,9 @@ if (Test-Path $PortraitManifest) {
   if (-not (Test-Path $PortraitExe)) { throw "portrait engine executable missing: $PortraitExe" }
 }
 
-Write-Host '=== [5/5] Assemble portable dist bundle (with 4 core portrait models & licenses) ==='
+Write-Host '=== [5/5] Assemble portable dist bundle (with full 6/6 portrait models & licenses) ==='
+Get-Process -Name 'halolab_z30_studio','halolab-portrait-engine' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 400
 $OutDir = "$Root\dist\HaloLabZ30Studio"
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path "$OutDir\fixtures","$OutDir\manifests","$OutDir\models","$OutDir\models\portrait","$OutDir\engines\portrait","$OutDir\engines\portrait\runtime","$OutDir\licenses" | Out-Null
@@ -94,18 +96,20 @@ foreach ($dllPair in @(
   Copy-Item $dllPair[0] (Join-Path $PortraitRuntimeDir $dllPair[1]) -Force
 }
 
-# Bundle 4 lightweight core portrait models (~22 MB, MIT/Apache-2.0); BiRefNet & LaMa remain optional.
+# Bundle ALL 6/6 full portrait models (MIT/Apache-2.0, including BiRefNet发丝抠图 & LaMa消除画笔).
 $PortraitModelsSrc = if ($env:HALOLAB_PORTRAIT_MODELS) { $env:HALOLAB_PORTRAIT_MODELS } else { 'E:\HaloLabModels\portrait' }
-$CoreModels = @(
+$AllPortraitModels = @(
   'face_detection_yunet_2023mar.onnx',
   'ocec_s.onnx',
   'selfie_multiclass_256x256.onnx',
-  'face_landmarks_478.onnx'
+  'face_landmarks_478.onnx',
+  'BiRefNet_lite_fp16.onnx',
+  'lama_fp32.onnx'
 )
-foreach ($mFile in $CoreModels) {
+foreach ($mFile in $AllPortraitModels) {
   $srcFile = Join-Path $PortraitModelsSrc $mFile
   if (-not (Test-Path $srcFile)) {
-    throw "Required core portrait model missing: $srcFile"
+    throw "Required portrait model missing: $srcFile"
   }
   Copy-Item $srcFile (Join-Path "$OutDir\models\portrait" $mFile) -Force
 }
@@ -116,11 +120,6 @@ if (-not (Test-Path $ManifestSrc)) {
 $manifestObj = Get-Content -Raw -Path $ManifestSrc -Encoding UTF8 | ConvertFrom-Json
 if ($manifestObj.PSObject.Properties.Name -contains 'modelsDir') {
   $manifestObj.modelsDir = '.\models\portrait'
-}
-foreach ($entry in $manifestObj.models) {
-  if ($entry.id -eq 'birefnet_lite' -or $entry.id -eq 'lama_inpaint') {
-    $entry.required = $false
-  }
 }
 $manifestJson = $manifestObj | ConvertTo-Json -Depth 10
 [System.IO.File]::WriteAllText("$OutDir\models\portrait\manifest.json", $manifestJson, (New-Object System.Text.UTF8Encoding($false)))

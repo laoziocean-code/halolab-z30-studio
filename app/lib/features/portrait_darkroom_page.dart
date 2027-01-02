@@ -63,7 +63,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   int _previewW = 0;
   int _previewH = 0;
 
-  String _viewMode = 'effect'; // original | mask | effect
+  String _viewMode = 'effect'; // original | mask | effect | split | side_by_side
+  double _splitPos = 0.5;
   bool _holdBefore = false;
   bool _zoom100 = false;
   final Map<String, dynamic> _region = const {
@@ -1573,136 +1574,122 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
         child: Column(
           children: [
-            // Compact single-row workspace header (maximizes portrait canvas height)
-            Row(
-              children: [
-                Text(
-                  '人像暗房',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: HaloColors.ink,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                GlassBadge(
-                  label: _engineReady ? (_isMock ? 'MOCK' : 'REAL') : '待机',
-                  color: _engineReady
-                      ? (_crashed
-                          ? HaloColors.danger
-                          : _isMock
-                              ? HaloColors.warn
-                              : HaloColors.ok)
-                      : HaloColors.inkMuted,
-                  dot: true,
-                ),
-                const SizedBox(width: 6),
-                GlassBadge(
-                  label: _deviceLabel,
-                  color: _deviceLabel == 'DirectML'
-                      ? HaloColors.tealBright
-                      : HaloColors.inkSecondary,
-                ),
-                const SizedBox(width: 6),
-                Tooltip(
-                  message: 'modelsDir: $_resolvedModelsDir',
-                  child: GlassBadge(
-                    label: '模型 $_modelsStatus',
-                    color: _modelsStatus.contains('通过')
-                        ? HaloColors.ok
-                        : HaloColors.inkMuted,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: _pickModelsDirectory,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.folder_open_rounded, size: 13, color: HaloColors.inkMuted),
-                        const SizedBox(width: 3),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 180),
-                          child: Text(
-                            'modelsDir: $_resolvedModelsDir',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontFamily: 'JetBrainsMono',
-                              color: HaloColors.inkMuted,
-                            ),
+            // Responsive single/wrapping header (zero clipping at 980px / 1280px / 4K)
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '人像暗房',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: HaloColors.ink,
+                        ),
+                      ),
+                      GlassBadge(
+                        label: _engineReady ? (_isMock ? 'MOCK' : 'REAL') : '待机',
+                        color: _engineReady
+                            ? (_crashed
+                                ? HaloColors.danger
+                                : _isMock
+                                    ? HaloColors.warn
+                                    : HaloColors.ok)
+                            : HaloColors.inkMuted,
+                        dot: true,
+                      ),
+                      GlassBadge(
+                        label: _deviceLabel,
+                        color: _deviceLabel == 'DirectML'
+                            ? HaloColors.tealBright
+                            : HaloColors.inkSecondary,
+                      ),
+                      Tooltip(
+                        message: '点击切换模型目录\n当前: $_resolvedModelsDir',
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: _pickModelsDirectory,
+                          child: GlassBadge(
+                            label: '模型 $_modelsStatus',
+                            color: _modelsStatus.contains('通过')
+                                ? HaloColors.ok
+                                : HaloColors.inkMuted,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ),
-                const Spacer(),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    GlassButton(
-                      label: '导入照片',
-                      icon: Icons.add_photo_alternate_outlined,
-                      compact: true,
-                      onPressed: _pickPhotos,
-                    ),
-                    GlassButton(
-                      label: '复制参数',
-                      icon: Icons.copy_rounded,
-                      compact: true,
-                      onPressed: _currentPhoto == null ? null : _copyCurrentParams,
-                    ),
-                    GlassButton(
-                      label: '粘贴参数',
-                      icon: Icons.paste_rounded,
-                      compact: true,
-                      onPressed: _clipboardParams == null ? null : () => _pasteParamsTo(),
-                    ),
-                    GlassButton(
-                      label: _batchRunning ? '批量中…' : '批量导出',
-                      icon: Icons.burst_mode_rounded,
-                      compact: true,
-                      onPressed: (_photos.isEmpty || _batchRunning) ? null : _openBatchExportDialog,
-                    ),
-                    if (_batchRunning)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
                       GlassButton(
-                        label: '取消批量',
+                        label: '导入照片',
+                        icon: Icons.add_photo_alternate_outlined,
                         compact: true,
-                        danger: true,
-                        onPressed: () => _batchQueue?.cancel(),
+                        onPressed: _pickPhotos,
                       ),
-                    GlassButton(
-                      label: '重启引擎',
-                      icon: Icons.restart_alt_rounded,
-                      compact: true,
-                      onPressed: _restartAndRecover,
-                    ),
-                    if (_exporting)
                       GlassButton(
-                        label: '取消导出',
-                        icon: Icons.stop_rounded,
-                        danger: true,
+                        label: '复制参数',
+                        icon: Icons.copy_rounded,
                         compact: true,
-                        onPressed: _cancelActiveExport,
-                      )
-                    else
-                      GlassButton(
-                        label: '导出成片',
-                        icon: Icons.file_download_outlined,
-                        primary: true,
-                        compact: true,
-                        onPressed: _currentPhoto == null ? null : _exportCurrent,
+                        onPressed: _currentPhoto == null ? null : _copyCurrentParams,
                       ),
-                  ],
-                ),
-              ],
+                      GlassButton(
+                        label: '粘贴参数',
+                        icon: Icons.paste_rounded,
+                        compact: true,
+                        onPressed: _clipboardParams == null ? null : () => _pasteParamsTo(),
+                      ),
+                      GlassButton(
+                        label: _batchRunning ? '批量中…' : '批量导出',
+                        icon: Icons.burst_mode_rounded,
+                        compact: true,
+                        onPressed: (_photos.isEmpty || _batchRunning) ? null : _openBatchExportDialog,
+                      ),
+                      if (_batchRunning)
+                        GlassButton(
+                          label: '取消批量',
+                          compact: true,
+                          danger: true,
+                          onPressed: () => _batchQueue?.cancel(),
+                        ),
+                      GlassButton(
+                        label: '重启引擎',
+                        icon: Icons.restart_alt_rounded,
+                        compact: true,
+                        onPressed: _restartAndRecover,
+                      ),
+                      if (_exporting)
+                        GlassButton(
+                          label: '取消导出',
+                          icon: Icons.stop_rounded,
+                          danger: true,
+                          compact: true,
+                          onPressed: _cancelActiveExport,
+                        )
+                      else
+                        GlassButton(
+                          label: '导出成片',
+                          icon: Icons.file_download_outlined,
+                          primary: true,
+                          compact: true,
+                          onPressed: _currentPhoto == null ? null : _exportCurrent,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
             if (_degradedBanner != null) ...[
               const SizedBox(height: 6),
@@ -1941,6 +1928,34 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 ),
               ),
               GlassCapsule(
+                label: '精修效果',
+                selected: _viewMode == 'effect',
+                onTap: () {
+                  setState(() => _viewMode = 'effect');
+                  _requestPreview(immediate: true);
+                },
+              ),
+              GlassCapsule(
+                key: const ValueKey('portrait_compare_split'),
+                label: '拉线对比',
+                icon: Icons.compare_rounded,
+                selected: _viewMode == 'split',
+                onTap: () {
+                  setState(() => _viewMode = 'split');
+                  unawaited(_updateBeforeCrop());
+                },
+              ),
+              GlassCapsule(
+                key: const ValueKey('portrait_compare_side'),
+                label: '左右分屏',
+                icon: Icons.view_column_rounded,
+                selected: _viewMode == 'side_by_side',
+                onTap: () {
+                  setState(() => _viewMode = 'side_by_side');
+                  unawaited(_updateBeforeCrop());
+                },
+              ),
+              GlassCapsule(
                 label: '原图',
                 selected: _viewMode == 'original',
                 onTap: () {
@@ -1953,14 +1968,6 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 selected: _viewMode == 'mask',
                 onTap: () {
                   setState(() => _viewMode = 'mask');
-                  _requestPreview(immediate: true);
-                },
-              ),
-              GlassCapsule(
-                label: '精修效果',
-                selected: _viewMode == 'effect',
-                onTap: () {
-                  setState(() => _viewMode = 'effect');
                   _requestPreview(immediate: true);
                 },
               ),
@@ -2073,6 +2080,117 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                     )
                   : LayoutBuilder(
                       builder: (context, constraints) {
+                        final beforeImg = _beforeCropImage ?? _originalImage ?? activeImg;
+                        final afterImg = _previewImage ?? activeImg;
+                        if (!_holdBefore && !_repairBrushMode && !_relightDragMode && _viewMode == 'side_by_side') {
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    RawImage(
+                                      image: beforeImg,
+                                      fit: BoxFit.contain,
+                                      filterQuality: FilterQuality.medium,
+                                    ),
+                                    Positioned(
+                                      left: 10,
+                                      bottom: 10,
+                                      child: GlassBadge(label: '原图 Before', color: HaloColors.inkSecondary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(width: 1.5, color: HaloColors.hairlineStrong),
+                              Expanded(
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    RawImage(
+                                      image: afterImg,
+                                      fit: BoxFit.contain,
+                                      filterQuality: FilterQuality.medium,
+                                    ),
+                                    Positioned(
+                                      right: 10,
+                                      bottom: 10,
+                                      child: GlassBadge(label: '精修后 After', color: HaloColors.tealBright),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          );
+                        }
+                        if (!_holdBefore && !_repairBrushMode && !_relightDragMode && _viewMode == 'split') {
+                          final splitX = constraints.maxWidth * _splitPos;
+                          return MouseRegion(
+                            cursor: SystemMouseCursors.resizeLeftRight,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onHorizontalDragUpdate: (d) {
+                                final frac = (d.localPosition.dx / constraints.maxWidth).clamp(0.05, 0.95);
+                                setState(() => _splitPos = frac);
+                              },
+                              onTapDown: (d) {
+                                final frac = (d.localPosition.dx / constraints.maxWidth).clamp(0.05, 0.95);
+                                setState(() => _splitPos = frac);
+                              },
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  RawImage(
+                                    image: afterImg,
+                                    fit: BoxFit.contain,
+                                    filterQuality: FilterQuality.medium,
+                                  ),
+                                  ClipRect(
+                                    clipper: _PortraitSplitClipper(_splitPos),
+                                    child: RawImage(
+                                      image: beforeImg,
+                                      fit: BoxFit.contain,
+                                      filterQuality: FilterQuality.medium,
+                                    ),
+                                  ),
+                                  Positioned(
+                                    left: splitX - 1,
+                                    top: 0,
+                                    bottom: 0,
+                                    child: Container(width: 2, color: HaloColors.tealBright),
+                                  ),
+                                  Positioned(
+                                    left: splitX - 15,
+                                    top: constraints.maxHeight / 2 - 15,
+                                    child: Container(
+                                      width: 30,
+                                      height: 30,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: HaloColors.surface.withValues(alpha: 0.92),
+                                        border: Border.all(color: HaloColors.tealBright, width: 1.8),
+                                        boxShadow: [
+                                          BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 6),
+                                        ],
+                                      ),
+                                      child: Icon(Icons.code_rounded, size: 16, color: HaloColors.tealBright),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    left: 10,
+                                    bottom: 10,
+                                    child: GlassBadge(label: '原图 Before', color: HaloColors.inkSecondary),
+                                  ),
+                                  Positioned(
+                                    right: 10,
+                                    bottom: 10,
+                                    child: GlassBadge(label: '精修后 After', color: HaloColors.tealBright),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }
                         final painter = _FaceBoxesPainter(
                           faces: _faces,
                           imageAspect: activeImg.width / activeImg.height,
@@ -2167,11 +2285,11 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             children: [
               Expanded(
                 child: Text(
-                  _statusText,
+                  '$_statusText · modelsDir: $_resolvedModelsDir',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 11,
                       fontFamily: 'JetBrainsMono',
                       color: HaloColors.inkSecondary),
                 ),
@@ -3551,4 +3669,16 @@ class _FaceBoxesPainter extends CustomPainter {
       oldDelegate.selectedFaceId != selectedFaceId ||
       oldDelegate.imageAspect != imageAspect ||
       oldDelegate.region != region;
+}
+
+class _PortraitSplitClipper extends CustomClipper<Rect> {
+  const _PortraitSplitClipper(this.fraction);
+  final double fraction;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * fraction, size.height);
+
+  @override
+  bool shouldReclip(covariant _PortraitSplitClipper oldClipper) =>
+      oldClipper.fraction != fraction;
 }

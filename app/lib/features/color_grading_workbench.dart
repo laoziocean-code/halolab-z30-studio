@@ -393,10 +393,11 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
   int _selectedHslBand = 0; // 0..7
   int _selectedGradeZone = 0; // 0=shadows, 1=midtones, 2=highlights
 
-  String _viewMode = 'effect'; // original | split | effect
+  String _viewMode = 'effect'; // original | split | side_by_side | effect
   double _splitPos = 0.5;
   bool _holdBefore = false;
   bool _queueCollapsed = false;
+  String? _loadedPath;
 
   _ColorGradeState? _clipboardGrade;
 
@@ -443,10 +444,7 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
   @override
   void didUpdateWidget(covariant ColorGradingWorkbench oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldPath = oldWidget.photos.isEmpty
-        ? null
-        : oldWidget.photos[oldWidget.selectedIdx.clamp(0, oldWidget.photos.length - 1)];
-    if (oldPath != _currentPath) {
+    if (_loadedPath != _currentPath) {
       _loadCurrentPhoto();
     }
   }
@@ -566,6 +564,7 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
 
   Future<void> _loadCurrentPhoto() async {
     final path = _currentPath;
+    _loadedPath = path;
     if (path == null) {
       setState(() {
         _originalImg?.dispose();
@@ -1041,9 +1040,16 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
                 onTap: () => setState(() => _viewMode = 'original'),
               ),
               GlassCapsule(
-                label: '分屏',
+                label: '拉线对比',
+                icon: Icons.compare_rounded,
                 selected: _viewMode == 'split',
                 onTap: () => setState(() => _viewMode = 'split'),
+              ),
+              GlassCapsule(
+                label: '左右分屏',
+                icon: Icons.view_column_rounded,
+                selected: _viewMode == 'side_by_side',
+                onTap: () => setState(() => _viewMode = 'side_by_side'),
               ),
               GlassCapsule(
                 label: '效果',
@@ -1141,37 +1147,102 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
                           builder: (_, constraints) {
                             final orig = _originalImg ?? _gradedImg!;
                             final eff = _gradedImg ?? _originalImg!;
+                            if (_viewMode == 'side_by_side' && !_holdBefore) {
+                              return Row(
+                                children: [
+                                  Expanded(
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        InteractiveViewer(
+                                          maxScale: 5.0,
+                                          child: Center(child: RawImage(image: orig, fit: BoxFit.contain)),
+                                        ),
+                                        Positioned(
+                                          left: 10,
+                                          bottom: 10,
+                                          child: GlassBadge(label: '原图 Before', color: HaloColors.inkSecondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Container(width: 1.5, color: HaloColors.hairlineStrong),
+                                  Expanded(
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        InteractiveViewer(
+                                          maxScale: 5.0,
+                                          child: Center(child: RawImage(image: eff, fit: BoxFit.contain)),
+                                        ),
+                                        Positioned(
+                                          right: 10,
+                                          bottom: 10,
+                                          child: GlassBadge(label: '调色后 After', color: HaloColors.tealBright),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }
                             if (_viewMode == 'split' && !_holdBefore) {
-                              return GestureDetector(
-                                onHorizontalDragUpdate: (d) {
-                                  final frac = (d.localPosition.dx / constraints.maxWidth).clamp(0.05, 0.95);
-                                  setState(() => _splitPos = frac);
-                                },
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    RawImage(image: eff, fit: BoxFit.contain),
-                                    ClipRect(
-                                      clipper: _LeftSplitClipper(_splitPos),
-                                      child: RawImage(image: orig, fit: BoxFit.contain),
-                                    ),
-                                    Positioned(
-                                      left: constraints.maxWidth * _splitPos - 1,
-                                      top: 0,
-                                      bottom: 0,
-                                      child: Container(width: 2, color: HaloColors.tealBright),
-                                    ),
-                                    Positioned(
-                                      left: 10,
-                                      bottom: 10,
-                                      child: GlassBadge(label: '原图', color: HaloColors.inkSecondary),
-                                    ),
-                                    Positioned(
-                                      right: 10,
-                                      bottom: 10,
-                                      child: GlassBadge(label: '调色后', color: HaloColors.tealBright),
-                                    ),
-                                  ],
+                              final splitX = constraints.maxWidth * _splitPos;
+                              return MouseRegion(
+                                cursor: SystemMouseCursors.resizeLeftRight,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onHorizontalDragUpdate: (d) {
+                                    final frac = (d.localPosition.dx / constraints.maxWidth).clamp(0.05, 0.95);
+                                    setState(() => _splitPos = frac);
+                                  },
+                                  onTapDown: (d) {
+                                    final frac = (d.localPosition.dx / constraints.maxWidth).clamp(0.05, 0.95);
+                                    setState(() => _splitPos = frac);
+                                  },
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      RawImage(image: eff, fit: BoxFit.contain),
+                                      ClipRect(
+                                        clipper: _LeftSplitClipper(_splitPos),
+                                        child: RawImage(image: orig, fit: BoxFit.contain),
+                                      ),
+                                      Positioned(
+                                        left: splitX - 1,
+                                        top: 0,
+                                        bottom: 0,
+                                        child: Container(width: 2, color: HaloColors.tealBright),
+                                      ),
+                                      Positioned(
+                                        left: splitX - 15,
+                                        top: constraints.maxHeight / 2 - 15,
+                                        child: Container(
+                                          width: 30,
+                                          height: 30,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: HaloColors.surface.withValues(alpha: 0.92),
+                                            border: Border.all(color: HaloColors.tealBright, width: 1.8),
+                                            boxShadow: [
+                                              BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 6),
+                                            ],
+                                          ),
+                                          child: Icon(Icons.code_rounded, size: 16, color: HaloColors.tealBright),
+                                        ),
+                                      ),
+                                      Positioned(
+                                        left: 10,
+                                        bottom: 10,
+                                        child: GlassBadge(label: '原图 Before', color: HaloColors.inkSecondary),
+                                      ),
+                                      Positioned(
+                                        right: 10,
+                                        bottom: 10,
+                                        child: GlassBadge(label: '调色后 After', color: HaloColors.tealBright),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               );
                             }

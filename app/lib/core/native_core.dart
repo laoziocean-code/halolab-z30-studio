@@ -1172,8 +1172,13 @@ class Z30NativeCore {
     }
   }
 
-  static Future<DecodedRgbaImage?> decodeNefRgbaAsync(Uint8List nefBytes, {int maxDim = 1600}) =>
-      Isolate.run(() => Z30NativeCore.tryLoad()?.decodeNefRgba(nefBytes, maxDim: maxDim));
+  static Future<DecodedRgbaImage?> decodeNefRgbaAsync(Uint8List nefBytes, {int maxDim = 1600}) {
+    final libPath = libraryPath;
+    return Isolate.run(() {
+      final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+      return core?.decodeNefRgba(nefBytes, maxDim: maxDim);
+    });
+  }
 
   /// Decodes a `.NEF`/RAW file via `rawler` full Bayer demosaicing directly into a 16-bit sRGB TIFF file.
   ({int width, int height})? decodeNefToTiff16File(String srcPath, String dstPath) {
@@ -1207,8 +1212,13 @@ class Z30NativeCore {
     });
   }
 
-  static Future<HistogramData?> computeHistogramRgbaAsync(Uint8List rgba, int width, int height) =>
-      Isolate.run(() => Z30NativeCore.tryLoad()?.computeHistogramRgba(rgba, width, height));
+  static Future<HistogramData?> computeHistogramRgbaAsync(Uint8List rgba, int width, int height) {
+    final libPath = libraryPath;
+    return Isolate.run(() {
+      final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+      return core?.computeHistogramRgba(rgba, width, height);
+    });
+  }
 
   static Future<Uint8List?> developFilmRgbaAsync(
     Uint8List rgba,
@@ -1221,19 +1231,22 @@ class Z30NativeCore {
     double grainLevel = 0.0,
     int burnMode = 0,
     int seed = 0,
-  }) =>
-      Isolate.run(
-        () => Z30NativeCore.tryLoad()?.developFilmRgba(
-          rgba,
-          width,
-          height,
-          cubeText: cubeText,
-          strength: strength,
-          exposureEv: exposureEv,
-          tempShift: tempShift,
-          grainLevel: grainLevel,
-          burnMode: burnMode,
-          seed: seed,
-        ),
+  }) {
+    final libPath = libraryPath;
+    return Isolate.run(() {
+      final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+      return core?.developFilmRgba(
+        rgba,
+        width,
+        height,
+        cubeText: cubeText,
+        strength: strength,
+        exposureEv: exposureEv,
+        tempShift: tempShift,
+        grainLevel: grainLevel,
+        burnMode: burnMode,
+        seed: seed,
       );
+    });
+  }
 }
