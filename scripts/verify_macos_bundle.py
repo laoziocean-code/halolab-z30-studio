@@ -55,10 +55,13 @@ def check_macho_and_rpath(binaries: list[Path], expected_arch: str) -> None:
                 f"Architecture mismatch for {bin_path}: expected '{expected_arch}', got '{file_out}'"
             )
 
-        otool_out = run_cmd(["otool", "-L", str(bin_path)]).stdout
+        otool_out = run_cmd(["otool", "-arch", expected_arch, "-L", str(bin_path)]).stdout
         bad_deps = []
-        for line in otool_out.splitlines()[1:]:
-            dep = line.strip().split(" ", 1)[0]
+        for raw_line in otool_out.splitlines():
+            # otool -L dependency lines are always tab-indented; header lines (including universal arch headers) are not.
+            if not raw_line.startswith("\t"):
+                continue
+            dep = raw_line.strip().split(" (", 1)[0].strip()
             if not dep:
                 continue
             if any(dep.startswith(prefix) for prefix in FORBIDDEN_DYLIB_PREFIXES):
