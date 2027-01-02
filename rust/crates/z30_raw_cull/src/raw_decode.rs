@@ -28,6 +28,40 @@ fn f32_to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
+/// Applies EXIF Orientation (1..=8) to a tightly packed row-major pixel buffer (`ch` channels per pixel).
+fn apply_exif_orientation_buf<T: Copy>(
+    src: &[T],
+    w: usize,
+    h: usize,
+    ch: usize,
+    orient: u16,
+) -> (Vec<T>, u32, u32) {
+    if orient <= 1 || orient > 8 || w == 0 || h == 0 || ch == 0 || src.len() < w * h * ch {
+        return (src.to_vec(), w as u32, h as u32);
+    }
+    let swap = matches!(orient, 5 | 6 | 7 | 8);
+    let (ow, oh) = if swap { (h, w) } else { (w, h) };
+    let mut dst = vec![src[0]; ow * oh * ch];
+    for sy in 0..h {
+        for sx in 0..w {
+            let (dx, dy) = match orient {
+                2 => (w - 1 - sx, sy),           // FlipHorizontal
+                3 => (w - 1 - sx, h - 1 - sy),   // Rotate180
+                4 => (sx, h - 1 - sy),           // FlipVertical
+                5 => (sy, sx),                   // Transpose
+                6 => (h - 1 - sy, sx),           // Rotate90 CW
+                7 => (h - 1 - sy, w - 1 - sx),   // Transverse
+                8 => (sy, w - 1 - sx),           // Rotate270 CW
+                _ => (sx, sy),
+            };
+            let s_off = (sy * w + sx) * ch;
+            let d_off = (dy * ow + dx) * ch;
+            dst[d_off..d_off + ch].copy_from_slice(&src[s_off..s_off + ch]);
+        }
+    }
+    (dst, ow as u32, oh as u32)
+}
+
 /// Ultra-fast true 14-bit Bayer 2x2 preview decoder:
 /// Directly samples only the target `out_w x out_h` 2x2 Bayer cells from the raw `u16` buffer,
 /// bypassing full-resolution 20.9MP PPG demosaicing & 500MB intermediate allocations while
@@ -211,7 +245,8 @@ fn fast_bayer_preview(rawimage: &RawImage, max_dim: u32) -> Option<(Vec<u8>, u32
         }
     }
 
-    Some((rgba, out_w as u32, out_h as u32))
+    let orient = rawimage.orientation.to_u16();
+    Some(apply_exif_orientation_buf(&rgba, out_w, out_h, 4, orient))
 }
 
 /// Decodes a raw `.NEF` (true Bayer sensor data via `rawler`, supporting modern bodies such as Nikon Z30
@@ -305,7 +340,8 @@ pub fn decode_nef_to_rgba(nef_bytes: &[u8], max_dim: u32) -> Result<(Vec<u8>, u3
         }
     }
 
-    Ok((rgba, out_w as u32, out_h as u32))
+    let orient = rawimage.orientation.to_u16();
+    Ok(apply_exif_orientation_buf(&rgba, out_w, out_h, 4, orient))
 }
 
 #[inline]
@@ -409,8 +445,10 @@ pub fn decode_nef_to_tiff16(nef_bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), i32
             }
         }
     }
-    let tiff = encode_rgb16_uncompressed_tiff(&raw16, w as u32, h as u32);
-    Ok((tiff, w as u32, h as u32))
+    let orient = rawimage.orientation.to_u16();
+    let (oriented16, ow, oh) = apply_exif_orientation_buf(&raw16, w, h, 3, orient);
+    let tiff = encode_rgb16_uncompressed_tiff(&oriented16, ow, oh);
+    Ok((tiff, ow, oh))
 }
 
 /// Decodes a raw `.NEF` file on disk directly into a 16-bit TIFF file atomically.
@@ -673,6 +711,29 @@ pub fn apply_ev_temp_rgba(rgba: &mut [u8], w: u32, h: u32, exposure_ev: f32, tem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apply_exif_orientation_rotates_90_and_270_cleanly() {
+        // 3x2 image with distinct markers: (0,0)=1, (2,0)=2, (0,1)=3, (2,1)=4
+        let mut src = vec![0u16; 3 * 2 * 3];
+        src[0] = 1;
+        src[2 * 3] = 2;
+        src[3 * 3] = 3;
+        src[5 * 3] = 4;
+
+        let (r90, w90, h90) = apply_exif_orientation_buf(&src, 3, 2, 3, 6);
+        assert_eq!((w90, h90), (2, 3));
+        // Rotate90 CW: old (0,0) -> (1,0), old (0,1) -> (0,0), old (2,0) -> (1,2)
+        assert_eq!(r90[(0 * 2 + 1) * 3], 1);
+        assert_eq!(r90[(0 * 2 + 0) * 3], 3);
+        assert_eq!(r90[(2 * 2 + 1) * 3], 2);
+
+        let (r270, w270, h270) = apply_exif_orientation_buf(&src, 3, 2, 3, 8);
+        assert_eq!((w270, h270), (2, 3));
+        // Rotate270 CW: old (0,0) -> (0,2), old (2,0) -> (0,0)
+        assert_eq!(r270[(2 * 2 + 0) * 3], 1);
+        assert_eq!(r270[(0 * 2 + 0) * 3], 2);
+    }
 
     #[test]
     fn decodes_real_z30_nef_if_present() {

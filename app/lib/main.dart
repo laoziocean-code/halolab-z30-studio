@@ -74,6 +74,7 @@ class _HaloLabStudioAppState extends State<HaloLabStudioApp>
   Brightness _sysBrightness = PlatformDispatcher.instance.platformBrightness;
   Brightness? _lastSysBrightness;
   bool? _lastIsLight;
+  HaloAccentPref? _lastAccentPref;
 
   @override
   void initState() {
@@ -114,10 +115,13 @@ class _HaloLabStudioAppState extends State<HaloLabStudioApp>
       listenable: _state,
       builder: (ctx, _) {
         final isLight = _state.resolvedIsLight(_sysBrightness);
+        final accent = _state.accentPref;
         HaloColors.isLight = isLight;
+        HaloColors.accentPref = accent;
         final prevIsLight = _lastIsLight;
         final prevSysBrightness = _lastSysBrightness;
-        if (prevIsLight != isLight || prevSysBrightness != _sysBrightness) {
+        final prevAccent = _lastAccentPref;
+        if (prevIsLight != isLight || prevSysBrightness != _sysBrightness || prevAccent != accent) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
             SystemChrome.setSystemUIOverlayStyle(_haloSystemUiStyle(isLight: isLight));
@@ -126,13 +130,15 @@ class _HaloLabStudioAppState extends State<HaloLabStudioApp>
                 if (mounted) _state.setForcedWhiteStatusBar(forcedWhite);
               }),
             );
-            if (prevIsLight != null && prevIsLight != isLight) {
+            if ((prevIsLight != null && prevIsLight != isLight) ||
+                (prevAccent != null && prevAccent != accent)) {
               (context as Element).visitChildren(_forceRepaintAll);
             }
           });
         }
         _lastIsLight = isLight;
         _lastSysBrightness = _sysBrightness;
+        _lastAccentPref = accent;
         return MaterialApp(
           title: 'HaloLab Z30 Studio',
           debugShowCheckedModeBanner: false,
@@ -181,7 +187,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
     _NavSpec(icon: Icons.sensors_rounded, activeIcon: Icons.sensors_rounded, label: '设备连接', group: '工作台', pageIndex: 0, z30Only: true),
     _NavSpec(icon: Icons.photo_library_outlined, activeIcon: Icons.photo_library_rounded, label: '传图归档', group: '工作台', pageIndex: 1, z30Only: true),
     _NavSpec(icon: Icons.grid_view_outlined, activeIcon: Icons.grid_view_rounded, label: '暗房筛图', group: '工作台', pageIndex: 2),
-    _NavSpec(icon: Icons.filter_vintage_outlined, activeIcon: Icons.filter_vintage_rounded, label: '胶片冲印', group: '工作台', pageIndex: 8),
+    _NavSpec(icon: Icons.palette_outlined, activeIcon: Icons.palette_rounded, label: '色彩管理', group: '工作台', pageIndex: 8),
     _NavSpec(icon: Icons.face_retouching_natural_outlined, activeIcon: Icons.face_retouching_natural_rounded, label: '人像暗房', group: '工作台', pageIndex: 9),
     _NavSpec(icon: Icons.system_update_alt_rounded, activeIcon: Icons.system_update_alt_rounded, label: '固件更新', group: 'Z30 工坊', pageIndex: 3, z30Only: true),
     _NavSpec(icon: Icons.camera_outlined, activeIcon: Icons.camera_rounded, label: '模拟相机', group: 'Z30 工坊', pageIndex: 4, z30Only: true),
@@ -1135,6 +1141,63 @@ class _SidebarFooter extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 8),
+          // 4-color optical accent selector (identical to mobile)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5.5),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: HaloColors.surfaceSunken,
+              border: Border.all(color: HaloColors.hairline),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    state.accentPref.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w500, color: HaloColors.inkSecondary),
+                  ),
+                ),
+                for (final (pref, swatch) in const [
+                  (HaloAccentPref.teal, Color(0xFF28D6C8)),
+                  (HaloAccentPref.imperialGold, Color(0xFFF5C428)),
+                  (HaloAccentPref.neonRed, Color(0xFFFF5A67)),
+                  (HaloAccentPref.kodakBlue, Color(0xFF4CA3FF)),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Tooltip(
+                      message: pref.label,
+                      child: InkWell(
+                        key: ValueKey('desktop_accent_${pref.name}'),
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => state.setAccentPref(pref),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          width: 16,
+                          height: 16,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: swatch,
+                            border: Border.all(
+                              color: state.accentPref == pref
+                                  ? (HaloColors.isLight ? HaloColors.ink : Colors.white)
+                                  : Colors.transparent,
+                              width: 2.0,
+                            ),
+                            boxShadow: state.accentPref == pref
+                                ? [BoxShadow(color: swatch.withValues(alpha: 0.48), blurRadius: 6)]
+                                : null,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
           Container(
             padding: const EdgeInsets.all(2.5),
             decoration: BoxDecoration(

@@ -543,6 +543,7 @@ class PortraitEditState {
     this.disabled = const <String>{},
     this.opacity = 1.0,
     this.flipHorizontal = false,
+    this.rotationQuarter = 0,
     this.masks = const <String, List<PortraitMaskStroke>>{},
     this.repairLayers = const <PortraitRepairLayer>[],
     this.faceParams = const <String, Map<String, dynamic>>{},
@@ -567,6 +568,8 @@ class PortraitEditState {
   final Set<String> disabled;
   final double opacity;
   final bool flipHorizontal;
+  /// 顺时针 90° 旋转次数（0=0°, 1=90°, 2=180°, 3=270°），预览/人脸检测/导出同步生效。
+  final int rotationQuarter;
   final Map<String, List<PortraitMaskStroke>> masks;
   final List<PortraitRepairLayer> repairLayers;
   final Map<String, Map<String, dynamic>> faceParams;
@@ -601,6 +604,7 @@ class PortraitEditState {
     Set<String>? disabled,
     double? opacity,
     bool? flipHorizontal,
+    int? rotationQuarter,
     Map<String, List<PortraitMaskStroke>>? masks,
     List<PortraitRepairLayer>? repairLayers,
     Map<String, Map<String, dynamic>>? faceParams,
@@ -623,6 +627,7 @@ class PortraitEditState {
         disabled: disabled ?? this.disabled,
         opacity: (opacity ?? this.opacity).clamp(0.0, 1.0),
         flipHorizontal: flipHorizontal ?? this.flipHorizontal,
+        rotationQuarter: ((rotationQuarter ?? this.rotationQuarter) % 4 + 4) % 4,
         masks: masks ?? this.masks,
         repairLayers: repairLayers ?? this.repairLayers,
         faceParams: faceParams ?? this.faceParams,
@@ -649,6 +654,7 @@ class PortraitEditState {
         'disabled': (disabled.toList()..sort()),
         'opacity': opacity,
         'flipHorizontal': flipHorizontal,
+        if (rotationQuarter % 4 != 0) 'rotationQuarter': rotationQuarter % 4,
         'subjectMatting':
             subjectMatting == 'selfie_only' ? 'selfie_only' : 'birefnet',
         if (faceParams.isNotEmpty) 'faceParams': faceParams,
@@ -721,6 +727,7 @@ class PortraitEditState {
       disabled: disabledSet,
       opacity: ((params['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
       flipHorizontal: params['flipHorizontal'] == true,
+      rotationQuarter: (((params['rotationQuarter'] as num?)?.toInt() ?? 0) % 4 + 4) % 4,
       masks: masksMap,
       repairLayers: [
         for (final item in (json['repairLayers'] as List? ?? const []))

@@ -63,9 +63,20 @@ void main() {
     // Verify 通用摄影师模式 (non-Z30 universal darkroom modules)
     expect(find.text('通用摄影师模式'), findsOneWidget);
     expect(find.text('暗房筛图'), findsAtLeastNWidgets(1));
-    expect(find.text('胶片冲印'), findsAtLeastNWidgets(1));
+    expect(find.text('色彩管理'), findsAtLeastNWidgets(1));
     expect(find.text('人像暗房'), findsAtLeastNWidgets(1));
     expect(find.text('设备连接'), findsNothing);
+
+    // Verify desktop 4-color optical accent selector (identical to mobile)
+    expect(find.byKey(const ValueKey('desktop_accent_teal')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktop_accent_imperialGold')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktop_accent_neonRed')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktop_accent_kodakBlue')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('desktop_accent_kodakBlue')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('柯达蓝'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('desktop_accent_teal')));
+    await tester.pump(const Duration(milliseconds: 200));
 
     // Toggle bottom-left switch to unlock Nikon Z30 专属模式
     await tester.tap(find.text('通用摄影师模式'));

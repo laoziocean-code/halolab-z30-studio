@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -6,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'ai_color_recipe.dart';
 import 'android_platform.dart';
+import 'native_core.dart';
 
 /// Built-in OpenAI-compatible Vision LLM provider presets (with verified free-tier signup links).
 class AiProviderPreset {
@@ -546,30 +548,85 @@ class AiColorService {
     } catch (_) {}
   }
 
-  /// Downscales encoded image bytes into a compact base64 PNG (`maxEdge=320`) for Vision LLM APIs.
-  static Future<String> encodeCompactPngBase64(Uint8List encodedBytes, {int maxEdge = 320}) async {
-    final probe = await ui.instantiateImageCodec(encodedBytes);
-    final first = await probe.getNextFrame();
-    final w = first.image.width;
-    final h = first.image.height;
-    first.image.dispose();
-
-    final longEdge = math.max(w, h);
-    ui.Codec codec;
-    if (longEdge > maxEdge) {
-      if (w >= h) {
-        codec = await ui.instantiateImageCodec(encodedBytes, targetWidth: maxEdge);
-      } else {
-        codec = await ui.instantiateImageCodec(encodedBytes, targetHeight: maxEdge);
-      }
-    } else {
-      codec = await ui.instantiateImageCodec(encodedBytes);
+  /// Converts an already-decoded [ui.Image] (e.g. from the portrait engine or RAW preview)
+  /// into compact PNG bytes (`<= maxEdge`) so Vision LLM calls work on NEF/TIFF16/any format.
+  static Future<Uint8List> encodeUiImageToPng(ui.Image src, {int maxEdge = 512}) async {
+    final longEdge = math.max(src.width, src.height);
+    if (longEdge <= maxEdge) {
+      final bd = await src.toByteData(format: ui.ImageByteFormat.png);
+      if (bd != null) return bd.buffer.asUint8List();
     }
-    final frame = await codec.getNextFrame();
-    final bd = await frame.image.toByteData(format: ui.ImageByteFormat.png);
-    frame.image.dispose();
-    if (bd == null) throw StateError('参考图编码失败');
-    return base64Encode(bd.buffer.asUint8List());
+    final scale = maxEdge / longEdge;
+    final outW = (src.width * scale).round().clamp(1, maxEdge);
+    final outH = (src.height * scale).round().clamp(1, maxEdge);
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    canvas.drawImageRect(
+      src,
+      ui.Rect.fromLTWH(0, 0, src.width.toDouble(), src.height.toDouble()),
+      ui.Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+      ui.Paint()..filterQuality = ui.FilterQuality.medium,
+    );
+    final pic = recorder.endRecording();
+    final scaled = await pic.toImage(outW, outH);
+    pic.dispose();
+    try {
+      final bd = await scaled.toByteData(format: ui.ImageByteFormat.png);
+      if (bd == null) throw StateError('预览图编码 PNG 失败');
+      return bd.buffer.asUint8List();
+    } finally {
+      scaled.dispose();
+    }
+  }
+
+  /// Downscales encoded image bytes into a compact base64 PNG (`maxEdge=320`) for Vision LLM APIs.
+  /// Automatically falls back to native RAW/NEF decoding if Flutter codec rejects the container.
+  static Future<String> encodeCompactPngBase64(Uint8List encodedBytes, {int maxEdge = 320}) async {
+    try {
+      final probe = await ui.instantiateImageCodec(encodedBytes);
+      final first = await probe.getNextFrame();
+      final w = first.image.width;
+      final h = first.image.height;
+      first.image.dispose();
+
+      final longEdge = math.max(w, h);
+      ui.Codec codec;
+      if (longEdge > maxEdge) {
+        if (w >= h) {
+          codec = await ui.instantiateImageCodec(encodedBytes, targetWidth: maxEdge);
+        } else {
+          codec = await ui.instantiateImageCodec(encodedBytes, targetHeight: maxEdge);
+        }
+      } else {
+        codec = await ui.instantiateImageCodec(encodedBytes);
+      }
+      final frame = await codec.getNextFrame();
+      final bd = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+      frame.image.dispose();
+      if (bd == null) throw StateError('参考图编码失败');
+      return base64Encode(bd.buffer.asUint8List());
+    } catch (_) {
+      // Fallback for RAW (.NEF) or containers Flutter's codec cannot decompress directly.
+      final rawDecoded = await Z30NativeCore.decodeNefRgbaAsync(encodedBytes, maxDim: maxEdge);
+      if (rawDecoded != null) {
+        final c = Completer<ui.Image>();
+        ui.decodeImageFromPixels(
+          rawDecoded.rgba,
+          rawDecoded.width,
+          rawDecoded.height,
+          ui.PixelFormat.rgba8888,
+          c.complete,
+        );
+        final img = await c.future;
+        try {
+          final png = await encodeUiImageToPng(img, maxEdge: maxEdge);
+          return base64Encode(png);
+        } finally {
+          img.dispose();
+        }
+      }
+      rethrow;
+    }
   }
 
   /// Opens a URL in the host OS default browser (zero plugin dependency).

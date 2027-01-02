@@ -11,8 +11,10 @@ import '../core/spektra_models.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
 import '../widgets/liquid_glass.dart';
+import 'color_grading_workbench.dart';
 
-/// 极简 RAW 胶片冲印工作台（外部无头进程调用本机 Spektra Studio 原生宿主）。
+/// 桌面端专业「色彩管理」工作台：默认内置轻量化 Lightroom 调色 + 经典胶片质感精调，
+/// 并支持一键切换至本机 Spektra Studio 多片胶片对比墙。
 class FilmDevelopPage extends StatefulWidget {
   const FilmDevelopPage({super.key, required this.state});
   final StudioState state;
@@ -36,6 +38,7 @@ class _FilmDevelopPageState extends State<FilmDevelopPage> {
 
   SpektraSimpleAdjust _adjust = const SpektraSimpleAdjust();
   SpektraExportConfig _exportCfg = const SpektraExportConfig();
+  bool _proSingleMode = true; // true: 专业单图精调（默认）; false: Spektra 胶片对比墙
   bool _matrixMode = false;
   bool _showOriginal = false;
   bool _busyPreview = false;
@@ -998,13 +1001,31 @@ class _FilmDevelopPageState extends State<FilmDevelopPage> {
       autofocus: false,
       onKeyEvent: _handleKey,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 18, 12, 14),
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _buildHeader(checkedTotal),
-            const SizedBox(height: 12),
-            if (!_initializing && !_hostStatus.available)
+            const SizedBox(height: 8),
+            if (_proSingleMode)
+              Expanded(
+                child: ColorGradingWorkbench(
+                  state: widget.state,
+                  photos: _photos,
+                  selectedIdx: _selectedIdx,
+                  onSelectPhoto: (idx) => setState(() => _selectedIdx = idx),
+                  onImportFiles: _pickFiles,
+                  onImportFolder: _pickFolder,
+                  onRemovePhoto: (path) {
+                    final idx = _photos.indexOf(path);
+                    if (idx >= 0) _removePhoto(idx);
+                  },
+                  onSendToPortrait: (paths) {
+                    widget.state.sendPhotosToPortraitDarkroom(paths);
+                  },
+                ),
+              )
+            else if (!_initializing && !_hostStatus.available)
               Expanded(child: _buildEngineMissingState())
             else ...[
               _buildControlBar(favs, active, checkedTotal, matrixTotal),
@@ -1036,47 +1057,87 @@ class _FilmDevelopPageState extends State<FilmDevelopPage> {
     final badgeColor = !_hostStatus.available
         ? HaloColors.warn
         : (_hostStatus.isCpu ? HaloColors.warmCaustic : HaloColors.ok);
-    return HaloPageHeader(
-      eyebrow: 'FILM DEVELOP · SPEKTRA SPECTRAL ENGINE',
-      title: '胶片冲印',
-      subtitle: _statusText,
-      trailing: Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
+    return Row(
+      children: [
+        Text(
+          '色彩管理',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: HaloColors.ink),
+        ),
+        const SizedBox(width: 10),
+        Container(
+          padding: const EdgeInsets.all(2.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            color: HaloColors.surfaceSunken,
+            border: Border.all(color: HaloColors.hairline),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GlassCapsule(
+                key: const ValueKey('color_mode_pro'),
+                label: '专业单图精调',
+                icon: Icons.tune_rounded,
+                selected: _proSingleMode,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                onTap: () => setState(() => _proSingleMode = true),
+              ),
+              const SizedBox(width: 3),
+              GlassCapsule(
+                key: const ValueKey('color_mode_wall'),
+                label: '胶片对比墙',
+                icon: Icons.view_module_rounded,
+                selected: !_proSingleMode,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                onTap: () => setState(() => _proSingleMode = false),
+              ),
+            ],
+          ),
+        ),
+        if (!_proSingleMode) ...[
+          const SizedBox(width: 8),
           Tooltip(
             message: _hostStatus.fallbackNote ?? (_hostStatus.installDir ?? '点击右侧重选目录'),
             child: GlassBadge(label: _hostStatus.badgeText, color: badgeColor, dot: true),
           ),
-          GlassButton(
-            label: '导入照片',
-            icon: Icons.add_photo_alternate_outlined,
-            primary: _photos.isEmpty,
-            compact: true,
-            onPressed: _busyExport ? null : _pickFiles,
-          ),
-          GlassButton(
-            label: '选文件夹',
-            icon: Icons.folder_open_outlined,
-            compact: true,
-            onPressed: _busyExport ? null : _pickFolder,
-          ),
-          GlassButton(
-            label: '在 Spektra 中打开',
-            icon: Icons.open_in_new_rounded,
-            compact: true,
-            onPressed: _hostStatus.available ? _openInSpektra : null,
-          ),
-          Tooltip(
-            message: '重新指定本机 Spektra Studio 安装路径',
-            child: IconButton(
-              icon: Icon(Icons.settings_outlined, size: 17, color: HaloColors.inkSecondary),
-              onPressed: _pickSpektraDir,
-            ),
-          ),
         ],
-      ),
+        const Spacer(),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            GlassButton(
+              label: '导入照片',
+              icon: Icons.add_photo_alternate_outlined,
+              primary: _photos.isEmpty,
+              compact: true,
+              onPressed: _busyExport ? null : _pickFiles,
+            ),
+            GlassButton(
+              label: '选文件夹',
+              icon: Icons.folder_open_outlined,
+              compact: true,
+              onPressed: _busyExport ? null : _pickFolder,
+            ),
+            if (!_proSingleMode) ...[
+              GlassButton(
+                label: '在 Spektra 中打开',
+                icon: Icons.open_in_new_rounded,
+                compact: true,
+                onPressed: _hostStatus.available ? _openInSpektra : null,
+              ),
+              Tooltip(
+                message: '重新指定本机 Spektra Studio 安装路径',
+                child: IconButton(
+                  icon: Icon(Icons.settings_outlined, size: 17, color: HaloColors.inkSecondary),
+                  onPressed: _pickSpektraDir,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ],
     );
   }
 

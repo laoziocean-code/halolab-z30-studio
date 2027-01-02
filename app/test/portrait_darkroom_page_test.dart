@@ -311,37 +311,42 @@ void main() {
     expect(find.text('模型 4/4 通过'), findsOneWidget);
     expect(find.textContaining(r'E:\HaloLabModels\portrait'), findsOneWidget);
     expect(fake.maskCalls.any((m) => m['op'] == 'replace'), isTrue);
+
+    // Evoto vertical icon rail switches cleanly without long scrolling
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_repair')));
+    await tester.pump();
+    expect(find.text('局部修复 Remove / Patch'), findsOneWidget);
+    expect(find.text('消除画笔 Remove'), findsOneWidget);
+    expect(find.text('修补 Patch'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_preset')));
+    await tester.pump();
+    expect(find.text('预设 / 复制粘贴 / 批处理'), findsOneWidget);
+    expect(find.text('自然清透'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_shape')));
+    await tester.pump();
+    expect(find.text('五官变形 (Shape · 液化)'), findsOneWidget);
+
+    // Rotate 90 deg CW and verify rotationQuarter flows to engine
+    await tester.tap(find.byKey(const ValueKey('portrait_rotate_cw')));
+    await _pumpReal(tester, 200);
+    expect(fake.lastParams?['rotationQuarter'], 1);
+
+    // Select single face and write per-face faceParams override via Skin tab.
+    await tester.tap(find.text('脸 face_1'), warnIfMissed: false);
+    await tester.pump();
+    await _pumpReal(tester, 200);
+    expect(find.textContaining('faceParams[face_1]'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_skin')));
+    await tester.pump();
     final controlsList = find
         .descendant(
           of: find.byKey(const ValueKey('portrait_controls_list')),
           matching: find.byType(Scrollable),
         )
         .first;
-    await tester.scrollUntilVisible(
-        find.text('局部修复 Remove / Patch'), 400,
-        scrollable: controlsList);
-    await tester.pump();
-    expect(find.text('局部修复 Remove / Patch'), findsOneWidget);
-    expect(find.text('消除画笔 Remove'), findsOneWidget);
-    expect(find.text('修补 Patch'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('预设 / 复制粘贴 / 批处理'), -300, scrollable: controlsList);
-    expect(find.text('预设 / 复制粘贴 / 批处理'), findsOneWidget);
-    expect(find.text('自然清透'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('五官变形 (Shape · 液化)'), -300, scrollable: controlsList);
-    await tester.pump();
-    expect(find.text('五官变形 (Shape · 液化)'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('脸 face_1'), -400,
-        scrollable: controlsList);
-    await tester.pump();
-
-    // Select single face and write per-face faceParams override via Skin slider.
-    await tester.ensureVisible(find.text('脸 face_1'));
-    await tester.pump();
-    await tester.tap(find.text('脸 face_1'), warnIfMissed: false);
-    await tester.pump();
-    await _pumpReal(tester, 200);
-    expect(find.textContaining('faceParams[face_1]'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('面部磨皮 (Face)'), 300,
+    await tester.scrollUntilVisible(find.text('面部磨皮 (Face)'), 250,
         scrollable: controlsList);
     await tester.pump();
     final faceSmoothCol = find.ancestor(
@@ -416,6 +421,9 @@ void main() {
     });
     await tester.pump();
 
+    // Switch to Style tab for subjectMatting selector
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_style')));
+    await tester.pump();
     final selfieChip = find.byKey(const ValueKey('matting_selfie_only'));
     await tester.ensureVisible(selfieChip);
     await tester.pump();
@@ -430,18 +438,28 @@ void main() {
     await _pumpReal(tester, 200);
     expect(fake.lastParams?['subjectMatting'], 'birefnet');
 
+    // Skin tab: 油光抑制
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_skin')));
+    await tester.pump();
+    expect(find.text('油光抑制'), findsOneWidget);
+
+    // Face tab: Eyes + Mouth sliders & reset
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_face')));
+    await tester.pump();
     final controlsList = find
         .descendant(
           of: find.byKey(const ValueKey('portrait_controls_list')),
           matching: find.byType(Scrollable),
         )
         .first;
-    for (final label in ['油光抑制', '黑眼圈', '眼袋', '眼白提亮', '去红血丝', '牙齿美白']) {
-      await tester.scrollUntilVisible(find.text(label), 300,
+    for (final label in ['黑眼圈', '眼袋', '眼白提亮', '去红血丝', '牙齿美白']) {
+      await tester.scrollUntilVisible(find.text(label), 240,
           scrollable: controlsList);
       expect(find.text(label), findsOneWidget);
     }
-    // Adjust darkCircle slider via dragging its Slider widget.
+    await tester.scrollUntilVisible(find.text('黑眼圈'), -240,
+        scrollable: controlsList);
+    await tester.pump();
     final darkRow =
         find.ancestor(of: find.text('黑眼圈'), matching: find.byType(Column));
     final darkSlider =
@@ -455,7 +473,7 @@ void main() {
     }
 
     final resetEyes = find.byKey(const ValueKey('reset_eyes'));
-    await tester.scrollUntilVisible(find.text('眼部 (Eyes)'), -300,
+    await tester.scrollUntilVisible(find.text('眼部 (Eyes)'), -240,
         scrollable: controlsList);
     await tester.ensureVisible(resetEyes);
     await tester.pump();
@@ -500,13 +518,7 @@ void main() {
     await tester.tap(copyBtn, warnIfMissed: false);
     await _pumpReal(tester, 100);
 
-    final controlsList = find
-        .descendant(
-          of: find.byKey(const ValueKey('portrait_controls_list')),
-          matching: find.byType(Scrollable),
-        )
-        .first;
-    await tester.scrollUntilVisible(find.text('商业精修'), 300, scrollable: controlsList);
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_preset')));
     await tester.pump();
     await tester.tap(find.text('商业精修'), warnIfMissed: false);
     await _pumpReal(tester, 200);
@@ -550,13 +562,7 @@ void main() {
     });
     await tester.pump();
 
-    final controlsList = find
-        .descendant(
-          of: find.byKey(const ValueKey('portrait_controls_list')),
-          matching: find.byType(Scrollable),
-        )
-        .first;
-    await tester.scrollUntilVisible(find.text('局部修复 Remove / Patch'), 400, scrollable: controlsList);
+    await tester.tap(find.byKey(const ValueKey('portrait_tab_repair')));
     await tester.pump();
     expect(find.text('消除画笔 Remove'), findsOneWidget);
     expect(find.text('修补 Patch'), findsOneWidget);

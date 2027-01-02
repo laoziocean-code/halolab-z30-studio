@@ -1,0 +1,1934 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../core/ai_color_recipe.dart';
+import '../core/ai_color_service.dart';
+import '../core/native_core.dart';
+import '../core/studio_state.dart';
+import '../core/theme.dart';
+import '../widgets/ai_color_sheet.dart';
+import '../widgets/ai_hub_dialog.dart';
+import '../widgets/liquid_glass.dart';
+
+/// Built-in film LUT catalog item loaded from `assets/presets_library/library_manifest.json`.
+class _FilmLutItem {
+  const _FilmLutItem({
+    required this.id,
+    required this.title,
+    required this.category,
+    required this.assetPath,
+    this.subtitle,
+  });
+
+  final String id;
+  final String title;
+  final String category;
+  final String assetPath;
+  final String? subtitle;
+}
+
+/// Complete per-photo color grading state (Lightroom-like simplified model + Film character).
+class _ColorGradeState {
+  const _ColorGradeState({
+    this.exposure = 0.0,
+    this.contrast = 0.0,
+    this.highlights = 0.0,
+    this.shadows = 0.0,
+    this.whites = 0.0,
+    this.blacks = 0.0,
+    this.temperature = 0.0,
+    this.tint = 0.0,
+    this.saturation = 0.0,
+    this.hslHue = const [0, 0, 0, 0, 0, 0, 0, 0],
+    this.hslSat = const [0, 0, 0, 0, 0, 0, 0, 0],
+    this.hslLum = const [0, 0, 0, 0, 0, 0, 0, 0],
+    this.gradingHue = const [0, 0, 0],
+    this.gradingSat = const [0, 0, 0],
+    this.gradingLum = const [0, 0, 0],
+    this.gradingBalance = 0.0,
+    this.filmLutId,
+    this.filmLutTitle,
+    this.filmLutAsset,
+    this.filmStrength = 0.75,
+    this.grainLevel = 0.0,
+    this.burnMode = 0,
+    this.rotationQuarter = 0,
+    this.customRecipeOverride,
+  });
+
+  final double exposure; // -1..1
+  final double contrast; // -1..1
+  final double highlights; // -1..1
+  final double shadows; // -1..1
+  final double whites; // -1..1
+  final double blacks; // -1..1
+  final double temperature; // -1..1
+  final double tint; // -1..1
+  final double saturation; // -1..1
+  final List<double> hslHue; // 8 bands -1..1
+  final List<double> hslSat; // 8 bands -1..1
+  final List<double> hslLum; // 8 bands -1..1
+  final List<double> gradingHue; // 3 zones 0..360
+  final List<double> gradingSat; // 3 zones 0..1
+  final List<double> gradingLum; // 3 zones -1..1
+  final double gradingBalance; // -1..1
+  final String? filmLutId;
+  final String? filmLutTitle;
+  final String? filmLutAsset;
+  final double filmStrength; // 0..1
+  final double grainLevel; // 0..1
+  final int burnMode; // 0..4
+  final int rotationQuarter; // 0..3
+  final AiColorRecipe? customRecipeOverride;
+
+  bool get isBasicModified =>
+      exposure.abs() > 1e-3 ||
+      contrast.abs() > 1e-3 ||
+      highlights.abs() > 1e-3 ||
+      shadows.abs() > 1e-3 ||
+      whites.abs() > 1e-3 ||
+      blacks.abs() > 1e-3 ||
+      temperature.abs() > 1e-3 ||
+      tint.abs() > 1e-3 ||
+      saturation.abs() > 1e-3;
+
+  bool get isHslModified =>
+      hslHue.any((v) => v.abs() > 1e-3) ||
+      hslSat.any((v) => v.abs() > 1e-3) ||
+      hslLum.any((v) => v.abs() > 1e-3);
+
+  bool get isGradingModified =>
+      gradingSat.any((v) => v.abs() > 1e-3) ||
+      gradingLum.any((v) => v.abs() > 1e-3) ||
+      gradingBalance.abs() > 1e-3;
+
+  bool get isFilmModified =>
+      (filmLutAsset != null && filmLutAsset!.isNotEmpty && filmStrength > 1e-3) ||
+      grainLevel > 1e-3 ||
+      burnMode > 0;
+
+  bool get isIdentity =>
+      !isBasicModified && !isHslModified && !isGradingModified && !isFilmModified && customRecipeOverride == null;
+
+  _ColorGradeState copyWith({
+    double? exposure,
+    double? contrast,
+    double? highlights,
+    double? shadows,
+    double? whites,
+    double? blacks,
+    double? temperature,
+    double? tint,
+    double? saturation,
+    List<double>? hslHue,
+    List<double>? hslSat,
+    List<double>? hslLum,
+    List<double>? gradingHue,
+    List<double>? gradingSat,
+    List<double>? gradingLum,
+    double? gradingBalance,
+    Object? filmLutId = _unset,
+    Object? filmLutTitle = _unset,
+    Object? filmLutAsset = _unset,
+    double? filmStrength,
+    double? grainLevel,
+    int? burnMode,
+    int? rotationQuarter,
+    Object? customRecipeOverride = _unset,
+  }) =>
+      _ColorGradeState(
+        exposure: exposure ?? this.exposure,
+        contrast: contrast ?? this.contrast,
+        highlights: highlights ?? this.highlights,
+        shadows: shadows ?? this.shadows,
+        whites: whites ?? this.whites,
+        blacks: blacks ?? this.blacks,
+        temperature: temperature ?? this.temperature,
+        tint: tint ?? this.tint,
+        saturation: saturation ?? this.saturation,
+        hslHue: hslHue ?? this.hslHue,
+        hslSat: hslSat ?? this.hslSat,
+        hslLum: hslLum ?? this.hslLum,
+        gradingHue: gradingHue ?? this.gradingHue,
+        gradingSat: gradingSat ?? this.gradingSat,
+        gradingLum: gradingLum ?? this.gradingLum,
+        gradingBalance: gradingBalance ?? this.gradingBalance,
+        filmLutId: identical(filmLutId, _unset) ? this.filmLutId : filmLutId as String?,
+        filmLutTitle: identical(filmLutTitle, _unset) ? this.filmLutTitle : filmLutTitle as String?,
+        filmLutAsset: identical(filmLutAsset, _unset) ? this.filmLutAsset : filmLutAsset as String?,
+        filmStrength: filmStrength ?? this.filmStrength,
+        grainLevel: grainLevel ?? this.grainLevel,
+        burnMode: burnMode ?? this.burnMode,
+        rotationQuarter: ((rotationQuarter ?? this.rotationQuarter) % 4 + 4) % 4,
+        customRecipeOverride: identical(customRecipeOverride, _unset)
+            ? this.customRecipeOverride
+            : customRecipeOverride as AiColorRecipe?,
+      );
+
+  static const Object _unset = Object();
+
+  /// Synthesizes a 107-float [AiColorRecipe] from the Lightroom-like controls.
+  AiColorRecipe toAiColorRecipe({String name = 'HaloLab Color Grade'}) {
+    final base = customRecipeOverride;
+    final y0 = (0.0 + blacks * 0.14).clamp(0.0, 0.35);
+    final y1 = (0.25 + shadows * 0.18 + blacks * 0.05).clamp(y0, 0.65);
+    const y2 = 0.50;
+    final y3 = (0.75 + highlights * 0.18 + whites * 0.05).clamp(y2, 0.98);
+    final y4 = (1.0 + whites * 0.14).clamp(math.max(y3, 0.72), 1.0).toDouble();
+    final masterNodes = [
+      CurveNode(0.0, y0),
+      CurveNode(0.25, y1),
+      const CurveNode(0.50, y2),
+      CurveNode(0.75, y3),
+      CurveNode(1.0, y4),
+    ];
+
+    return AiColorRecipe(
+      id: base?.id ?? 'color_grade_live',
+      name: name,
+      exposure: exposure,
+      contrast: contrast,
+      saturation: saturation,
+      temperature: temperature,
+      tint: tint,
+      curveMaster: (blacks == 0 && shadows == 0 && highlights == 0 && whites == 0 && base != null)
+          ? List<CurveNode>.from(base.curveMaster)
+          : masterNodes,
+      curveR: base != null ? List<CurveNode>.from(base.curveR) : identityCurveNodes(),
+      curveG: base != null ? List<CurveNode>.from(base.curveG) : identityCurveNodes(),
+      curveB: base != null ? List<CurveNode>.from(base.curveB) : identityCurveNodes(),
+      hslHue: List<double>.from(hslHue),
+      hslSat: List<double>.from(hslSat),
+      hslLum: List<double>.from(hslLum),
+      gradingHue: List<double>.from(gradingHue),
+      gradingSat: List<double>.from(gradingSat),
+      gradingLum: List<double>.from(gradingLum),
+      gradingBalance: gradingBalance,
+    );
+  }
+
+  /// Hydrates controls directly from an AI Color Reverse recipe so the user can keep refining.
+  _ColorGradeState applyAiRecipe(AiColorRecipe r) {
+    double curveDelta(List<CurveNode> nodes, double x) {
+      final sampled = sampleMonotonicCurve(nodes, samples: 5);
+      final idx = (x * 4).round().clamp(0, 4);
+      return sampled[idx] - x;
+    }
+
+    final dBlack = (curveDelta(r.curveMaster, 0.0) / 0.14).clamp(-1.0, 1.0);
+    final dShadow = (curveDelta(r.curveMaster, 0.25) / 0.18).clamp(-1.0, 1.0);
+    final dHigh = (curveDelta(r.curveMaster, 0.75) / 0.18).clamp(-1.0, 1.0);
+    final dWhite = (curveDelta(r.curveMaster, 1.0) / 0.14).clamp(-1.0, 1.0);
+
+    return copyWith(
+      exposure: r.exposure.clamp(-1.0, 1.0),
+      contrast: r.contrast.clamp(-1.0, 1.0),
+      highlights: dHigh,
+      shadows: dShadow,
+      whites: dWhite,
+      blacks: dBlack,
+      temperature: r.temperature.clamp(-1.0, 1.0),
+      tint: r.tint.clamp(-1.0, 1.0),
+      saturation: r.saturation.clamp(-1.0, 1.0),
+      hslHue: List<double>.from(r.hslHue),
+      hslSat: List<double>.from(r.hslSat),
+      hslLum: List<double>.from(r.hslLum),
+      gradingHue: List<double>.from(r.gradingHue),
+      gradingSat: List<double>.from(r.gradingSat),
+      gradingLum: List<double>.from(r.gradingLum),
+      gradingBalance: r.gradingBalance.clamp(-1.0, 1.0),
+      customRecipeOverride: r,
+    );
+  }
+}
+
+/// Decoded RGBA image stored in memory for snappy interactive grading.
+class _LoadedImage {
+  const _LoadedImage({
+    required this.rgba,
+    required this.width,
+    required this.height,
+    required this.encodedForAi,
+  });
+
+  final Uint8List rgba;
+  final int width;
+  final int height;
+  final Uint8List encodedForAi;
+}
+
+Uint8List _rotateRgbaQuarter(Uint8List src, int w, int h, int quarter) {
+  final q = ((quarter % 4) + 4) % 4;
+  if (q == 0) return src;
+  final swap = q == 1 || q == 3;
+  final ow = swap ? h : w;
+  final oh = swap ? w : h;
+  final dst = Uint8List(ow * oh * 4);
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      late int dx;
+      late int dy;
+      if (q == 1) {
+        dx = h - 1 - y;
+        dy = x;
+      } else if (q == 2) {
+        dx = w - 1 - x;
+        dy = h - 1 - y;
+      } else {
+        dx = y;
+        dy = w - 1 - x;
+      }
+      final si = (y * w + x) * 4;
+      final di = (dy * ow + dx) * 4;
+      dst[di] = src[si];
+      dst[di + 1] = src[si + 1];
+      dst[di + 2] = src[si + 2];
+      dst[di + 3] = src[si + 3];
+    }
+  }
+  return dst;
+}
+
+/// Isolate worker running the full Rust grading + film LUT + grain + burn + histogram pipeline.
+Future<({Uint8List rgba, int width, int height, HistogramData? hist})?> _runGradeInIsolate({
+  required String? libPath,
+  required Uint8List srcRgba,
+  required int srcW,
+  required int srcH,
+  required int rotationQuarter,
+  required List<double> recipeFloats,
+  required bool applyRecipe,
+  required String? cubeText,
+  required double filmStrength,
+  required double grainLevel,
+  required int burnMode,
+  required int seed,
+}) {
+  return Isolate.run(() {
+    final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+    final q = ((rotationQuarter % 4) + 4) % 4;
+    final swap = q == 1 || q == 3;
+    final w = swap ? srcH : srcW;
+    final h = swap ? srcW : srcH;
+    var rgba = q == 0 ? Uint8List.fromList(srcRgba) : _rotateRgbaQuarter(srcRgba, srcW, srcH, q);
+
+    if (core != null) {
+      if (applyRecipe) {
+        final graded = core.applyColorRecipeRgba(recipeFloats, rgba, w, h);
+        if (graded != null) rgba = graded;
+      }
+      final hasFilm = (cubeText != null && cubeText.isNotEmpty && filmStrength > 1e-3) ||
+          grainLevel > 1e-3 ||
+          burnMode > 0;
+      if (hasFilm) {
+        final developed = core.developFilmRgba(
+          rgba,
+          w,
+          h,
+          cubeText: cubeText,
+          strength: filmStrength,
+          exposureEv: 0.0,
+          tempShift: 0.0,
+          grainLevel: grainLevel,
+          burnMode: burnMode,
+          seed: seed,
+        );
+        if (developed != null) rgba = developed;
+      }
+      final hist = core.computeHistogramRgba(rgba, w, h);
+      return (rgba: rgba, width: w, height: h, hist: hist);
+    }
+    return (rgba: rgba, width: w, height: h, hist: null);
+  });
+}
+
+/// Professional yet streamlined Lightroom-style Color Grading + Film Character workbench.
+class ColorGradingWorkbench extends StatefulWidget {
+  const ColorGradingWorkbench({
+    super.key,
+    required this.state,
+    required this.photos,
+    required this.selectedIdx,
+    required this.onSelectPhoto,
+    required this.onImportFiles,
+    required this.onImportFolder,
+    required this.onRemovePhoto,
+    required this.onSendToPortrait,
+  });
+
+  final StudioState state;
+  final List<String> photos;
+  final int selectedIdx;
+  final ValueChanged<int> onSelectPhoto;
+  final VoidCallback onImportFiles;
+  final VoidCallback onImportFolder;
+  final ValueChanged<String> onRemovePhoto;
+  final ValueChanged<List<String>> onSendToPortrait;
+
+  @override
+  State<ColorGradingWorkbench> createState() => _ColorGradingWorkbenchState();
+}
+
+class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
+  final Map<String, _ColorGradeState> _grades = {};
+  final Map<String, List<_ColorGradeState>> _undoStacks = {};
+  final Map<String, List<_ColorGradeState>> _redoStacks = {};
+  final Map<String, _LoadedImage> _decodedCache = {};
+  final Map<String, String> _cubeTextCache = {};
+
+  List<_FilmLutItem> _filmLuts = const [];
+  List<AiColorRecipe> _savedRecipes = const [];
+  String _filmCategory = 'all';
+  String _filmSearch = '';
+
+  String _activeTab = 'basic'; // basic | hsl | grading | film | ai
+  int _selectedHslBand = 0; // 0..7
+  int _selectedGradeZone = 0; // 0=shadows, 1=midtones, 2=highlights
+
+  String _viewMode = 'effect'; // original | split | effect
+  double _splitPos = 0.5;
+  bool _holdBefore = false;
+  bool _queueCollapsed = false;
+
+  _ColorGradeState? _clipboardGrade;
+
+  ui.Image? _originalImg;
+  ui.Image? _gradedImg;
+  HistogramData? _histogram;
+  bool _loadingPhoto = false;
+  bool _rendering = false;
+  bool _exporting = false;
+  String? _statusMsg;
+
+  int _renderEpoch = 0;
+  Timer? _renderDebounce;
+
+  String? get _currentPath => widget.photos.isEmpty
+      ? null
+      : widget.photos[widget.selectedIdx.clamp(0, widget.photos.length - 1)];
+
+  _ColorGradeState get _grade {
+    final p = _currentPath;
+    if (p == null) return const _ColorGradeState();
+    return _grades[p] ?? const _ColorGradeState();
+  }
+
+  List<_ColorGradeState> get _undoList {
+    final p = _currentPath;
+    if (p == null) return const [];
+    return _undoStacks[p] ?? const [];
+  }
+
+  List<_ColorGradeState> get _redoList {
+    final p = _currentPath;
+    if (p == null) return const [];
+    return _redoStacks[p] ?? const [];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCatalogs();
+    _loadCurrentPhoto();
+  }
+
+  @override
+  void didUpdateWidget(covariant ColorGradingWorkbench oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldPath = oldWidget.photos.isEmpty
+        ? null
+        : oldWidget.photos[oldWidget.selectedIdx.clamp(0, oldWidget.photos.length - 1)];
+    if (oldPath != _currentPath) {
+      _loadCurrentPhoto();
+    }
+  }
+
+  @override
+  void dispose() {
+    _renderDebounce?.cancel();
+    _originalImg?.dispose();
+    _gradedImg?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadCatalogs() async {
+    final items = <_FilmLutItem>[];
+    try {
+      final raw = await rootBundle.loadString('assets/presets_library/library_manifest.json');
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      for (final m in (decoded['presets'] as List? ?? const [])) {
+        if (m is! Map) continue;
+        if (m['kind'] == 'np3_1kb') continue; // only .cube 3D LUTs for color grading
+        final rel = (m['rel_path']?.toString() ?? '').replaceAll('\\', '/');
+        if (!rel.toLowerCase().endsWith('.cube')) continue;
+        items.add(_FilmLutItem(
+          id: m['id']?.toString() ?? rel,
+          title: m['title']?.toString() ?? rel,
+          subtitle: m['subtitle']?.toString(),
+          category: (m['category']?.toString() ?? 'film').toLowerCase(),
+          assetPath: 'assets/presets_library/$rel',
+        ));
+      }
+    } catch (_) {}
+    if (items.isEmpty) {
+      items.addAll(const [
+        _FilmLutItem(
+            id: 'k2383',
+            title: 'Kodak 2383 电影胶片',
+            category: 'cinema',
+            assetPath: 'assets/presets/video_lut/07_sdr_kodak_2383.cube'),
+        _FilmLutItem(
+            id: 'fuji_c',
+            title: 'Fuji Classic 胶片',
+            category: 'film',
+            assetPath: 'assets/presets/video_lut/08_sdr_fuji_classic.cube'),
+        _FilmLutItem(
+            id: 'jp_clean',
+            title: '日系清透空气感',
+            category: 'negative',
+            assetPath: 'assets/presets/video_lut/04_nlog_jp_clean.cube'),
+        _FilmLutItem(
+            id: 'warm_hk',
+            title: '港风复古暖调',
+            category: 'cinema',
+            assetPath: 'assets/presets/video_lut/09_nlog_warm_hk.cube'),
+        _FilmLutItem(
+            id: 'bw_film',
+            title: '经典黑白胶片',
+            category: 'bw',
+            assetPath: 'assets/presets/video_lut/10_nlog_film_bw.cube'),
+      ]);
+    }
+    final recipes = AiColorService.loadMyRecipes();
+    if (mounted) {
+      setState(() {
+        _filmLuts = items;
+        _savedRecipes = recipes;
+      });
+    }
+  }
+
+  Future<_LoadedImage?> _decodePhoto(String path, {int maxEdge = 1280}) async {
+    final file = File(path);
+    if (!await file.exists()) return null;
+    final bytes = await file.readAsBytes();
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.nef') || lower.endsWith('.dng') || lower.endsWith('.cr2') || lower.endsWith('.arw')) {
+      final raw = await Z30NativeCore.decodeNefRgbaAsync(bytes, maxDim: maxEdge);
+      if (raw != null) {
+        final img = await _rgbaToUiImage(raw.rgba, raw.width, raw.height);
+        final png = await AiColorService.encodeUiImageToPng(img, maxEdge: 512);
+        img.dispose();
+        return _LoadedImage(rgba: raw.rgba, width: raw.width, height: raw.height, encodedForAi: png);
+      }
+    }
+    final probe = await ui.instantiateImageCodec(bytes);
+    final first = await probe.getNextFrame();
+    final sw = first.image.width;
+    final sh = first.image.height;
+    first.image.dispose();
+    final longEdge = math.max(sw, sh);
+    ui.Codec codec;
+    if (maxEdge > 0 && longEdge > maxEdge) {
+      codec = sw >= sh
+          ? await ui.instantiateImageCodec(bytes, targetWidth: maxEdge)
+          : await ui.instantiateImageCodec(bytes, targetHeight: maxEdge);
+    } else {
+      codec = await ui.instantiateImageCodec(bytes);
+    }
+    final frame = await codec.getNextFrame();
+    final bd = await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final w = frame.image.width;
+    final h = frame.image.height;
+    frame.image.dispose();
+    if (bd == null) return null;
+    return _LoadedImage(
+      rgba: Uint8List.fromList(bd.buffer.asUint8List()),
+      width: w,
+      height: h,
+      encodedForAi: bytes,
+    );
+  }
+
+  Future<ui.Image> _rgbaToUiImage(Uint8List rgba, int w, int h) {
+    final c = Completer<ui.Image>();
+    ui.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888, c.complete);
+    return c.future;
+  }
+
+  Future<void> _loadCurrentPhoto() async {
+    final path = _currentPath;
+    if (path == null) {
+      setState(() {
+        _originalImg?.dispose();
+        _gradedImg?.dispose();
+        _originalImg = null;
+        _gradedImg = null;
+        _histogram = null;
+      });
+      return;
+    }
+    final epoch = ++_renderEpoch;
+    setState(() {
+      _loadingPhoto = true;
+      _statusMsg = '正在载入 ${_fileName(path)}…';
+    });
+    try {
+      var loaded = _decodedCache[path];
+      if (loaded == null) {
+        loaded = await _decodePhoto(path, maxEdge: 1280);
+        if (loaded != null) {
+          if (_decodedCache.length >= 12) {
+            _decodedCache.remove(_decodedCache.keys.first);
+          }
+          _decodedCache[path] = loaded;
+        }
+      }
+      if (!mounted || epoch != _renderEpoch) return;
+      if (loaded == null) {
+        setState(() {
+          _loadingPhoto = false;
+          _statusMsg = '无法解码：${_fileName(path)}';
+        });
+        return;
+      }
+      setState(() => _loadingPhoto = false);
+      await _renderNow(epochOverride: epoch);
+    } catch (e) {
+      if (!mounted || epoch != _renderEpoch) return;
+      setState(() {
+        _loadingPhoto = false;
+        _statusMsg = '载入失败：$e';
+      });
+    }
+  }
+
+  void _updateGrade(_ColorGradeState next, {bool recordUndo = true, bool immediate = false}) {
+    final p = _currentPath;
+    if (p == null) return;
+    final prev = _grade;
+    if (recordUndo) {
+      final stack = _undoStacks.putIfAbsent(p, () => []);
+      stack.add(prev);
+      if (stack.length > 50) stack.removeAt(0);
+      _redoStacks[p]?.clear();
+    }
+    setState(() => _grades[p] = next);
+    _scheduleRender(immediate: immediate);
+  }
+
+  void _undo() {
+    final p = _currentPath;
+    if (p == null) return;
+    final stack = _undoStacks[p];
+    if (stack == null || stack.isEmpty) return;
+    final prev = stack.removeLast();
+    _redoStacks.putIfAbsent(p, () => []).add(_grade);
+    setState(() => _grades[p] = prev);
+    _scheduleRender(immediate: true);
+  }
+
+  void _redo() {
+    final p = _currentPath;
+    if (p == null) return;
+    final stack = _redoStacks[p];
+    if (stack == null || stack.isEmpty) return;
+    final next = stack.removeLast();
+    _undoStacks.putIfAbsent(p, () => []).add(_grade);
+    setState(() => _grades[p] = next);
+    _scheduleRender(immediate: true);
+  }
+
+  void _scheduleRender({bool immediate = false}) {
+    _renderDebounce?.cancel();
+    if (immediate) {
+      unawaited(_renderNow());
+      return;
+    }
+    _renderDebounce = Timer(const Duration(milliseconds: 55), () {
+      unawaited(_renderNow());
+    });
+  }
+
+  Future<String?> _loadCubeText(String? assetPath) async {
+    if (assetPath == null || assetPath.isEmpty) return null;
+    final cached = _cubeTextCache[assetPath];
+    if (cached != null) return cached;
+    try {
+      final txt = await rootBundle.loadString(assetPath);
+      _cubeTextCache[assetPath] = txt;
+      return txt;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _renderNow({int? epochOverride}) async {
+    final path = _currentPath;
+    if (path == null) return;
+    final loaded = _decodedCache[path];
+    if (loaded == null) return;
+    final epoch = epochOverride ?? ++_renderEpoch;
+    final g = _grade;
+    setState(() => _rendering = true);
+
+    try {
+      final cubeText = await _loadCubeText(g.filmLutAsset);
+      final recipe = g.toAiColorRecipe();
+      final applyRecipe = g.isBasicModified ||
+          g.isHslModified ||
+          g.isGradingModified ||
+          g.customRecipeOverride != null;
+      final q = g.rotationQuarter % 4;
+      final origRgba = q == 0
+          ? loaded.rgba
+          : _rotateRgbaQuarter(loaded.rgba, loaded.width, loaded.height, q);
+      final origW = (q == 1 || q == 3) ? loaded.height : loaded.width;
+      final origH = (q == 1 || q == 3) ? loaded.width : loaded.height;
+      final origImg = await _rgbaToUiImage(origRgba, origW, origH);
+
+      final result = await _runGradeInIsolate(
+        libPath: Z30NativeCore.libraryPath,
+        srcRgba: loaded.rgba,
+        srcW: loaded.width,
+        srcH: loaded.height,
+        rotationQuarter: q,
+        recipeFloats: recipe.toFloatList(),
+        applyRecipe: applyRecipe,
+        cubeText: cubeText,
+        filmStrength: g.filmStrength,
+        grainLevel: g.grainLevel,
+        burnMode: g.burnMode,
+        seed: path.hashCode & 0xFFFF,
+      );
+
+      if (!mounted || epoch != _renderEpoch) {
+        origImg.dispose();
+        return;
+      }
+
+      if (result != null) {
+        final gradedImg = await _rgbaToUiImage(result.rgba, result.width, result.height);
+        if (!mounted || epoch != _renderEpoch) {
+          origImg.dispose();
+          gradedImg.dispose();
+          return;
+        }
+        final oldOrig = _originalImg;
+        final oldGraded = _gradedImg;
+        setState(() {
+          _originalImg = origImg;
+          _gradedImg = gradedImg;
+          _histogram = result.hist;
+          _rendering = false;
+          _statusMsg = '${_fileName(path)} · ${result.width}×${result.height}'
+              '${g.filmLutTitle != null ? ' · 胶片: ${g.filmLutTitle}' : ''}';
+        });
+        oldOrig?.dispose();
+        oldGraded?.dispose();
+      } else {
+        origImg.dispose();
+        if (mounted) setState(() => _rendering = false);
+      }
+    } catch (e) {
+      if (mounted && epoch == _renderEpoch) {
+        setState(() {
+          _rendering = false;
+          _statusMsg = '渲染失败：$e';
+        });
+      }
+    }
+  }
+
+  Future<void> _openAiColorReverse() async {
+    final path = _currentPath;
+    final loaded = path != null ? _decodedCache[path] : null;
+    if (path == null || loaded == null) return;
+    final ready = await AiHubDialog.ensureAiReady(
+      context,
+      widget.state,
+      featureName: 'AI 色彩逆向',
+    );
+    if (!ready || !mounted) return;
+    await showAiColorSheet(
+      context: context,
+      nativeCore: Z30NativeCore.tryLoad(),
+      previewRgba: loaded.rgba,
+      previewW: loaded.width,
+      previewH: loaded.height,
+      previewEncodedBytes: loaded.encodedForAi,
+      initialRecipe: _grade.toAiColorRecipe(name: _fileName(path)),
+      onApplyRecipe: (recipe) {
+        _updateGrade(_grade.applyAiRecipe(recipe), immediate: true);
+        widget.state.showToast('已将 AI 色彩配方「${recipe.name}」套用到当前照片');
+      },
+      onExportYf4ToActiveSlot: (recipe, _, __) async {
+        _updateGrade(_grade.applyAiRecipe(recipe), immediate: true);
+      },
+      onRecipesChanged: () {
+        if (mounted) setState(() => _savedRecipes = AiColorService.loadMyRecipes());
+      },
+    );
+  }
+
+  Future<void> _exportCubeLut() async {
+    final core = Z30NativeCore.tryLoad();
+    if (core == null) {
+      widget.state.showToast('本机原生核心未加载，无法导出 .cube', isError: true);
+      return;
+    }
+    final title = _grade.filmLutTitle ?? 'HaloLab_Color_Grade';
+    final cubeText = core.colorRecipeToCubeText(_grade.toAiColorRecipe(name: title).toFloatList(), title, size: 33);
+    if (cubeText == null || cubeText.isEmpty) {
+      widget.state.showToast('生成 33³ .cube LUT 失败', isError: true);
+      return;
+    }
+    final savePath = await FilePicker.platform.saveFile(
+      dialogTitle: '导出 33³ 3D LUT (.cube)',
+      fileName: '${title.replaceAll(RegExp(r'[^\w\u4e00-\u9fa5-]'), '_')}.cube',
+      type: FileType.custom,
+      allowedExtensions: const ['cube'],
+    );
+    if (savePath == null || savePath.trim().isEmpty) return;
+    final outPath = savePath.toLowerCase().endsWith('.cube') ? savePath : '$savePath.cube';
+    await File(outPath).writeAsString(cubeText);
+    widget.state.showToast('已导出 33³ LUT：$outPath');
+  }
+
+  Future<void> _exportCurrentPhoto() async {
+    final path = _currentPath;
+    if (path == null || _exporting) return;
+    final baseName = _fileName(path).replaceAll(RegExp(r'\.[^.]+$'), '');
+    final savePath = await FilePicker.platform.saveFile(
+      dialogTitle: '导出色彩管理成片（全分辨率无损 PNG）',
+      fileName: '${baseName}_graded.png',
+      type: FileType.custom,
+      allowedExtensions: const ['png'],
+    );
+    if (savePath == null || savePath.trim().isEmpty) return;
+    final outPath = savePath.toLowerCase().endsWith('.png') ? savePath : '$savePath.png';
+    if (outPath.toLowerCase() == path.toLowerCase()) {
+      widget.state.showToast('禁止覆盖原始照片，请选择其他文件名', isError: true);
+      return;
+    }
+
+    setState(() {
+      _exporting = true;
+      _statusMsg = '正在渲染全分辨率成片…';
+    });
+    try {
+      final full = await _decodePhoto(path, maxEdge: 0);
+      if (full == null) throw StateError('原图解码失败');
+      final g = _grade;
+      final cubeText = await _loadCubeText(g.filmLutAsset);
+      final applyRecipe = g.isBasicModified ||
+          g.isHslModified ||
+          g.isGradingModified ||
+          g.customRecipeOverride != null;
+      final res = await _runGradeInIsolate(
+        libPath: Z30NativeCore.libraryPath,
+        srcRgba: full.rgba,
+        srcW: full.width,
+        srcH: full.height,
+        rotationQuarter: g.rotationQuarter,
+        recipeFloats: g.toAiColorRecipe().toFloatList(),
+        applyRecipe: applyRecipe,
+        cubeText: cubeText,
+        filmStrength: g.filmStrength,
+        grainLevel: g.grainLevel,
+        burnMode: g.burnMode,
+        seed: path.hashCode & 0xFFFF,
+      );
+      if (res == null) throw StateError('色彩渲染管线返回为空');
+      final img = await _rgbaToUiImage(res.rgba, res.width, res.height);
+      final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+      img.dispose();
+      if (bd == null) throw StateError('PNG 编码失败');
+      await File(outPath).writeAsBytes(bd.buffer.asUint8List(), flush: true);
+      if (!mounted) return;
+      setState(() {
+        _exporting = false;
+        _statusMsg = '已导出 ${res.width}×${res.height} 成片：$outPath';
+      });
+      widget.state.showToast('成片导出完成：${_fileName(outPath)}');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _exporting = false;
+        _statusMsg = '导出失败：$e';
+      });
+      widget.state.showToast('导出失败：$e', isError: true);
+    }
+  }
+
+  String _fileName(String p) => p.split(RegExp(r'[/\\]')).last;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.photos.isEmpty) {
+      return _buildEmptyState();
+    }
+    return Row(
+      children: [
+        if (!_queueCollapsed) ...[
+          SizedBox(width: 184, child: _buildPhotoQueue()),
+          const SizedBox(width: 10),
+        ],
+        Expanded(child: _buildCanvasPanel()),
+        const SizedBox(width: 10),
+        SizedBox(width: 356, child: _buildRightWorkbench()),
+      ],
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return LiquidGlassPanel(
+      padding: const EdgeInsets.all(28),
+      interactive: false,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.palette_outlined, size: 44, color: HaloColors.tealBright),
+            const SizedBox(height: 12),
+            Text(
+              '导入照片开始专业色彩管理与胶片调色',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: HaloColors.ink),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '内置 Lightroom 级基础光影 · 8 色相 HSL 点选 · 三区色彩分级 · 实时 RGB 直方图 · 经典胶片 LUT 与颗粒漏光 · AI 色彩逆向',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary),
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 10,
+              children: [
+                GlassButton(
+                  label: '导入照片（支持 NEF/JPG/PNG）',
+                  icon: Icons.add_photo_alternate_outlined,
+                  primary: true,
+                  onPressed: widget.onImportFiles,
+                ),
+                GlassButton(
+                  label: '导入整个文件夹',
+                  icon: Icons.folder_open_outlined,
+                  onPressed: widget.onImportFolder,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPhotoQueue() {
+    return LiquidGlassPanel(
+      padding: const EdgeInsets.all(8),
+      interactive: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('照片列表 (${widget.photos.length})',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+              const Spacer(),
+              Tooltip(
+                message: '将当前照片送往人像暗房继续精修',
+                child: InkWell(
+                  onTap: _currentPath == null ? null : () => widget.onSendToPortrait([_currentPath!]),
+                  child: Text('去修人像 →', style: TextStyle(fontSize: 10.5, color: HaloColors.tealBright)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Expanded(
+            child: ListView.separated(
+              itemCount: widget.photos.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 5),
+              itemBuilder: (_, idx) {
+                final p = widget.photos[idx];
+                final sel = idx == widget.selectedIdx;
+                final modified = _grades[p]?.isIdentity == false;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => widget.onSelectPhoto(idx),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      color: sel ? HaloColors.tealSoftBg : HaloColors.surfaceSunken,
+                      border: Border.all(
+                        color: sel ? HaloColors.teal.withValues(alpha: 0.55) : HaloColors.hairline,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          p.toLowerCase().endsWith('.nef') ? Icons.raw_on_rounded : Icons.image_outlined,
+                          size: 16,
+                          color: sel ? HaloColors.tealBright : HaloColors.inkMuted,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _fileName(p),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
+                                  color: sel ? HaloColors.ink : HaloColors.inkSecondary,
+                                ),
+                              ),
+                              if (modified)
+                                Text('已调色', style: TextStyle(fontSize: 9.5, color: HaloColors.tealBright)),
+                            ],
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () => widget.onRemovePhoto(p),
+                          child: Icon(Icons.close_rounded, size: 13, color: HaloColors.inkMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCanvasPanel() {
+    final g = _grade;
+    final showOrig = _viewMode == 'original' || _holdBefore;
+    return LiquidGlassPanel(
+      padding: const EdgeInsets.all(10),
+      interactive: false,
+      child: Column(
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              GlassCapsule(
+                label: _queueCollapsed ? '展开列表' : '收起列表',
+                icon: _queueCollapsed ? Icons.view_sidebar_outlined : Icons.view_sidebar_rounded,
+                onTap: () => setState(() => _queueCollapsed = !_queueCollapsed),
+              ),
+              GlassCapsule(
+                label: '原图',
+                selected: _viewMode == 'original',
+                onTap: () => setState(() => _viewMode = 'original'),
+              ),
+              GlassCapsule(
+                label: '分屏',
+                selected: _viewMode == 'split',
+                onTap: () => setState(() => _viewMode = 'split'),
+              ),
+              GlassCapsule(
+                label: '效果',
+                selected: _viewMode == 'effect',
+                onTap: () => setState(() => _viewMode = 'effect'),
+              ),
+              GestureDetector(
+                onTapDown: (_) => setState(() => _holdBefore = true),
+                onTapUp: (_) => setState(() => _holdBefore = false),
+                onTapCancel: () => setState(() => _holdBefore = false),
+                child: GlassCapsule(label: '按住对比', selected: _holdBefore, onTap: () {}),
+              ),
+              GlassButton(
+                label: '左旋',
+                icon: Icons.rotate_left_rounded,
+                compact: true,
+                onPressed: () => _updateGrade(g.copyWith(rotationQuarter: g.rotationQuarter - 1), immediate: true),
+              ),
+              GlassButton(
+                label: '右旋',
+                icon: Icons.rotate_right_rounded,
+                compact: true,
+                onPressed: () => _updateGrade(g.copyWith(rotationQuarter: g.rotationQuarter + 1), immediate: true),
+              ),
+              GlassButton(
+                label: '撤销',
+                icon: Icons.undo_rounded,
+                compact: true,
+                onPressed: _undoList.isEmpty ? null : _undo,
+              ),
+              GlassButton(
+                label: '重做',
+                icon: Icons.redo_rounded,
+                compact: true,
+                onPressed: _redoList.isEmpty ? null : _redo,
+              ),
+              GlassButton(
+                label: '复制',
+                icon: Icons.copy_rounded,
+                compact: true,
+                onPressed: () {
+                  setState(() => _clipboardGrade = _grade);
+                  widget.state.showToast('已复制当前调色与胶片配方');
+                },
+              ),
+              GlassButton(
+                label: '粘贴',
+                icon: Icons.paste_rounded,
+                compact: true,
+                onPressed: _clipboardGrade == null
+                    ? null
+                    : () => _updateGrade(_clipboardGrade!, immediate: true),
+              ),
+              GlassButton(
+                label: '重置',
+                compact: true,
+                onPressed: g.isIdentity ? null : () => _updateGrade(const _ColorGradeState(), immediate: true),
+              ),
+              GlassButton(
+                label: '导出 .cube',
+                icon: Icons.gradient_rounded,
+                compact: true,
+                onPressed: _exportCubeLut,
+              ),
+              GlassButton(
+                label: _exporting ? '导出中…' : '导出成片',
+                icon: Icons.file_download_outlined,
+                primary: true,
+                compact: true,
+                onPressed: _exporting ? null : _exportCurrentPhoto,
+              ),
+              GlassButton(
+                label: '人像暗房',
+                icon: Icons.face_retouching_natural_rounded,
+                compact: true,
+                onPressed: _currentPath == null ? null : () => widget.onSendToPortrait([_currentPath!]),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                color: HaloColors.wellDark,
+                border: Border.all(color: HaloColors.hairline),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: _loadingPhoto
+                  ? Center(child: CircularProgressIndicator(color: HaloColors.tealBright))
+                  : (_gradedImg == null && _originalImg == null)
+                      ? Center(child: Text('等待渲染预览…', style: TextStyle(color: HaloColors.inkMuted)))
+                      : LayoutBuilder(
+                          builder: (_, constraints) {
+                            final orig = _originalImg ?? _gradedImg!;
+                            final eff = _gradedImg ?? _originalImg!;
+                            if (_viewMode == 'split' && !_holdBefore) {
+                              return GestureDetector(
+                                onHorizontalDragUpdate: (d) {
+                                  final frac = (d.localPosition.dx / constraints.maxWidth).clamp(0.05, 0.95);
+                                  setState(() => _splitPos = frac);
+                                },
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    RawImage(image: eff, fit: BoxFit.contain),
+                                    ClipRect(
+                                      clipper: _LeftSplitClipper(_splitPos),
+                                      child: RawImage(image: orig, fit: BoxFit.contain),
+                                    ),
+                                    Positioned(
+                                      left: constraints.maxWidth * _splitPos - 1,
+                                      top: 0,
+                                      bottom: 0,
+                                      child: Container(width: 2, color: HaloColors.tealBright),
+                                    ),
+                                    Positioned(
+                                      left: 10,
+                                      bottom: 10,
+                                      child: GlassBadge(label: '原图', color: HaloColors.inkSecondary),
+                                    ),
+                                    Positioned(
+                                      right: 10,
+                                      bottom: 10,
+                                      child: GlassBadge(label: '调色后', color: HaloColors.tealBright),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }
+                            return InteractiveViewer(
+                              maxScale: 5.0,
+                              child: Center(
+                                child: RawImage(
+                                  image: showOrig ? orig : eff,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              if (_rendering) ...[
+                SizedBox(
+                  width: 11,
+                  height: 11,
+                  child: CircularProgressIndicator(strokeWidth: 1.6, color: HaloColors.tealBright),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Text(
+                  _statusMsg ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: HaloColors.inkMuted),
+                ),
+              ),
+              if (g.filmLutTitle != null)
+                GlassBadge(label: '胶片 · ${g.filmLutTitle}', color: HaloColors.tealBright),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRightWorkbench() {
+    final g = _grade;
+    const tabs = [
+      (id: 'basic', label: '基础', icon: Icons.tune_rounded, tip: '曝光 · 对比 · 高光阴影 · 白平衡 · 饱和'),
+      (id: 'hsl', label: 'HSL', icon: Icons.color_lens_outlined, tip: '8 色相精准混色器（点色即调）'),
+      (id: 'grading', label: '分级', icon: Icons.tonality_rounded, tip: '阴影 / 中间调 / 高光三区色彩分级'),
+      (id: 'film', label: '胶片', icon: Icons.movie_filter_outlined, tip: '内置胶片 LUT 库 · 35mm 颗粒 · 漏光烧片'),
+      (id: 'ai', label: 'AI', icon: Icons.auto_awesome_rounded, tip: 'AI 色彩逆向 · 3 档方案 · 我的配方'),
+    ];
+    bool tabModified(String id) => switch (id) {
+          'basic' => g.isBasicModified,
+          'hsl' => g.isHslModified,
+          'grading' => g.isGradingModified,
+          'film' => g.isFilmModified,
+          'ai' => g.customRecipeOverride != null,
+          _ => false,
+        };
+
+    return Row(
+      children: [
+        Expanded(
+          child: LiquidGlassPanel(
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
+            interactive: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 常驻实时 RGB 直方图
+                Container(
+                  height: 74,
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    color: HaloColors.wellDark,
+                    border: Border.all(color: HaloColors.hairline),
+                  ),
+                  child: _histogram == null
+                      ? Center(
+                          child: Text('RGB 直方图', style: TextStyle(fontSize: 10.5, color: HaloColors.inkMuted)),
+                        )
+                      : CustomPaint(
+                          painter: _ColorHistogramPainter(_histogram!),
+                          size: Size.infinite,
+                        ),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: ListView(
+                    key: const ValueKey('color_grading_controls_list'),
+                    children: _buildActiveTabContent(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        // 统一风格：最右侧竖排图标分类栏
+        Container(
+          width: 54,
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            color: HaloColors.sidebar,
+            border: Border.all(color: HaloColors.hairline),
+          ),
+          child: Column(
+            children: [
+              for (final tab in tabs)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: Tooltip(
+                    message: tab.tip,
+                    child: InkWell(
+                      key: ValueKey('color_tab_${tab.id}'),
+                      borderRadius: BorderRadius.circular(9),
+                      onTap: () => setState(() => _activeTab = tab.id),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(9),
+                          color: _activeTab == tab.id ? HaloColors.tealSoftBg : Colors.transparent,
+                          border: Border.all(
+                            color: _activeTab == tab.id
+                                ? HaloColors.teal.withValues(alpha: 0.55)
+                                : Colors.transparent,
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          alignment: Alignment.center,
+                          children: [
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  tab.icon,
+                                  size: 18,
+                                  color: _activeTab == tab.id
+                                      ? HaloColors.tealBright
+                                      : HaloColors.inkSecondary,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  tab.label,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: _activeTab == tab.id ? FontWeight.w700 : FontWeight.w500,
+                                    color: _activeTab == tab.id ? HaloColors.tealBright : HaloColors.inkMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (tabModified(tab.id))
+                              Positioned(
+                                top: -1,
+                                right: 5,
+                                child: Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: HaloColors.tealBright,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _buildActiveTabContent() {
+    switch (_activeTab) {
+      case 'basic':
+        return _buildBasicTab();
+      case 'hsl':
+        return _buildHslTab();
+      case 'grading':
+        return _buildGradingTab();
+      case 'film':
+        return _buildFilmTab();
+      case 'ai':
+      default:
+        return _buildAiTab();
+    }
+  }
+
+  List<Widget> _buildBasicTab() {
+    final g = _grade;
+    return [
+      _sectionHeader('光影与白平衡', onReset: () {
+        _updateGrade(
+          g.copyWith(
+            exposure: 0,
+            contrast: 0,
+            highlights: 0,
+            shadows: 0,
+            whites: 0,
+            blacks: 0,
+            temperature: 0,
+            tint: 0,
+            saturation: 0,
+          ),
+          immediate: true,
+        );
+      }),
+      _slider('曝光 EV', g.exposure, -1.0, 1.0,
+          display: '${g.exposure >= 0 ? '+' : ''}${(g.exposure * 2.0).toStringAsFixed(2)}',
+          onChanged: (v) => _updateGrade(g.copyWith(exposure: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(exposure: v), immediate: true)),
+      _slider('对比度', g.contrast, -1.0, 1.0,
+          display: '${(g.contrast * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(contrast: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(contrast: v), immediate: true)),
+      _slider('高光', g.highlights, -1.0, 1.0,
+          display: '${(g.highlights * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(highlights: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(highlights: v), immediate: true)),
+      _slider('阴影', g.shadows, -1.0, 1.0,
+          display: '${(g.shadows * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(shadows: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(shadows: v), immediate: true)),
+      _slider('白色色阶', g.whites, -1.0, 1.0,
+          display: '${(g.whites * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(whites: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(whites: v), immediate: true)),
+      _slider('黑色色阶', g.blacks, -1.0, 1.0,
+          display: '${(g.blacks * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(blacks: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(blacks: v), immediate: true)),
+      Divider(height: 16, color: HaloColors.hairline),
+      _slider('色温（冷 ↔ 暖）', g.temperature, -1.0, 1.0,
+          display: '${(g.temperature * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(temperature: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(temperature: v), immediate: true)),
+      _slider('色调（绿 ↔ 品红）', g.tint, -1.0, 1.0,
+          display: '${(g.tint * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(tint: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(tint: v), immediate: true)),
+      _slider('饱和度', g.saturation, -1.0, 1.0,
+          display: '${(g.saturation * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(saturation: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(saturation: v), immediate: true)),
+    ];
+  }
+
+  List<Widget> _buildHslTab() {
+    final g = _grade;
+    const bandColors = [
+      Color(0xFFE5484D), // 红
+      Color(0xFFF76B15), // 橙
+      Color(0xFFF5D90A), // 黄
+      Color(0xFF46A758), // 绿
+      Color(0xFF12A594), // 青
+      Color(0xFF3E63DD), // 蓝
+      Color(0xFF8E4EC6), // 紫
+      Color(0xFFD6409F), // 品
+    ];
+    final idx = _selectedHslBand.clamp(0, 7);
+
+    List<double> withAt(List<double> list, int i, double v) {
+      final cp = List<double>.from(list);
+      cp[i] = v;
+      return cp;
+    }
+
+    return [
+      _sectionHeader('8 色相混色器 · ${hslBandLabels[idx]}', onReset: () {
+        _updateGrade(
+          g.copyWith(
+            hslHue: const [0, 0, 0, 0, 0, 0, 0, 0],
+            hslSat: const [0, 0, 0, 0, 0, 0, 0, 0],
+            hslLum: const [0, 0, 0, 0, 0, 0, 0, 0],
+          ),
+          immediate: true,
+        );
+      }),
+      const SizedBox(height: 6),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          for (var i = 0; i < 8; i++)
+            Tooltip(
+              message: hslBandLabels[i],
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => setState(() => _selectedHslBand = i),
+                child: Column(
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: bandColors[i],
+                        border: Border.all(
+                          color: idx == i ? Colors.white : Colors.transparent,
+                          width: 2.2,
+                        ),
+                        boxShadow: idx == i
+                            ? [BoxShadow(color: bandColors[i].withValues(alpha: 0.6), blurRadius: 7)]
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      hslBandLabels[i],
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: idx == i ? FontWeight.w700 : FontWeight.w400,
+                        color: idx == i ? HaloColors.ink : HaloColors.inkMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      _slider('色相 Hue', g.hslHue[idx], -1.0, 1.0,
+          display: '${(g.hslHue[idx] * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(hslHue: withAt(g.hslHue, idx, v)), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(hslHue: withAt(g.hslHue, idx, v)), immediate: true)),
+      _slider('饱和度 Saturation', g.hslSat[idx], -1.0, 1.0,
+          display: '${(g.hslSat[idx] * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(hslSat: withAt(g.hslSat, idx, v)), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(hslSat: withAt(g.hslSat, idx, v)), immediate: true)),
+      _slider('明度 Luminance', g.hslLum[idx], -1.0, 1.0,
+          display: '${(g.hslLum[idx] * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(hslLum: withAt(g.hslLum, idx, v)), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(hslLum: withAt(g.hslLum, idx, v)), immediate: true)),
+      const SizedBox(height: 6),
+      Align(
+        alignment: Alignment.centerRight,
+        child: TextButton(
+          onPressed: () => _updateGrade(
+            g.copyWith(
+              hslHue: withAt(g.hslHue, idx, 0),
+              hslSat: withAt(g.hslSat, idx, 0),
+              hslLum: withAt(g.hslLum, idx, 0),
+            ),
+            immediate: true,
+          ),
+          child: Text('重置「${hslBandLabels[idx]}」', style: TextStyle(fontSize: 11, color: HaloColors.tealBright)),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _buildGradingTab() {
+    final g = _grade;
+    final z = _selectedGradeZone.clamp(0, 2);
+    List<double> withAt(List<double> list, int i, double v) {
+      final cp = List<double>.from(list);
+      cp[i] = v;
+      return cp;
+    }
+
+    final previewColor = HSVColor.fromAHSV(1.0, g.gradingHue[z] % 360.0, g.gradingSat[z].clamp(0.0, 1.0), 0.92).toColor();
+
+    return [
+      _sectionHeader('三区色彩分级 (Color Grading)', onReset: () {
+        _updateGrade(
+          g.copyWith(
+            gradingHue: const [0, 0, 0],
+            gradingSat: const [0, 0, 0],
+            gradingLum: const [0, 0, 0],
+            gradingBalance: 0.0,
+          ),
+          immediate: true,
+        );
+      }),
+      const SizedBox(height: 6),
+      Row(
+        children: [
+          for (var i = 0; i < 3; i++)
+            Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(right: i < 2 ? 6 : 0),
+                child: GlassCapsule(
+                  label: gradingZoneLabels[i],
+                  selected: z == i,
+                  onTap: () => setState(() => _selectedGradeZone = i),
+                ),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      Row(
+        children: [
+          Container(
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: previewColor,
+              border: Border.all(color: HaloColors.hairlineStrong),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${gradingZoneLabels[z]}色轮 · ${g.gradingHue[z].round()}° · 浓度 ${(g.gradingSat[z] * 100).round()}%',
+            style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      _slider('色相角 (0°~360°)', g.gradingHue[z], 0.0, 360.0,
+          display: '${g.gradingHue[z].round()}°',
+          onChanged: (v) => _updateGrade(g.copyWith(gradingHue: withAt(g.gradingHue, z, v)), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(gradingHue: withAt(g.gradingHue, z, v)), immediate: true)),
+      _slider('染色强度 Saturation', g.gradingSat[z], 0.0, 1.0,
+          display: '${(g.gradingSat[z] * 100).round()}%',
+          onChanged: (v) => _updateGrade(g.copyWith(gradingSat: withAt(g.gradingSat, z, v)), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(gradingSat: withAt(g.gradingSat, z, v)), immediate: true)),
+      _slider('明度 Luminance', g.gradingLum[z], -1.0, 1.0,
+          display: '${(g.gradingLum[z] * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(gradingLum: withAt(g.gradingLum, z, v)), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(gradingLum: withAt(g.gradingLum, z, v)), immediate: true)),
+      Divider(height: 16, color: HaloColors.hairline),
+      _slider('阴影/高光平衡 Balance', g.gradingBalance, -1.0, 1.0,
+          display: '${(g.gradingBalance * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(gradingBalance: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(gradingBalance: v), immediate: true)),
+    ];
+  }
+
+  List<Widget> _buildFilmTab() {
+    final g = _grade;
+    final filtered = _filmLuts.where((item) {
+      if (_filmCategory != 'all' && !item.category.contains(_filmCategory)) return false;
+      if (_filmSearch.trim().isNotEmpty) {
+        final q = _filmSearch.trim().toLowerCase();
+        return item.title.toLowerCase().contains(q) || (item.subtitle?.toLowerCase().contains(q) ?? false);
+      }
+      return true;
+    }).toList();
+
+    const burnLabels = ['无', '轻漏光', '暖边烧片', '双边映画', '随机烧片'];
+
+    return [
+      _sectionHeader('胶片风格与质感', onReset: () {
+        _updateGrade(
+          g.copyWith(
+            filmLutId: null,
+            filmLutTitle: null,
+            filmLutAsset: null,
+            filmStrength: 0.75,
+            grainLevel: 0.0,
+            burnMode: 0,
+          ),
+          immediate: true,
+        );
+      }),
+      _slider('胶片 LUT 强度', g.filmStrength, 0.0, 1.0,
+          display: '${(g.filmStrength * 100).round()}%',
+          onChanged: (v) => _updateGrade(g.copyWith(filmStrength: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(filmStrength: v), immediate: true)),
+      _slider('35mm 胶片颗粒', g.grainLevel, 0.0, 1.0,
+          display: '${(g.grainLevel * 100).round()}%',
+          onChanged: (v) => _updateGrade(g.copyWith(grainLevel: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(grainLevel: v), immediate: true)),
+      const SizedBox(height: 4),
+      Text('电影漏光 / 烧片', style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary)),
+      const SizedBox(height: 5),
+      Wrap(
+        spacing: 5,
+        runSpacing: 5,
+        children: [
+          for (var i = 0; i < burnLabels.length; i++)
+            GlassCapsule(
+              label: burnLabels[i],
+              selected: g.burnMode == i,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              onTap: () => _updateGrade(g.copyWith(burnMode: i), immediate: true),
+            ),
+        ],
+      ),
+      Divider(height: 16, color: HaloColors.hairline),
+      TextField(
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: '搜索胶片卷（如 Kodak / Fuji / Portra / 黑白）…',
+          hintStyle: TextStyle(fontSize: 11, color: HaloColors.inkMuted),
+          prefixIcon: Icon(Icons.search_rounded, size: 15, color: HaloColors.inkMuted),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+        style: TextStyle(fontSize: 11.5, color: HaloColors.ink),
+        onChanged: (v) => setState(() => _filmSearch = v),
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 5,
+        runSpacing: 5,
+        children: [
+          for (final (cat, lbl) in const [
+            ('all', '全部'),
+            ('negative', '负片'),
+            ('film', '经典胶片'),
+            ('cinema', '电影'),
+            ('bw', '黑白'),
+          ])
+            GlassCapsule(
+              label: lbl,
+              selected: _filmCategory == cat,
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              onTap: () => setState(() => _filmCategory = cat),
+            ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 5,
+        runSpacing: 5,
+        children: [
+          GlassCapsule(
+            label: '原片无滤镜',
+            selected: g.filmLutAsset == null,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            onTap: () => _updateGrade(
+              g.copyWith(filmLutId: null, filmLutTitle: null, filmLutAsset: null),
+              immediate: true,
+            ),
+          ),
+          for (final item in filtered.take(40))
+            GlassCapsule(
+              label: item.title,
+              selected: g.filmLutId == item.id,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              onTap: () => _updateGrade(
+                g.copyWith(
+                  filmLutId: item.id,
+                  filmLutTitle: item.title,
+                  filmLutAsset: item.assetPath,
+                ),
+                immediate: true,
+              ),
+            ),
+        ],
+      ),
+    ];
+  }
+
+  List<Widget> _buildAiTab() {
+    return [
+      Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          color: HaloColors.tealSoftBg,
+          border: Border.all(color: HaloColors.teal.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 16, color: HaloColors.tealBright),
+                const SizedBox(width: 6),
+                Text('AI 色彩逆向工作台',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(
+              '导入任意喜欢的参考样片，自动提取 8 色相 + 三区色相角 + 5 分位曲线，生成 3 档专业方案并支持对话式微调，一键应用到当前照片。',
+              style: TextStyle(fontSize: 11, height: 1.45, color: HaloColors.inkSecondary),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: GlassButton(
+                label: '打开 AI 色彩逆向（3 档方案）',
+                icon: Icons.auto_awesome_rounded,
+                primary: true,
+                compact: true,
+                onPressed: _openAiColorReverse,
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      Text('我的色彩配方 (${_savedRecipes.length})',
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+      const SizedBox(height: 6),
+      if (_savedRecipes.isEmpty)
+        Text(
+          '暂无已保存配方。在 AI 色彩逆向中保存的配方会出现在这里，点击即可套用。',
+          style: TextStyle(fontSize: 11, color: HaloColors.inkMuted),
+        )
+      else
+        for (final r in _savedRecipes)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => _updateGrade(_grade.applyAiRecipe(r), immediate: true),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  color: HaloColors.surfaceSunken,
+                  border: Border.all(color: HaloColors.hairline),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.palette_rounded, size: 15, color: HaloColors.tealBright),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(r.name, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                          if (r.source.isNotEmpty)
+                            Text(r.source, style: TextStyle(fontSize: 10, color: HaloColors.inkMuted)),
+                        ],
+                      ),
+                    ),
+                    Text('套用', style: TextStyle(fontSize: 11, color: HaloColors.tealBright)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+    ];
+  }
+
+  Widget _sectionHeader(String title, {VoidCallback? onReset}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: [
+          Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+          const Spacer(),
+          if (onReset != null)
+            InkWell(
+              onTap: onReset,
+              child: Text('重置', style: TextStyle(fontSize: 11, color: HaloColors.tealBright)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _slider(
+    String label,
+    double value,
+    double min,
+    double max, {
+    required String display,
+    required ValueChanged<double> onChanged,
+    required ValueChanged<double> onEnd,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(label, style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary))),
+            Text(
+              display,
+              style: TextStyle(
+                fontSize: 11,
+                fontFamily: 'JetBrainsMono',
+                color: value.abs() > 1e-3 ? HaloColors.tealBright : HaloColors.inkMuted,
+              ),
+            ),
+          ],
+        ),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 2.5,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
+          ),
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            onChanged: onChanged,
+            onChangeEnd: onEnd,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _LeftSplitClipper extends CustomClipper<Rect> {
+  const _LeftSplitClipper(this.fraction);
+  final double fraction;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width * fraction, size.height);
+
+  @override
+  bool shouldReclip(covariant _LeftSplitClipper oldClipper) => oldClipper.fraction != fraction;
+}
+
+class _ColorHistogramPainter extends CustomPainter {
+  const _ColorHistogramPainter(this.hist);
+  final HistogramData hist;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final maxVal = math.max(
+      1,
+      [...hist.r, ...hist.g, ...hist.b].fold<int>(1, (a, b) => a > b ? a : b),
+    );
+    void drawChannel(List<int> bins, Color color) {
+      if (bins.isEmpty) return;
+      final path = Path()..moveTo(0, size.height);
+      final n = bins.length;
+      for (var i = 0; i < n; i++) {
+        final x = (i / (n - 1)) * size.width;
+        final y = size.height - (bins[i] / maxVal).clamp(0.0, 1.0) * size.height;
+        path.lineTo(x, y);
+      }
+      path
+        ..lineTo(size.width, size.height)
+        ..close();
+      canvas.drawPath(path, Paint()..color = color.withValues(alpha: 0.30));
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = color.withValues(alpha: 0.85)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0,
+      );
+    }
+
+    drawChannel(hist.r, const Color(0xFFFF5A67));
+    drawChannel(hist.g, const Color(0xFF34D399));
+    drawChannel(hist.b, const Color(0xFF4CA3FF));
+  }
+
+  @override
+  bool shouldRepaint(covariant _ColorHistogramPainter oldDelegate) => oldDelegate.hist != hist;
+}

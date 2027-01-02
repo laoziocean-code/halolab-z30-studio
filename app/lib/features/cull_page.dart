@@ -95,6 +95,7 @@ class _CullPageState extends State<CullPage> {
   bool _compareMode = false;
   bool _collapseBursts = true;
   bool _showInspector = true;
+  String _inspectorTab = 'summary'; // summary | ai | exif
   bool _permanentDelete = false;
   bool _scoringSingle = false;
   bool _loadingPreview = false;
@@ -1626,252 +1627,318 @@ class _CullPageState extends State<CullPage> {
     final ai = e.ai;
     final exifMap = e.exif?.toDisplayMap() ?? const <String, String>{};
     return Container(
-      width: 294,
+      width: 288,
       decoration: BoxDecoration(
         color: HaloColors.sidebar,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: HaloColors.hairline),
       ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Score Header
-            Row(
+      child: Column(
+        children: [
+          // 顶部紧凑 3 分页（总评 / AI 详情 / EXIF），告别长滚
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
+            child: Row(
               children: [
-                Text(
-                  e.analyzed ? e.finalScore.toStringAsFixed(1) : '--',
-                  style: TextStyle(
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 28,
-                    fontWeight: FontWeight.w700,
-                    color: HaloColors.tealBright,
-                    height: 1.0,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                if (e.analyzed)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: HaloColors.tealSoftBg,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: HaloColors.teal.withValues(alpha: 0.4)),
-                    ),
-                    child: Text(
-                      '${e.grade} 级',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: HaloColors.tealBright),
-                    ),
-                  ),
-                const Spacer(),
-                if (ai != null)
-                  GlassBadge(label: ai.category, color: HaloColors.inkSecondary),
-              ],
-            ),
-            const SizedBox(height: 12),
-
-            // 4 local metric tiles
-            GridView.count(
-              crossAxisCount: 2,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 6,
-              crossAxisSpacing: 6,
-              childAspectRatio: 2.35,
-              children: [
-                _MetricTile('清晰度', e.analyzed ? '${e.sharpness.round()}' : '--', e.isBlurry ? HaloColors.warn : null),
-                _MetricTile('NIMA 审美', e.nimaMean10 != null ? '${e.nimaMean10!.toStringAsFixed(2)}/10' : '待评', e.nimaScore100 != null && e.nimaScore100! >= 72 ? HaloColors.tealBright : null),
-                _MetricTile(
-                  '人脸/睁眼',
-                  e.faceCount > 0 ? '${(e.minOpenProb * 100).round()}%' : '无人脸',
-                  e.hasClosedEye ? HaloColors.danger : (e.faceCount > 0 ? HaloColors.ok : null),
-                ),
-                _MetricTile(
-                  '高光/暗部',
-                  e.analyzed ? '${e.highlightClipPct.toStringAsFixed(0)}% / ${e.shadowClipPct.toStringAsFixed(0)}%' : '--',
-                  e.isOverexposed || e.isUnderexposed ? HaloColors.warn : null,
-                ),
-              ],
-            ),
-
-            if (ai != null) ...[
-              Divider(height: 22, color: HaloColors.hairline),
-              const _InspectorLabel('8 维 AI 评分'),
-              const SizedBox(height: 6),
-              for (final d in kCullScoreDims)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 52,
-                        child: Text(d.label, style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
+                for (final (id, lbl) in const [
+                  ('summary', '总评'),
+                  ('ai', 'AI 详情'),
+                  ('exif', 'EXIF'),
+                ])
+                  Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(right: id == 'exif' ? 0 : 4),
+                      child: GlassCapsule(
+                        label: lbl,
+                        selected: _inspectorTab == id,
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        onTap: () => setState(() => _inspectorTab = id),
                       ),
-                      Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: LinearProgressIndicator(
-                            value: ((ai.scores[d.key] ?? 0) / 100.0).clamp(0.0, 1.0),
-                            minHeight: 5,
-                            backgroundColor: HaloColors.hairline,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: HaloColors.hairline),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_inspectorTab == 'summary') ...[
+                    // Score Header
+                    Row(
+                      children: [
+                        Text(
+                          e.analyzed ? e.finalScore.toStringAsFixed(1) : '--',
+                          style: TextStyle(
+                            fontFamily: 'JetBrainsMono',
+                            fontSize: 26,
+                            fontWeight: FontWeight.w700,
                             color: HaloColors.tealBright,
+                            height: 1.0,
                           ),
                         ),
-                      ),
-                      SizedBox(
-                        width: 28,
-                        child: Text(
-                          '${(ai.scores[d.key] ?? 0).round()}',
-                          textAlign: TextAlign.right,
-                          style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11, color: HaloColors.ink),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              if (ai.review.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                const _InspectorLabel('摄影师点评'),
-                const SizedBox(height: 4),
-                Text(ai.review, style: TextStyle(fontSize: 12, height: 1.55, color: HaloColors.ink)),
-              ],
-              if (ai.lrAdvice.hasContent) ...[
-                Divider(height: 22, color: HaloColors.hairline),
-                _InspectorLabel('修图建议${ai.lrAdvice.style.isNotEmpty ? ' · ${ai.lrAdvice.style}' : ''}'),
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: HaloColors.surfaceSunken,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: HaloColors.hairline),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final p in ai.lrAdvice.nonZeroParams)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(p.label, style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
-                              Text(p.value, style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.tealBright)),
-                            ],
-                          ),
-                        ),
-                      if (ai.lrAdvice.hsl.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text('HSL：${ai.lrAdvice.hsl}', style: TextStyle(fontSize: 11, color: HaloColors.inkMuted, height: 1.4)),
-                      ],
-                      if (ai.lrAdvice.explanation.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(ai.lrAdvice.explanation, style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary, height: 1.4)),
-                      ],
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: GlassButton(
-                              label: '复制 LR',
-                              icon: Icons.copy_rounded,
-                              compact: true,
-                              onPressed: () => _copyToClipboard(ai.lrAdvice.copyText, ' LR 参数'),
+                        const SizedBox(width: 8),
+                        if (e.analyzed)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: HaloColors.tealSoftBg,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: HaloColors.teal.withValues(alpha: 0.4)),
+                            ),
+                            child: Text(
+                              '${e.grade} 级',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: HaloColors.tealBright),
                             ),
                           ),
+                        const Spacer(),
+                        if (ai != null)
+                          GlassBadge(label: ai.category, color: HaloColors.inkSecondary),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    GridView.count(
+                      crossAxisCount: 2,
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      mainAxisSpacing: 6,
+                      crossAxisSpacing: 6,
+                      childAspectRatio: 2.35,
+                      children: [
+                        _MetricTile('清晰度', e.analyzed ? '${e.sharpness.round()}' : '--', e.isBlurry ? HaloColors.warn : null),
+                        _MetricTile('NIMA 审美', e.nimaMean10 != null ? '${e.nimaMean10!.toStringAsFixed(2)}/10' : '待评', e.nimaScore100 != null && e.nimaScore100! >= 72 ? HaloColors.tealBright : null),
+                        _MetricTile(
+                          '人脸/睁眼',
+                          e.faceCount > 0 ? '${(e.minOpenProb * 100).round()}%' : '无人脸',
+                          e.hasClosedEye ? HaloColors.danger : (e.faceCount > 0 ? HaloColors.ok : null),
+                        ),
+                        _MetricTile(
+                          '高光/暗部',
+                          e.analyzed ? '${e.highlightClipPct.toStringAsFixed(0)}% / ${e.shadowClipPct.toStringAsFixed(0)}%' : '--',
+                          e.isOverexposed || e.isUnderexposed ? HaloColors.warn : null,
+                        ),
+                      ],
+                    ),
+                    if (ai != null && ai.review.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      const _InspectorLabel('AI 速评'),
+                      const SizedBox(height: 4),
+                      Text(ai.review, style: TextStyle(fontSize: 11.5, height: 1.5, color: HaloColors.ink)),
+                    ],
+                    const SizedBox(height: 12),
+                    const _InspectorLabel('下一步暗房接力'),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: GlassButton(
+                            label: '送往色彩管理',
+                            icon: Icons.palette_outlined,
+                            compact: true,
+                            onPressed: () => widget.state.sendPhotosToFilmDevelop([e.path]),
+                          ),
+                        ),
+                        if (Platform.isWindows) ...[
                           const SizedBox(width: 6),
                           Expanded(
                             child: GlassButton(
-                              label: '模拟相机',
-                              icon: Icons.camera_rounded,
-                              primary: true,
+                              label: '送往人像暗房',
+                              icon: Icons.face_retouching_natural_outlined,
                               compact: true,
-                              onPressed: () {
-                                final recipe = ai.lrAdvice.toColorRecipe(photoName: e.name);
-                                widget.state.sendRecipeToColorStudio(recipe);
-                              },
+                              onPressed: () => widget.state.sendPhotosToPortraitDarkroom([e.path]),
                             ),
                           ),
                         ],
+                      ],
+                    ),
+                    if (ai == null) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: GlassButton(
+                          label: _scoringSingle ? '精评中…' : 'AI 深度精评此张',
+                          icon: Icons.auto_awesome_rounded,
+                          primary: true,
+                          compact: true,
+                          loading: _scoringSingle,
+                          onPressed: _scoringSingle ? null : () => _scoreSingleWithAi(e),
+                        ),
                       ),
                     ],
-                  ),
-                ),
-              ],
-              if (ai.portrait != null && ai.portrait!.hasContent) ...[
-                Divider(height: 22, color: HaloColors.hairline),
-                const _InspectorLabel('人像专项分析'),
-                const SizedBox(height: 4),
-                _KeyVal('表情', ai.portrait!.expression),
-                _KeyVal('眼神', ai.portrait!.eyes),
-                _KeyVal('姿势', ai.portrait!.pose),
-                _KeyVal('背景', ai.portrait!.background),
-                _KeyVal('肤色', ai.portrait!.skin),
-              ],
-              if (ai.publish.hasContent) ...[
-                Divider(height: 22, color: HaloColors.hairline),
-                _InspectorLabel('发布建议${ai.publish.bestPlatform.isNotEmpty ? ' · ${ai.publish.bestPlatform}' : ''}'),
-                const SizedBox(height: 4),
-                if (ai.publish.title.isNotEmpty)
-                  Text(ai.publish.title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                if (ai.publish.description.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(ai.publish.description, style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary, height: 1.45)),
-                ],
-                if (ai.publish.tags.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(ai.publish.tags.map((t) => '#$t').join(' '), style: TextStyle(fontSize: 11, color: HaloColors.tealBright)),
-                ],
-                const SizedBox(height: 6),
-                GlassButton(
-                  label: '复制发布文案',
-                  icon: Icons.copy_all_rounded,
-                  compact: true,
-                  onPressed: () => _copyToClipboard(ai.publish.copyText, '发布文案'),
-                ),
-              ],
-            ] else ...[
-              Divider(height: 22, color: HaloColors.hairline),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: HaloColors.surfaceSunken,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: HaloColors.hairline),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '尚未运行第 4 层 AI 深度评片。点击下方按钮即可单独精评这张照片，解锁 8 维评分、点评、LR 参数与模拟相机联动。',
-                      style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted, height: 1.45),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: GlassButton(
-                        label: _scoringSingle ? '精评中…' : 'AI 精评此张',
-                        icon: Icons.auto_awesome_rounded,
-                        primary: true,
-                        compact: true,
-                        loading: _scoringSingle,
-                        onPressed: _scoringSingle ? null : () => _scoreSingleWithAi(e),
+                  ] else if (_inspectorTab == 'ai') ...[
+                    if (ai != null) ...[
+                      const _InspectorLabel('8 维 AI 评分'),
+                      const SizedBox(height: 6),
+                      for (final d in kCullScoreDims)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 5),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 52,
+                                child: Text(d.label, style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
+                              ),
+                              Expanded(
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: LinearProgressIndicator(
+                                    value: ((ai.scores[d.key] ?? 0) / 100.0).clamp(0.0, 1.0),
+                                    minHeight: 5,
+                                    backgroundColor: HaloColors.hairline,
+                                    color: HaloColors.tealBright,
+                                  ),
+                                ),
+                              ),
+                              SizedBox(
+                                width: 28,
+                                child: Text(
+                                  '${(ai.scores[d.key] ?? 0).round()}',
+                                  textAlign: TextAlign.right,
+                                  style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11, color: HaloColors.ink),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (ai.lrAdvice.hasContent) ...[
+                        Divider(height: 18, color: HaloColors.hairline),
+                        _InspectorLabel('修图建议${ai.lrAdvice.style.isNotEmpty ? ' · ${ai.lrAdvice.style}' : ''}'),
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: HaloColors.surfaceSunken,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: HaloColors.hairline),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final p in ai.lrAdvice.nonZeroParams)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 2),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(p.label, style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
+                                      Text(p.value, style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.tealBright)),
+                                    ],
+                                  ),
+                                ),
+                              if (ai.lrAdvice.hsl.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text('HSL：${ai.lrAdvice.hsl}', style: TextStyle(fontSize: 11, color: HaloColors.inkMuted, height: 1.4)),
+                              ],
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: GlassButton(
+                                      label: '复制 LR',
+                                      icon: Icons.copy_rounded,
+                                      compact: true,
+                                      onPressed: () => _copyToClipboard(ai.lrAdvice.copyText, ' LR 参数'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: GlassButton(
+                                      label: '模拟相机',
+                                      icon: Icons.camera_rounded,
+                                      primary: true,
+                                      compact: true,
+                                      onPressed: () {
+                                        final recipe = ai.lrAdvice.toColorRecipe(photoName: e.name);
+                                        widget.state.sendRecipeToColorStudio(recipe);
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (ai.portrait != null && ai.portrait!.hasContent) ...[
+                        Divider(height: 18, color: HaloColors.hairline),
+                        const _InspectorLabel('人像专项分析'),
+                        const SizedBox(height: 4),
+                        _KeyVal('表情', ai.portrait!.expression),
+                        _KeyVal('眼神', ai.portrait!.eyes),
+                        _KeyVal('姿势', ai.portrait!.pose),
+                        _KeyVal('背景', ai.portrait!.background),
+                        _KeyVal('肤色', ai.portrait!.skin),
+                      ],
+                      if (ai.publish.hasContent) ...[
+                        Divider(height: 18, color: HaloColors.hairline),
+                        _InspectorLabel('发布建议${ai.publish.bestPlatform.isNotEmpty ? ' · ${ai.publish.bestPlatform}' : ''}'),
+                        const SizedBox(height: 4),
+                        if (ai.publish.title.isNotEmpty)
+                          Text(ai.publish.title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                        if (ai.publish.description.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(ai.publish.description, style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary, height: 1.45)),
+                        ],
+                        if (ai.publish.tags.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(ai.publish.tags.map((t) => '#$t').join(' '), style: TextStyle(fontSize: 11, color: HaloColors.tealBright)),
+                        ],
+                        const SizedBox(height: 6),
+                        GlassButton(
+                          label: '复制发布文案',
+                          icon: Icons.copy_all_rounded,
+                          compact: true,
+                          onPressed: () => _copyToClipboard(ai.publish.copyText, '发布文案'),
+                        ),
+                      ],
+                    ] else ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: HaloColors.surfaceSunken,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: HaloColors.hairline),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '尚未运行 AI 深度评片。点击下方按钮单独精评当前照片，解锁 8 维评分、LR 建议与发布文案。',
+                              style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted, height: 1.45),
+                            ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: GlassButton(
+                                label: _scoringSingle ? '精评中…' : 'AI 精评此张',
+                                icon: Icons.auto_awesome_rounded,
+                                primary: true,
+                                compact: true,
+                                loading: _scoringSingle,
+                                onPressed: _scoringSingle ? null : () => _scoreSingleWithAi(e),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
+                  ] else ...[
+                    if (exifMap.isEmpty)
+                      Text('该照片未检出 EXIF 参数', style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted))
+                    else ...[
+                      const _InspectorLabel('EXIF 与对焦信息'),
+                      const SizedBox(height: 4),
+                      for (final entry in exifMap.entries) _KeyVal(entry.key, entry.value),
+                    ],
                   ],
-                ),
+                ],
               ),
-            ],
-
-            if (exifMap.isNotEmpty) ...[
-              Divider(height: 22, color: HaloColors.hairline),
-              const _InspectorLabel('EXIF 与对焦信息'),
-              const SizedBox(height: 4),
-              for (final entry in exifMap.entries) _KeyVal(entry.key, entry.value),
-            ],
-          ],
-        ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1893,17 +1960,24 @@ class _CullPageState extends State<CullPage> {
       autofocus: true,
       onKeyEvent: _onKey,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 18, 12, 14),
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            StaggerReveal(
-              index: 0,
-              child: HaloPageHeader(
-                eyebrow: 'DARKROOM · 4-STAGE AI CULL',
-                title: '暗房筛图',
-                subtitle: _status,
-                trailing: Wrap(
+            Row(
+              children: [
+                Text('暗房筛图', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: HaloColors.ink)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _status,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
@@ -1922,20 +1996,8 @@ class _CullPageState extends State<CullPage> {
                               : _runFullPipeline),
                     ),
                     GlassButton(
-                      label: 'HTML 报告',
-                      icon: Icons.article_outlined,
-                      compact: true,
-                      onPressed: _entries.isEmpty ? null : _exportHtmlReport,
-                    ),
-                    GlassButton(
-                      label: '归档导出',
-                      icon: Icons.drive_file_move_outlined,
-                      compact: true,
-                      onPressed: _entries.isEmpty ? null : _exportArchive,
-                    ),
-                    GlassButton(
-                      label: '胶片冲印',
-                      icon: Icons.filter_vintage_outlined,
+                      label: '色彩管理',
+                      icon: Icons.palette_outlined,
                       compact: true,
                       onPressed: _entries.isEmpty
                           ? null
@@ -1968,14 +2030,23 @@ class _CullPageState extends State<CullPage> {
                                 widget.state.sendPhotosToPortraitDarkroom(targets);
                               },
                       ),
+                    GlassCapsule(
+                      label: _showInspector ? '收起详评' : '展开详评',
+                      icon: Icons.info_outline_rounded,
+                      selected: _showInspector,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      onTap: () => setState(() => _showInspector = !_showInspector),
+                    ),
                     PopupMenuButton<String>(
-                      tooltip: '更多操作',
+                      tooltip: '报告 / 归档 / 更多操作',
                       color: HaloColors.popupBg,
                       onSelected: (v) {
-                        if (v == 'compare' && list.length >= 2) {
+                        if (v == 'html') {
+                          _exportHtmlReport();
+                        } else if (v == 'archive') {
+                          _exportArchive();
+                        } else if (v == 'compare' && list.length >= 2) {
                           setState(() => _compareMode = !_compareMode);
-                        } else if (v == 'inspector') {
-                          setState(() => _showInspector = !_showInspector);
                         } else if (v == 'xmp') {
                           _exportXmp();
                         } else if (v == 'clean') {
@@ -1986,13 +2057,19 @@ class _CullPageState extends State<CullPage> {
                       },
                       itemBuilder: (_) => [
                         PopupMenuItem(
+                          value: 'html',
+                          enabled: _entries.isNotEmpty,
+                          child: const Text('导出交互式 HTML 报告', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        PopupMenuItem(
+                          value: 'archive',
+                          enabled: _entries.isNotEmpty,
+                          child: const Text('一键归档导出精选照片', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        PopupMenuItem(
                           value: 'compare',
                           enabled: list.length >= 2,
                           child: Text(_compareMode ? '切回单图预览 (C)' : '双图并排对比 (C)', style: const TextStyle(fontSize: 12.5)),
-                        ),
-                        PopupMenuItem(
-                          value: 'inspector',
-                          child: Text(_showInspector ? '收起评片详情栏' : '展开评片详情栏', style: const TextStyle(fontSize: 12.5)),
                         ),
                         PopupMenuItem(
                           value: 'xmp',
@@ -2022,9 +2099,9 @@ class _CullPageState extends State<CullPage> {
                     ),
                   ],
                 ),
-              ),
+              ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             _buildQuickParamsBar(),
             if (_analyzing) _buildPipelineBar(),
             Expanded(

@@ -73,6 +73,8 @@ struct RealSession {
     params: Value,
     masks: BTreeMap<String, Vec<Stroke>>,
     rgb16: Arc<Rgb16Image>,
+    rotation_quarter: u8,
+    rotated_rgb16: Option<Arc<Rgb16Image>>,
     repair_layers: Vec<heal::RepairLayerSpec>,
     repaired_rgb16: Option<Arc<Rgb16Image>>,
     repair_footprint: Option<Vec<u8>>,
@@ -80,6 +82,44 @@ struct RealSession {
     preview_base16: Option<Arc<Rgb16Image>>,
     det: Option<Detection>,
     det_matting: String,
+}
+
+impl RealSession {
+    fn effective_rgb16(&mut self) -> Arc<Rgb16Image> {
+        let q = self.rotation_quarter % 4;
+        if q == 0 {
+            return self.rgb16.clone();
+        }
+        if let Some(r) = &self.rotated_rgb16 {
+            return r.clone();
+        }
+        let rot = Arc::new(rotate_quarter_rgb16(self.rgb16.as_ref(), q));
+        self.rotated_rgb16 = Some(rot.clone());
+        rot
+    }
+
+    fn effective_sha(&self) -> String {
+        let q = self.rotation_quarter % 4;
+        if q == 0 {
+            self.sha256.clone()
+        } else {
+            format!("{}_r{q}", self.sha256)
+        }
+    }
+}
+
+fn rotation_quarter_of(params: &Value) -> u8 {
+    let raw = params.get("rotationQuarter").and_then(Value::as_i64).unwrap_or(0);
+    raw.rem_euclid(4) as u8
+}
+
+fn rotate_quarter_rgb16(img: &Rgb16Image, quarter: u8) -> Rgb16Image {
+    match quarter % 4 {
+        1 => image::imageops::rotate90(img),
+        2 => image::imageops::rotate180(img),
+        3 => image::imageops::rotate270(img),
+        _ => img.clone(),
+    }
 }
 
 struct RealState {
@@ -587,6 +627,7 @@ impl RealPortraitEngine {
 
         let active_sessions = {
             let mut st = self.state.lock().unwrap();
+            let init_rot = rotation_quarter_of(&initial_params);
             let cache_dir = st.cache_dir.clone();
             fs::create_dir_all(&cache_dir).ok();
             st.sessions.insert(session_id.to_string(), RealSession {
@@ -596,10 +637,12 @@ impl RealPortraitEngine {
                 params: initial_params,
                 masks,
                 rgb16: rgb16.clone(),
+                rotation_quarter: init_rot,
+                rotated_rgb16: None,
                 repair_layers,
                 repaired_rgb16: None,
                 repair_footprint: None,
-                preview_base,
+                preview_base: if init_rot == 0 { preview_base } else { None },
                 preview_base16: None,
                 det: None,
                 det_matting: String::new(),
@@ -628,8 +671,19 @@ impl RealPortraitEngine {
             return Err(EngineError::new(ErrorCode::Superseded, format!("Revision {revision} is older than current {}", session.revision)));
         }
         let prev_matting = retouch::matting_mode(&session.params).to_string();
+        let prev_rot = session.rotation_quarter;
         merge_json(&mut session.params, &patch);
-        if retouch::matting_mode(&session.params) != prev_matting {
+        let next_rot = rotation_quarter_of(&session.params);
+        if next_rot != prev_rot {
+            session.rotation_quarter = next_rot;
+            session.rotated_rgb16 = None;
+            session.repaired_rgb16 = None;
+            session.repair_footprint = None;
+            session.preview_base = None;
+            session.preview_base16 = None;
+            session.det = None;
+            session.det_matting.clear();
+        } else if retouch::matting_mode(&session.params) != prev_matting {
             session.det = None;
             session.det_matting.clear();
         }
@@ -697,9 +751,11 @@ impl RealPortraitEngine {
 
     fn snapshot_session(&self, session_id: &str) -> Result<SessionSnapshot, EngineError> {
         let (source_path, revision, params, masks, orig, cached, layers, device) = {
-            let st = self.state.lock().unwrap();
-            let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
-            (s.source_path.clone(), s.revision, s.params.clone(), s.masks.clone(), s.rgb16.clone(), s.repaired_rgb16.clone(), s.repair_layers.clone(), st.active_device.clone())
+            let mut st = self.state.lock().unwrap();
+            let device = st.active_device.clone();
+            let s = st.sessions.get_mut(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
+            let orig = s.effective_rgb16();
+            (s.source_path.clone(), s.revision, s.params.clone(), s.masks.clone(), orig, s.repaired_rgb16.clone(), s.repair_layers.clone(), device)
         };
         let repaired = if layers.is_empty() {
             orig.clone()
@@ -727,9 +783,12 @@ impl RealPortraitEngine {
         let mask_target = if tool == "patch" { "patch" } else { "heal" };
 
         let (orig, cur_repaired, cur_footprint, mut layers, mut mask_strokes, models_dir, device, old_revision) = {
-            let st = self.state.lock().unwrap();
-            let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
-            (s.rgb16.clone(), s.repaired_rgb16.clone(), s.repair_footprint.clone(), s.repair_layers.clone(), s.masks.get(mask_target).cloned().unwrap_or_default(), st.models_dir.clone(), st.active_device.clone(), s.revision)
+            let mut st = self.state.lock().unwrap();
+            let models_dir = st.models_dir.clone();
+            let device = st.active_device.clone();
+            let s = st.sessions.get_mut(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
+            let orig = s.effective_rgb16();
+            (orig, s.repaired_rgb16.clone(), s.repair_footprint.clone(), s.repair_layers.clone(), s.masks.get(mask_target).cloned().unwrap_or_default(), models_dir, device, s.revision)
         };
         self.lama.set_models_dir(models_dir);
         let mut new_layer_only: Option<heal::RepairLayerSpec> = None;
@@ -853,9 +912,15 @@ impl RealPortraitEngine {
     fn ensure_detection(&self, session_id: &str, job_id: Option<&str>, flag: &Arc<AtomicBool>) -> Result<Detection, EngineError> {
         let _detect_guard = self.detect_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (rgb16, sha, cache_dir, models_dir, bundle, active_device, params) = {
-            let st = self.state.lock().unwrap();
-            let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
-            (s.rgb16.clone(), s.sha256.clone(), st.cache_dir.clone(), st.models_dir.clone(), st.bundle.clone(), st.active_device.clone(), s.params.clone())
+            let mut st = self.state.lock().unwrap();
+            let cache_dir = st.cache_dir.clone();
+            let models_dir = st.models_dir.clone();
+            let bundle = st.bundle.clone();
+            let active_device = st.active_device.clone();
+            let s = st.sessions.get_mut(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
+            let rgb16 = s.effective_rgb16();
+            let sha = s.effective_sha();
+            (rgb16, sha, cache_dir, models_dir, bundle, active_device, s.params.clone())
         };
         let requested_matting = retouch::matting_mode(&params).to_string();
         let requested_biref = requested_matting != "selfie_only";
@@ -1556,7 +1621,7 @@ mod tests {
             st.initialized = true;
             st.sessions.insert("s1".into(), RealSession {
                 source_path: src_str, sha256: "testsha".into(), revision: 3,
-                params: Value::object(), masks: BTreeMap::new(), rgb16: Arc::new(image::DynamicImage::ImageRgb8(rgb).into_rgb16()), repair_layers: Vec::new(), repaired_rgb16: None, repair_footprint: None, preview_base: None, preview_base16: None, det: Some(fake_det()), det_matting: "birefnet".into(),
+                params: Value::object(), masks: BTreeMap::new(), rgb16: Arc::new(image::DynamicImage::ImageRgb8(rgb).into_rgb16()), rotation_quarter: 0, rotated_rgb16: None, repair_layers: Vec::new(), repaired_rgb16: None, repair_footprint: None, preview_base: None, preview_base16: None, det: Some(fake_det()), det_matting: "birefnet".into(),
             });
         }
         (engine, dir, src)

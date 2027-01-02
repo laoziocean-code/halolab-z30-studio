@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../../core/ai_color_service.dart';
 import 'portrait_models.dart';
@@ -251,16 +252,22 @@ class PortraitAiService {
   static Future<PortraitAiAdvice> analyzePortrait({
     required AiColorConfig config,
     required String imagePath,
+    Uint8List? predecodedImageBytes,
     required int faceCount,
     int? imageWidth,
     int? imageHeight,
     String userIntent = '',
   }) async {
-    final file = File(imagePath);
-    if (!await file.exists()) {
-      throw StateError('无法读取照片文件：$imagePath');
+    late final Uint8List bytes;
+    if (predecodedImageBytes != null && predecodedImageBytes.isNotEmpty) {
+      bytes = predecodedImageBytes;
+    } else {
+      final file = File(imagePath);
+      if (!await file.exists()) {
+        throw StateError('无法读取照片文件：$imagePath');
+      }
+      bytes = await file.readAsBytes();
     }
-    final bytes = await file.readAsBytes();
     final toneSummary = await AiColorService.extractToneSummary(bytes);
 
     final buf = StringBuffer()
