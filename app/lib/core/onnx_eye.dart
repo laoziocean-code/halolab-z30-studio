@@ -4,8 +4,13 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
-typedef _InitNative = ffi.Int32 Function(ffi.Pointer<Utf16>, ffi.Pointer<Utf16>);
-typedef _InitDart = int Function(ffi.Pointer<Utf16>, ffi.Pointer<Utf16>);
+import 'studio_platform.dart';
+
+typedef _InitUtf16Native = ffi.Int32 Function(ffi.Pointer<Utf16>, ffi.Pointer<Utf16>);
+typedef _InitUtf16Dart = int Function(ffi.Pointer<Utf16>, ffi.Pointer<Utf16>);
+
+typedef _InitUtf8Native = ffi.Int32 Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>);
+typedef _InitUtf8Dart = int Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>);
 
 typedef _AnalyzeNative = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
@@ -26,8 +31,11 @@ typedef _AnalyzeDart = int Function(
   int,
 );
 
-typedef _InitAestheticNative = ffi.Int32 Function(ffi.Pointer<Utf16>);
-typedef _InitAestheticDart = int Function(ffi.Pointer<Utf16>);
+typedef _InitAestheticUtf16Native = ffi.Int32 Function(ffi.Pointer<Utf16>);
+typedef _InitAestheticUtf16Dart = int Function(ffi.Pointer<Utf16>);
+
+typedef _InitAestheticUtf8Native = ffi.Int32 Function(ffi.Pointer<Utf8>);
+typedef _InitAestheticUtf8Dart = int Function(ffi.Pointer<Utf8>);
 
 typedef _ScoreAestheticNative = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
@@ -91,19 +99,26 @@ class Z30OnnxEyeBridge {
   static Z30OnnxEyeBridge? tryLoadAndInit() {
     if (_attempted) return _instance;
     _attempted = true;
-    if (!Platform.isWindows) {
-      statusText = '当前平台暂未绑定 ONNX DLL（已启用纯 Rust 清晰度/去重）';
+    if (!StudioPlatform.supportsLocalOnnx) {
+      statusText = '当前平台暂未绑定本地 ONNX 桥接（已启用纯 Rust 清晰度/去重）';
       return null;
     }
 
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final sep = Platform.pathSeparator;
+    final bridgeLibName = StudioPlatform.onnxBridgeLibraryName;
+    final ortLibName = StudioPlatform.onnxRuntimeLibraryName;
+    final macFrameworks = StudioPlatform.macOsBundleFrameworksDir;
+    final macResources = StudioPlatform.macOsBundleResourcesDir;
+
     final dllCandidates = [
-      '$exeDir${sep}z30_onnx_eye.dll',
-      'native${sep}build${sep}z30_onnx_eye.dll',
-      '..${sep}native${sep}build${sep}z30_onnx_eye.dll',
+      if (macFrameworks != null) '$macFrameworks$sep$bridgeLibName',
+      '$exeDir$sep$bridgeLibName',
+      'native${sep}build$sep$bridgeLibName',
+      '..${sep}native${sep}build$sep$bridgeLibName',
     ];
     final modelRoots = [
+      if (macResources != null) '$macResources${sep}models',
       '$exeDir${sep}models',
       'models',
       '..${sep}models',
@@ -138,8 +153,8 @@ class Z30OnnxEyeBridge {
     }
 
     try {
-      // Preload bundled onnxruntime.dll alongside z30_onnx_eye.dll to avoid System32 version conflicts
-      final ortPath = '${File(dllPath).parent.path}${sep}onnxruntime.dll';
+      // Preload bundled onnxruntime library alongside z30_onnx_eye to avoid system conflicts
+      final ortPath = '${File(dllPath).parent.path}$sep$ortLibName';
       if (File(ortPath).existsSync()) {
         ffi.DynamicLibrary.open(ortPath);
       }
@@ -150,34 +165,60 @@ class Z30OnnxEyeBridge {
 
       if (yunetPath != null && ocecPath != null) {
         try {
-          final initFn = lib.lookupFunction<_InitNative, _InitDart>('z30_onnx_init');
           final fn = lib.lookupFunction<_AnalyzeNative, _AnalyzeDart>('z30_onnx_analyze_rgba');
-          final yPtr = yunetPath.toNativeUtf16();
-          final oPtr = ocecPath.toNativeUtf16();
-          try {
-            if (initFn(yPtr, oPtr) == 1) {
-              analyzeFn = fn;
-              parts.add('YuNet + OCEC-S 闭眼');
+          final int initRc;
+          if (Platform.isWindows) {
+            final initFn = lib.lookupFunction<_InitUtf16Native, _InitUtf16Dart>('z30_onnx_init');
+            final yPtr = yunetPath.toNativeUtf16();
+            final oPtr = ocecPath.toNativeUtf16();
+            try {
+              initRc = initFn(yPtr, oPtr);
+            } finally {
+              calloc.free(yPtr);
+              calloc.free(oPtr);
             }
-          } finally {
-            calloc.free(yPtr);
-            calloc.free(oPtr);
+          } else {
+            final initFn = lib.lookupFunction<_InitUtf8Native, _InitUtf8Dart>('z30_onnx_init');
+            final yPtr = yunetPath.toNativeUtf8();
+            final oPtr = ocecPath.toNativeUtf8();
+            try {
+              initRc = initFn(yPtr, oPtr);
+            } finally {
+              calloc.free(yPtr);
+              calloc.free(oPtr);
+            }
+          }
+          if (initRc == 1) {
+            analyzeFn = fn;
+            parts.add('YuNet + OCEC-S 闭眼');
           }
         } catch (_) {}
       }
 
       if (nimaPath != null) {
         try {
-          final initNima = lib.lookupFunction<_InitAestheticNative, _InitAestheticDart>('z30_onnx_init_aesthetic');
           final scoreNima = lib.lookupFunction<_ScoreAestheticNative, _ScoreAestheticDart>('z30_onnx_score_aesthetic_rgba');
-          final nPtr = nimaPath.toNativeUtf16();
-          try {
-            if (initNima(nPtr) == 1) {
-              aestheticFn = scoreNima;
-              parts.add('NIMA 离线审美');
+          final int initRc;
+          if (Platform.isWindows) {
+            final initNima = lib.lookupFunction<_InitAestheticUtf16Native, _InitAestheticUtf16Dart>('z30_onnx_init_aesthetic');
+            final nPtr = nimaPath.toNativeUtf16();
+            try {
+              initRc = initNima(nPtr);
+            } finally {
+              calloc.free(nPtr);
             }
-          } finally {
-            calloc.free(nPtr);
+          } else {
+            final initNima = lib.lookupFunction<_InitAestheticUtf8Native, _InitAestheticUtf8Dart>('z30_onnx_init_aesthetic');
+            final nPtr = nimaPath.toNativeUtf8();
+            try {
+              initRc = initNima(nPtr);
+            } finally {
+              calloc.free(nPtr);
+            }
+          }
+          if (initRc == 1) {
+            aestheticFn = scoreNima;
+            parts.add('NIMA 离线审美');
           }
         } catch (_) {}
       }

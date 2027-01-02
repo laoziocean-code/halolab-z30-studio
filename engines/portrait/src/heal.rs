@@ -90,15 +90,17 @@ impl LamaEngine {
     ) -> Result<(Vec<f32>, String, u64, u64, bool), String> {
         let force_cpu = std::env::var("HALOLAB_PORTRAIT_REMOVE_CPU").map(|v| v == "1").unwrap_or(false)
             || self.force_cpu.load(std::sync::atomic::Ordering::SeqCst);
-        let force_lama_dml = std::env::var("HALOLAB_PORTRAIT_FORCE_LAMA_DML").map(|v| v == "1").unwrap_or(false);
-        let want = if force_cpu || prefer_device == "cpu" || !force_lama_dml { "cpu" } else { "directml" };
+        let force_lama_gpu = std::env::var("HALOLAB_PORTRAIT_FORCE_LAMA_DML").map(|v| v == "1").unwrap_or(false)
+            || std::env::var("HALOLAB_PORTRAIT_FORCE_LAMA_GPU").map(|v| v == "1").unwrap_or(false);
+        let gpu_dev = if cfg!(target_os = "macos") { "coreml" } else { "directml" };
+        let want = if force_cpu || prefer_device == "cpu" || !force_lama_gpu { "cpu" } else { gpu_dev };
         let mut fell_back = false;
         {
             let mut slot = self.inner.lock().unwrap();
             if let Some(c) = slot.as_ref() {
-                let cached_dev = if c.device == "directml" { "directml" } else { "cpu" };
-                // A cached CPU session can always serve (especially after DirectML fallback);
-                // a cached DirectML session serves unless CPU is explicitly requested.
+                let cached_dev = if c.device == "directml" || c.device == "coreml" { gpu_dev } else { "cpu" };
+                // A cached CPU session can always serve (especially after GPU fallback);
+                // a cached GPU session serves unless CPU is explicitly requested.
                 let compatible = cached_dev == "cpu" || cached_dev == want;
                 if compatible {
                     let t0 = Instant::now();
@@ -119,10 +121,10 @@ impl LamaEngine {
             *slot = None;
             let mut cached = match self.open_model(want) {
                 Ok(c) => c,
-                Err(e) if want == "directml" => {
+                Err(e) if want != "cpu" => {
                     fell_back = true;
                     self.force_cpu.store(true, std::sync::atomic::Ordering::SeqCst);
-                    self.open_model("cpu").map_err(|ce| format!("LaMa open failed on directml ({e}) and cpu ({ce})"))?
+                    self.open_model("cpu").map_err(|ce| format!("LaMa open failed on {want} ({e}) and cpu ({ce})"))?
                 }
                 Err(e) => return Err(e),
             };
@@ -137,8 +139,8 @@ impl LamaEngine {
                     *slot = Some(cached);
                     return Ok((data, dev, load_ms, infer_ms, fell_back));
                 }
-                _ if want == "directml" => {
-                    // GPU OOM or DirectML kernel failure -> reopen on CPU and retry once.
+                _ if want != "cpu" => {
+                    // GPU OOM or kernel failure -> reopen on CPU and retry once.
                     fell_back = true;
                     self.force_cpu.store(true, std::sync::atomic::Ordering::SeqCst);
                     drop(slot);

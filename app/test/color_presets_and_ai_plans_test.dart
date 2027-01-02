@@ -1,7 +1,9 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:halolab_z30_studio/core/ai_color_recipe.dart';
 import 'package:halolab_z30_studio/features/color_grading_presets.dart';
+import 'package:halolab_z30_studio/features/color_grading_state.dart';
 import 'package:halolab_z30_studio/features/portrait/portrait_ai_service.dart';
 import 'package:halolab_z30_studio/features/portrait/portrait_models.dart';
 
@@ -110,13 +112,98 @@ void main() {
     expect(restored.liquifyStrokes.first.radius, closeTo(0.08, 1e-6));
   });
 
-  test('kBuiltInLrPresets provides 10 unique presets with 3 swatches each', () {
-    expect(kBuiltInLrPresets.length, 10);
-    expect(kBuiltInLrPresets.map((p) => p.id).toSet().length, 10);
+  test('kBuiltInLrPresets provides 40 unique categorized presets with descriptions, scaling and JSON round-trip', () {
+    expect(kBuiltInLrPresets.length, 40);
+    expect(kBuiltInLrPresets.map((p) => p.id).toSet().length, 40);
+    final validCats = kLrPresetCategories.toSet();
     for (final p in kBuiltInLrPresets) {
       expect(p.name.isNotEmpty, isTrue);
+      expect(p.tagline.isNotEmpty, isTrue);
+      expect(p.toneStyle.isNotEmpty, isTrue);
+      expect(p.lightTip.isNotEmpty, isTrue);
+      expect(p.scenes.isNotEmpty, isTrue);
       expect(p.swatches.length, 3);
+      expect(validCats.contains(p.category), isTrue);
+      final half = p.scaled(0.5);
+      expect(half.exposure, closeTo(p.exposure * 0.5, 1e-6));
+      final restored = LrColorPreset.fromJson(p.toJson());
+      expect(restored.id, p.id);
+      expect(restored.name, p.name);
+      expect(restored.category, p.category);
     }
+    expect(kBuiltInLrPresets.any((p) => p.category == '富士'), isTrue);
+    expect(kBuiltInLrPresets.any((p) => p.category == '莫兰迪'), isTrue);
+    expect(kBuiltInLrPresets.any((p) => p.category == '电影'), isTrue);
+  });
+
+  test('estimateAutoTone + applyLrBasicToneRgba lifts backlit portrait while keeping black coat deep and window intact', () {
+    const w = 64;
+    const h = 48;
+    final backlit = Uint8List(w * h * 4);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        final o = (y * w + x) * 4;
+        if (x < 10) {
+          // Bright window
+          backlit[o] = 248;
+          backlit[o + 1] = 248;
+          backlit[o + 2] = 248;
+        } else if (x >= 22 && x < 42 && y >= 10 && y < 28) {
+          // Underexposed portrait face
+          backlit[o] = 74;
+          backlit[o + 1] = 60;
+          backlit[o + 2] = 52;
+        } else if (x >= 18 && x < 46 && y >= 28) {
+          // Black coat
+          backlit[o] = 16;
+          backlit[o + 1] = 16;
+          backlit[o + 2] = 18;
+        } else {
+          // Dim room wall
+          backlit[o] = 54;
+          backlit[o + 1] = 54;
+          backlit[o + 2] = 58;
+        }
+        backlit[o + 3] = 255;
+      }
+    }
+    final res = estimateAutoTone(backlit, w, h);
+    expect(res.exposure, greaterThan(0.15));
+    expect(res.contrast, greaterThanOrEqualTo(0.0));
+    expect(res.blacks, lessThanOrEqualTo(0.0));
+    expect(res.highlights, lessThan(-0.08));
+
+    final graded = Uint8List.fromList(backlit);
+    applyLrBasicToneRgba(
+      rgba: graded,
+      w: w,
+      h: h,
+      exposure: res.exposure,
+      contrast: res.contrast,
+      highlights: res.highlights,
+      shadows: res.shadows,
+      whites: res.whites,
+      blacks: res.blacks,
+    );
+    final faceBefore = backlit[(18 * w + 32) * 4];
+    final faceAfter = graded[(18 * w + 32) * 4];
+    final coatAfter = graded[(38 * w + 32) * 4];
+    final winAfter = graded[(18 * w + 4) * 4];
+    expect(faceAfter, greaterThanOrEqualTo(faceBefore + 28));
+    expect(faceAfter, lessThanOrEqualTo(185));
+    expect(coatAfter, lessThan(48)); // Black coat stays rich black, not muddy gray!
+    expect(winAfter, lessThanOrEqualTo(248));
+
+    // Already well-exposed neutral gray stays close to 0 EV
+    final balanced = Uint8List(w * h * 4);
+    for (var i = 0; i < w * h; i++) {
+      balanced[i * 4] = 122;
+      balanced[i * 4 + 1] = 122;
+      balanced[i * 4 + 2] = 122;
+      balanced[i * 4 + 3] = 255;
+    }
+    final balRes = estimateAutoTone(balanced, w, h);
+    expect(balRes.exposure.abs(), lessThan(0.05));
   });
 
   test('estimateAutoWhiteBalance counteracts warm/cool color casts', () {
@@ -186,5 +273,68 @@ void main() {
     // Inscribed zoom guarantees no pure black corner artifact
     expect(geo.rgba[0] + geo.rgba[1] + geo.rgba[2], greaterThan(150));
     expect(geo.rgba[3], 255);
+  });
+
+  test('ColorGradeState JSON round-trip preserves curves, film, crop and subject mask', () {
+    const s = ColorGradeState(
+      exposure: 0.25,
+      highlights: -0.35,
+      shadows: 0.42,
+      curveMaster: [CurveNode(0.0, 0.05), CurveNode(0.5, 0.62), CurveNode(1.0, 0.96)],
+      curveR: [CurveNode(0.0, 0.0), CurveNode(0.5, 0.55), CurveNode(1.0, 1.0)],
+      filmLutId: 'k2383',
+      filmLutTitle: 'Kodak 2383',
+      subjectBoxes: [SubjectMaskBox(x0: 0.3, y0: 0.2, x1: 0.7, y1: 0.6)],
+      subjectLift: 0.35,
+      bgDarken: -0.25,
+    );
+    final restored = ColorGradeState.fromJson(s.toJson());
+    expect(restored.exposure, closeTo(0.25, 1e-6));
+    expect(restored.curveMaster.length, 3);
+    expect(restored.curveMaster[1].y, closeTo(0.62, 1e-6));
+    expect(restored.curveR[1].y, closeTo(0.55, 1e-6));
+    expect(restored.filmLutId, 'k2383');
+    expect(restored.subjectBoxes.length, 1);
+    expect(restored.subjectLift, closeTo(0.35, 1e-6));
+    expect(restored.bgDarken, closeTo(-0.25, 1e-6));
+    expect(restored.isCurvesModified, isTrue);
+    expect(restored.isMaskModified, isTrue);
+  });
+
+  test('applyToneCurvesRgba and applySubjectMaskAdjustRgba modify target pixels selectively', () {
+    const w = 64;
+    const h = 64;
+    final img = Uint8List(w * h * 4);
+    for (var i = 0; i < w * h; i++) {
+      img[i * 4] = 100;
+      img[i * 4 + 1] = 100;
+      img[i * 4 + 2] = 100;
+      img[i * 4 + 3] = 255;
+    }
+    final curved = Uint8List.fromList(img);
+    applyToneCurvesRgba(
+      rgba: curved,
+      w: w,
+      h: h,
+      master: const [CurveNode(0.0, 0.0), CurveNode(0.5, 0.75), CurveNode(1.0, 1.0)],
+      rCurve: identityCurveNodes(),
+      gCurve: identityCurveNodes(),
+      bCurve: identityCurveNodes(),
+    );
+    expect(curved[0], greaterThan(130));
+
+    final masked = Uint8List.fromList(img);
+    applySubjectMaskAdjustRgba(
+      rgba: masked,
+      w: w,
+      h: h,
+      boxes: const [SubjectMaskBox(x0: 0.35, y0: 0.25, x1: 0.65, y1: 0.55)],
+      subjectLift: 0.45,
+      bgDarken: -0.45,
+    );
+    final facePx = masked[(25 * w + 32) * 4];
+    final cornerPx = masked[0];
+    expect(facePx, greaterThan(120));
+    expect(cornerPx, lessThan(85));
   });
 }

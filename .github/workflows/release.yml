@@ -67,3 +67,25 @@ jobs:
         with:
           name: halolab-z30-studio-win-x64
           path: app/build/windows/x64/runner/Release/
+
+  build-macos:
+    name: Build macOS arm64 DMG (unsandboxed, ONNX + Portrait)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Install Pillow for bundle smoke tests
+        run: python3 -m pip install --user pillow || true
+      - name: Build, verify (5 gates), and package macOS arm64 DMG
+        env:
+          HALOLAB_MACOS_ARCH: arm64
+        run: bash scripts/build_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: halolab-z30-studio-macos-arm64-dmg
+          path: dist/HaloLab-Z30-Studio-v*-macOS-arm64.dmg

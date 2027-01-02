@@ -12,6 +12,7 @@ import 'android_platform.dart';
 import 'native_core.dart';
 import 'onnx_eye.dart';
 import 'pose_codec.dart';
+import 'studio_platform.dart';
 import 'theme.dart';
 import 'transfer_models.dart';
 import 'transfer_queue.dart';
@@ -250,11 +251,50 @@ class StudioState extends ChangeNotifier {
   }
 
   void sendPhotosToPortraitDarkroom(List<String> paths) {
-    if (!Platform.isWindows) return;
+    if (!StudioPlatform.supportsPortraitEngine) return;
     final clean = paths.where((p) => p.trim().isNotEmpty).toList();
     if (clean.isEmpty) return;
     _pendingPortraitDarkroomPaths = clean;
     log('已发送 ${clean.length} 张照片至人像暗房');
+    requestTabJump(9);
+  }
+
+  /// Smart-object-like link table: normalized color source path -> active handoff TIFF path in Portrait Darkroom.
+  final Map<String, String> _colorToPortraitLinks = {};
+
+  String _normHandoffKey(String path) => path.toLowerCase().replaceAll('\\', '/');
+
+  String? linkedPortraitPathFor(String colorSourcePath) =>
+      _colorToPortraitLinks[_normHandoffKey(colorSourcePath)];
+
+  void registerPortraitLink(String colorSourcePath, String portraitPath) {
+    if (colorSourcePath.trim().isEmpty || portraitPath.trim().isEmpty) return;
+    _colorToPortraitLinks[_normHandoffKey(colorSourcePath)] = portraitPath;
+    notifyListeners();
+  }
+
+  /// Pending base-image swaps sent from Color Grading back to Portrait Darkroom while preserving portrait edits.
+  List<({String sourcePath, String oldPath, String newPath})> _pendingPortraitBaseUpdates = const [];
+
+  List<({String sourcePath, String oldPath, String newPath})> consumePendingPortraitBaseUpdates() {
+    if (_pendingPortraitBaseUpdates.isEmpty) return const [];
+    final out = _pendingPortraitBaseUpdates;
+    _pendingPortraitBaseUpdates = const [];
+    return out;
+  }
+
+  void syncUpdatedBaseToPortraitDarkroom({
+    required String sourcePath,
+    required String oldPath,
+    required String newPath,
+  }) {
+    if (!StudioPlatform.supportsPortraitEngine) return;
+    _colorToPortraitLinks[_normHandoffKey(sourcePath)] = newPath;
+    _pendingPortraitBaseUpdates = [
+      ..._pendingPortraitBaseUpdates,
+      (sourcePath: sourcePath, oldPath: oldPath, newPath: newPath),
+    ];
+    log('已同步更新色彩底图至人像暗房（保留人像精修参数）');
     requestTabJump(9);
   }
 
@@ -356,13 +396,18 @@ class StudioState extends ChangeNotifier {
   }
 
   File get _settingsFile {
-    if (Platform.isAndroid) {
-      final base = AndroidPlatformBridge.cachedAppFilesDir ?? Directory.systemTemp.path;
-      return File('$base${Platform.pathSeparator}settings.json');
-    }
-    final appData = Platform.environment['APPDATA'] ?? Platform.environment['HOME'] ?? '.';
-    return File('$appData${Platform.pathSeparator}HaloLabZ30Studio${Platform.pathSeparator}settings.json');
+    final sep = Platform.pathSeparator;
+    return File('${StudioPlatform.appSupportDir}${sep}settings.json');
   }
+
+  Future<String> buildDiagnosticsReport() => StudioPlatform.buildDiagnosticsReport(
+        recentLogs: logs,
+        connectionMode: connectionMode,
+        cameraHost: cameraHost,
+        staHost: staHost,
+        isConnected: isWifiConnected,
+        portraitModelsDir: portraitModelsDir,
+      );
 
   void _loadSettingsSync() {
     try {
@@ -645,7 +690,12 @@ class StudioState extends ChangeNotifier {
     try {
       for (final iface in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
         final lower = iface.name.toLowerCase();
-        if (lower.startsWith('rmnet') || lower.startsWith('ccmni') || lower.startsWith('dummy')) {
+        if (lower.startsWith('rmnet') ||
+            lower.startsWith('ccmni') ||
+            lower.startsWith('dummy') ||
+            lower.startsWith('utun') ||
+            lower.startsWith('awdl') ||
+            lower.startsWith('llw')) {
           continue;
         }
         for (final addr in iface.addresses) {

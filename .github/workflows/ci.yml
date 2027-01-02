@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/*']
   pull_request:
+  workflow_dispatch:
 
 jobs:
   rust:
@@ -56,3 +57,22 @@ jobs:
           assert vectors['golden_pose_table']['magic'] == '0x5047'
           print('OK')
           "
+
+  macos-bundle-smoke:
+    name: Build & verify macOS arm64 bundle (ONNX + Portrait + FFI smoke)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Install Pillow for real-image smoke tests
+        run: python3 -m pip install --user pillow || true
+      - name: Build macOS bundle and run 5-gate verification
+        env:
+          HALOLAB_MACOS_ARCH: arm64
+          HALOLAB_SKIP_DMG: '1'
+        run: bash scripts/build_macos.sh

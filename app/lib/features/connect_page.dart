@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:z30_ptpip/z30_ptpip.dart';
 
 import '../core/android_platform.dart';
+import '../core/studio_platform.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
 import '../widgets/camera_quick_tune_sheet.dart';
@@ -494,10 +495,10 @@ class _ConnectPageState extends State<ConnectPage> {
           child: HaloPageHeader(
             eyebrow: 'NIKON Z30 · C 1.20 · CONNECTION',
             title: '设备连接',
-            subtitle: 'Windows 版主推 SD 卡读卡器直插电脑（最高速、最稳）；Wi-Fi 仅作联机监看与快捷微调（USB 有线仅 Android 支持）。',
+            subtitle: '${StudioPlatform.osDisplayName} 桌面端主推 SD 卡读卡器直插电脑（最高速、最稳）；Wi-Fi 仅作联机监看与快捷微调（USB 有线仅移动端支持）。',
             trailing: GlassBadge(
               label: s.nativeCore != null
-                  ? (Platform.isAndroid ? 'libz30_core_api.so 已加载' : 'z30_core_api.dll 已加载')
+                  ? '${StudioPlatform.coreLibraryName} 已加载'
                   : 'Pure Dart 兼容模式',
               color: s.nativeCore != null ? HaloColors.ok : HaloColors.warn,
               dot: true,
@@ -562,7 +563,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   label: '核心计算引擎',
                   desc: 'CRC-32 · .cube 直编 YF4 · NEF 预览提取 · 姿势轮廓提取',
                   value: s.nativeCore != null
-                      ? (Platform.isAndroid ? 'libz30_core_api.so' : 'z30_core_api.dll')
+                      ? StudioPlatform.coreLibraryName
                       : 'Pure Dart',
                   color: s.nativeCore != null ? HaloColors.ok : HaloColors.warn,
                 ),

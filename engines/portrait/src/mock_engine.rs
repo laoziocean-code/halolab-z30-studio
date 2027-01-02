@@ -18,13 +18,9 @@ use crate::sha256::sha256_file_hex;
 pub type EventSink = Arc<dyn Fn(Value, &[u8]) + Send + Sync>;
 
 fn default_models_dir() -> String {
-    if let Ok(v) = std::env::var("HALOLAB_PORTRAIT_MODELS") {
-        let trimmed = v.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    r"E:\HaloLabModels\portrait".to_string()
+    crate::imageio::default_models_dir()
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[derive(Debug, Clone)]

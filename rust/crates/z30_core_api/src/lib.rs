@@ -773,9 +773,458 @@ pub extern "C" fn z30_develop_film_rgba(
     1
 }
 
+/// Extracts the first `Exif\0\0` APP1 payload from a JPEG byte stream.
+fn extract_jpeg_exif_app1(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 4 <= data.len() {
+        if data[i] != 0xFF {
+            break;
+        }
+        let marker = data[i + 1];
+        if marker == 0xFF {
+            i += 1;
+            continue;
+        }
+        if marker == 0xD8 || marker == 0xD9 {
+            i += 2;
+            continue;
+        }
+        if marker == 0xDA {
+            break;
+        }
+        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+        if len < 2 || i + 2 + len > data.len() {
+            break;
+        }
+        if marker == 0xE1 {
+            let seg = &data[i + 4..i + 2 + len];
+            if seg.starts_with(b"Exif\x00\x00") {
+                return Some(seg.to_vec());
+            }
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// Resets IFD0 Orientation (0x0112) to 1 in-place inside an `Exif\0\0`-prefixed APP1 payload
+/// so already-rotated pixels are never double-rotated by viewers.
+fn reset_exif_orientation_to_one(exif: &mut [u8]) {
+    if !exif.starts_with(b"Exif\x00\x00") || exif.len() < 14 {
+        return;
+    }
+    let tiff = &mut exif[6..];
+    let little = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return,
+    };
+    let r_u16 = |buf: &[u8], off: usize| -> Option<u16> {
+        let s = buf.get(off..off + 2)?;
+        Some(if little { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) })
+    };
+    let r_u32 = |buf: &[u8], off: usize| -> Option<u32> {
+        let s = buf.get(off..off + 4)?;
+        Some(if little {
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        } else {
+            u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+        })
+    };
+    let Some(ifd0) = r_u32(tiff, 4).map(|v| v as usize) else { return };
+    let Some(count) = r_u16(tiff, ifd0) else { return };
+    let mut off = ifd0 + 2;
+    for _ in 0..count {
+        let Some(tag) = r_u16(tiff, off) else { return };
+        if tag == 0x0112 {
+            if off + 10 <= tiff.len() {
+                let one = if little { 1u16.to_le_bytes() } else { 1u16.to_be_bytes() };
+                tiff[off + 8..off + 10].copy_from_slice(&one);
+            }
+            return;
+        }
+        off += 12;
+    }
+}
+
+fn read_source_exif_app1(src_path: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(src_path).ok()?;
+    let mut app1 = if bytes.starts_with(b"\xFF\xD8") {
+        extract_jpeg_exif_app1(&bytes)
+    } else {
+        extract_embedded_jpeg(&bytes).and_then(extract_jpeg_exif_app1)
+    }?;
+    reset_exif_orientation_to_one(&mut app1);
+    if app1.len() + 2 <= u16::MAX as usize {
+        Some(app1)
+    } else {
+        None
+    }
+}
+
+/// Decodes a standard image file (especially 8/16-bit compressed or uncompressed `.tif`/`.tiff`)
+/// into tightly packed RGBA8, downscaling so longest edge <= `max_dim` (`0` = full resolution).
+/// If `out_rgba` is null or `out_cap` is smaller than required, writes `out_w`/`out_h` and returns `-3`
+/// so callers can allocate the exact buffer size and retry. Returns written bytes on success, or `<0` on error.
+#[no_mangle]
+pub extern "C" fn z30_decode_image_file_rgba(
+    src_path_ptr: *const u8,
+    src_path_len: usize,
+    max_dim: u32,
+    out_rgba: *mut u8,
+    out_cap: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    if src_path_ptr.is_null() || src_path_len == 0 || out_w.is_null() || out_h.is_null() {
+        return -1;
+    }
+    let src_bytes = unsafe { slice::from_raw_parts(src_path_ptr, src_path_len) };
+    let Ok(src_str) = std::str::from_utf8(src_bytes) else {
+        return -1;
+    };
+    let mut img = match image::open(src_str) {
+        Ok(i) => i,
+        Err(_) => return -2,
+    };
+    let (sw, sh) = (img.width(), img.height());
+    let long_edge = sw.max(sh);
+    if max_dim > 0 && long_edge > max_dim {
+        let scale = max_dim as f32 / long_edge as f32;
+        let dw = ((sw as f32 * scale).round() as u32).max(1);
+        let dh = ((sh as f32 * scale).round() as u32).max(1);
+        img = img.resize_exact(dw, dh, image::imageops::FilterType::Triangle);
+    }
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    unsafe {
+        *out_w = w;
+        *out_h = h;
+    }
+    let raw = rgba.as_raw();
+    if out_rgba.is_null() || raw.len() > out_cap {
+        return -3;
+    }
+    let dst = unsafe { slice::from_raw_parts_mut(out_rgba, raw.len()) };
+    dst.copy_from_slice(raw);
+    raw.len() as i32
+}
+
+/// Encodes an RGBA8 pixel buffer as a true baseline JPEG file on disk with quality `1..=100`,
+/// optionally preserving EXIF APP1 metadata from `src_path` (with Orientation reset to 1).
+/// Returns `1` on success, `-1` on invalid arguments, `-2` on encoding/IO error.
+#[no_mangle]
+pub extern "C" fn z30_encode_rgba_jpeg_with_exif_file(
+    rgba_ptr: *const u8,
+    w: u32,
+    h: u32,
+    quality: u8,
+    src_path_ptr: *const u8,
+    src_path_len: usize,
+    dst_path_ptr: *const u8,
+    dst_path_len: usize,
+) -> i32 {
+    if rgba_ptr.is_null() || dst_path_ptr.is_null() || dst_path_len == 0 || w == 0 || h == 0 {
+        return -1;
+    }
+    let Some(px_count) = (w as usize).checked_mul(h as usize) else { return -1; };
+    let Some(rgba_len) = px_count.checked_mul(4) else { return -1; };
+    let rgba = unsafe { slice::from_raw_parts(rgba_ptr, rgba_len) };
+    let dst_bytes = unsafe { slice::from_raw_parts(dst_path_ptr, dst_path_len) };
+    let Ok(dst_str) = std::str::from_utf8(dst_bytes) else { return -1; };
+
+    let mut rgb = Vec::with_capacity(px_count.saturating_mul(3));
+    for px in rgba.chunks_exact(4) {
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+    }
+    let mut encoded = Vec::with_capacity(px_count);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality.clamp(1, 100));
+    if encoder.encode(&rgb, w, h, image::ExtendedColorType::Rgb8).is_err() {
+        return -2;
+    }
+    if encoded.len() < 2 || encoded[0] != 0xFF || encoded[1] != 0xD8 {
+        return -2;
+    }
+
+    let app1 = if !src_path_ptr.is_null() && src_path_len > 0 {
+        let src_bytes = unsafe { slice::from_raw_parts(src_path_ptr, src_path_len) };
+        std::str::from_utf8(src_bytes).ok().and_then(read_source_exif_app1)
+    } else {
+        None
+    };
+
+    use std::io::Write;
+    let mut file = match std::fs::File::create(dst_str) {
+        Ok(f) => std::io::BufWriter::new(f),
+        Err(_) => return -2,
+    };
+    if let Some(exif) = app1 {
+        let seg_len = (exif.len() + 2) as u16;
+        if file.write_all(&[0xFF, 0xD8, 0xFF, 0xE1]).is_err()
+            || file.write_all(&seg_len.to_be_bytes()).is_err()
+            || file.write_all(&exif).is_err()
+            || file.write_all(&encoded[2..]).is_err()
+        {
+            return -2;
+        }
+    } else if file.write_all(&encoded).is_err() {
+        return -2;
+    }
+    if file.flush().is_err() {
+        return -2;
+    }
+    1
+}
+
+/// Writes an RGBA8 buffer as a standard uncompressed 16-bit RGB TIFF file (`BitsPerSample = [16,16,16]`)
+/// for lossless handoff to the Portrait Darkroom engine (zero external crate dependency).
+/// Returns `1` on success, `-1` on invalid arguments, `-2` on IO error.
+#[no_mangle]
+pub extern "C" fn z30_encode_rgba_tiff16_file(
+    rgba_ptr: *const u8,
+    w: u32,
+    h: u32,
+    dst_path_ptr: *const u8,
+    dst_path_len: usize,
+) -> i32 {
+    if rgba_ptr.is_null() || dst_path_ptr.is_null() || dst_path_len == 0 || w == 0 || h == 0 {
+        return -1;
+    }
+    let Some(px_count) = (w as usize).checked_mul(h as usize) else { return -1; };
+    let Some(rgba_len) = px_count.checked_mul(4) else { return -1; };
+    let rgba = unsafe { slice::from_raw_parts(rgba_ptr, rgba_len) };
+    let dst_bytes = unsafe { slice::from_raw_parts(dst_path_ptr, dst_path_len) };
+    let Ok(dst_str) = std::str::from_utf8(dst_bytes) else { return -1; };
+
+    let Some(strip_bytes) = px_count.checked_mul(6) else { return -1; };
+    if strip_bytes > u32::MAX as usize - 256 {
+        return -1;
+    }
+
+    use std::io::Write;
+    let mut f = match std::fs::File::create(dst_str) {
+        Ok(file) => std::io::BufWriter::new(file),
+        Err(_) => return -2,
+    };
+
+    // Layout: Header (8) + IFD0 (2 + 10*12 + 4 = 126) + BitsPerSample[3] (6) + Strip pixel data
+    const IFD_OFF: u32 = 8;
+    const NUM_ENTRIES: u16 = 10;
+    const BPS_OFF: u32 = IFD_OFF + 2 + (NUM_ENTRIES as u32) * 12 + 4;
+    const DATA_OFF: u32 = BPS_OFF + 6;
+
+    let mut hdr = Vec::with_capacity(DATA_OFF as usize);
+    hdr.extend_from_slice(b"II");
+    hdr.extend_from_slice(&42u16.to_le_bytes());
+    hdr.extend_from_slice(&IFD_OFF.to_le_bytes());
+    hdr.extend_from_slice(&NUM_ENTRIES.to_le_bytes());
+
+    let push_entry = |buf: &mut Vec<u8>, tag: u16, typ: u16, count: u32, val: u32| {
+        buf.extend_from_slice(&tag.to_le_bytes());
+        buf.extend_from_slice(&typ.to_le_bytes());
+        buf.extend_from_slice(&count.to_le_bytes());
+        buf.extend_from_slice(&val.to_le_bytes());
+    };
+    push_entry(&mut hdr, 256, 4, 1, w); // ImageWidth (LONG)
+    push_entry(&mut hdr, 257, 4, 1, h); // ImageLength (LONG)
+    push_entry(&mut hdr, 258, 3, 3, BPS_OFF); // BitsPerSample (3x SHORT)
+    push_entry(&mut hdr, 259, 3, 1, 1); // Compression = None
+    push_entry(&mut hdr, 262, 3, 1, 2); // PhotometricInterpretation = RGB
+    push_entry(&mut hdr, 273, 4, 1, DATA_OFF); // StripOffsets
+    push_entry(&mut hdr, 274, 3, 1, 1); // Orientation = TopLeft
+    push_entry(&mut hdr, 277, 3, 1, 3); // SamplesPerPixel = 3
+    push_entry(&mut hdr, 278, 4, 1, h); // RowsPerStrip = h
+    push_entry(&mut hdr, 279, 4, 1, strip_bytes as u32); // StripByteCounts
+    hdr.extend_from_slice(&0u32.to_le_bytes()); // NextIFD = 0
+    hdr.extend_from_slice(&16u16.to_le_bytes());
+    hdr.extend_from_slice(&16u16.to_le_bytes());
+    hdr.extend_from_slice(&16u16.to_le_bytes());
+
+    if f.write_all(&hdr).is_err() {
+        return -2;
+    }
+    let mut row_buf = vec![0u8; (w as usize) * 6];
+    for y in 0..h as usize {
+        let base = y * (w as usize) * 4;
+        for x in 0..w as usize {
+            let s = base + x * 4;
+            let d = x * 6;
+            // Expand 8-bit sRGB accurately across full 16-bit range (v * 257)
+            let r16 = (rgba[s] as u16) * 257;
+            let g16 = (rgba[s + 1] as u16) * 257;
+            let b16 = (rgba[s + 2] as u16) * 257;
+            row_buf[d..d + 2].copy_from_slice(&r16.to_le_bytes());
+            row_buf[d + 2..d + 4].copy_from_slice(&g16.to_le_bytes());
+            row_buf[d + 4..d + 6].copy_from_slice(&b16.to_le_bytes());
+        }
+        if f.write_all(&row_buf).is_err() {
+            return -2;
+        }
+    }
+    if f.flush().is_err() {
+        return -2;
+    }
+    1
+}
+
+/// Encodes an RGBA8 pixel buffer as a true baseline JPEG file on disk with quality `1..=100`.
+/// Returns `1` on success, `-1` on invalid arguments, `-2` on encoding/IO error.
+#[no_mangle]
+pub extern "C" fn z30_encode_rgba_jpeg_file(
+    rgba_ptr: *const u8,
+    w: u32,
+    h: u32,
+    quality: u8,
+    dst_path_ptr: *const u8,
+    dst_path_len: usize,
+) -> i32 {
+    if rgba_ptr.is_null() || dst_path_ptr.is_null() || dst_path_len == 0 || w == 0 || h == 0 {
+        return -1;
+    }
+    let Some(px_count) = (w as usize).checked_mul(h as usize) else {
+        return -1;
+    };
+    let Some(rgba_len) = px_count.checked_mul(4) else {
+        return -1;
+    };
+    let rgba = unsafe { slice::from_raw_parts(rgba_ptr, rgba_len) };
+    let dst_bytes = unsafe { slice::from_raw_parts(dst_path_ptr, dst_path_len) };
+    let Ok(dst_str) = std::str::from_utf8(dst_bytes) else {
+        return -1;
+    };
+
+    let mut rgb = Vec::with_capacity(px_count.saturating_mul(3));
+    for px in rgba.chunks_exact(4) {
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+    }
+    let q = quality.clamp(1, 100);
+    let mut file = match std::fs::File::create(dst_str) {
+        Ok(f) => std::io::BufWriter::new(f),
+        Err(_) => return -2,
+    };
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, q);
+    if encoder.encode(&rgb, w, h, image::ExtendedColorType::Rgb8).is_err() {
+        return -2;
+    }
+    use std::io::Write;
+    if file.flush().is_err() {
+        return -2;
+    }
+    1
+}
+
 #[cfg(test)]
 mod film_v2_tests {
     use super::*;
+
+    #[test]
+    fn encodes_jpeg_with_preserved_exif_orientation_one() {
+        let w = 16u32;
+        let h = 16u32;
+        let rgba = vec![128u8; (w * h * 4) as usize];
+        // Synthetic source JPEG with APP1 Exif header and Orientation=6 (0x0006 little endian)
+        let mut exif_payload = b"Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00".to_vec();
+        let seg_len = (exif_payload.len() + 2) as u16;
+        let mut src_jpg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        src_jpg.extend_from_slice(&seg_len.to_be_bytes());
+        src_jpg.append(&mut exif_payload);
+        src_jpg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
+        let src_path = std::env::temp_dir().join(format!("z30_exif_src_{}.jpg", std::process::id()));
+        let dst_path = std::env::temp_dir().join(format!("z30_exif_dst_{}.jpg", std::process::id()));
+        std::fs::write(&src_path, &src_jpg).unwrap();
+        let s_str = src_path.to_string_lossy().into_owned();
+        let d_str = dst_path.to_string_lossy().into_owned();
+        let rc = z30_encode_rgba_jpeg_with_exif_file(
+            rgba.as_ptr(),
+            w,
+            h,
+            90,
+            s_str.as_ptr(),
+            s_str.len(),
+            d_str.as_ptr(),
+            d_str.len(),
+        );
+        assert_eq!(rc, 1);
+        let out = std::fs::read(&dst_path).unwrap();
+        let _ = std::fs::remove_file(&src_path);
+        let _ = std::fs::remove_file(&dst_path);
+        let app1 = extract_jpeg_exif_app1(&out).expect("APP1 EXIF must be preserved");
+        // Orientation tag value at offset 6 + 8 + 2 + 8 = 24 must be reset to 1
+        assert_eq!(u16::from_le_bytes([app1[24], app1[25]]), 1);
+    }
+
+    #[test]
+    fn encodes_valid_tiff16_file_header() {
+        let w = 8u32;
+        let h = 6u32;
+        let rgba = vec![200u8; (w * h * 4) as usize];
+        let path = std::env::temp_dir().join(format!("z30_tiff16_test_{}.tif", std::process::id()));
+        let p_str = path.to_string_lossy().into_owned();
+        let rc = z30_encode_rgba_tiff16_file(rgba.as_ptr(), w, h, p_str.as_ptr(), p_str.len());
+        assert_eq!(rc, 1);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], &[b'I', b'I', 42, 0]);
+        assert_eq!(bytes.len(), 140 + (w as usize) * (h as usize) * 6);
+
+        // Round-trip decode 16-bit TIFF back to RGBA8
+        let mut out_rgba = vec![0u8; (w * h * 4) as usize];
+        let mut out_w = 0u32;
+        let mut out_h = 0u32;
+        let dec = z30_decode_image_file_rgba(
+            p_str.as_ptr(),
+            p_str.len(),
+            0,
+            out_rgba.as_mut_ptr(),
+            out_rgba.len(),
+            &mut out_w,
+            &mut out_h,
+        );
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(dec, (w * h * 4) as i32);
+        assert_eq!((out_w, out_h), (w, h));
+        assert_eq!(out_rgba[0], 200);
+        assert_eq!(out_rgba[1], 200);
+        assert_eq!(out_rgba[2], 200);
+        assert_eq!(out_rgba[3], 255);
+    }
+
+    #[test]
+    fn encodes_valid_jpeg_file_with_soi_marker() {
+        let w = 32u32;
+        let h = 24u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 4) as usize;
+                rgba[o] = (x * 7).min(255) as u8;
+                rgba[o + 1] = (y * 9).min(255) as u8;
+                rgba[o + 2] = 128;
+                rgba[o + 3] = 255;
+            }
+        }
+        let path = std::env::temp_dir().join(format!("z30_jpeg_test_{}.jpg", std::process::id()));
+        let path_str = path.to_string_lossy().into_owned();
+        let rc = z30_encode_rgba_jpeg_file(
+            rgba.as_ptr(),
+            w,
+            h,
+            92,
+            path_str.as_ptr(),
+            path_str.len(),
+        );
+        assert_eq!(rc, 1);
+        let bytes = std::fs::read(&path).expect("jpeg file should exist");
+        let _ = std::fs::remove_file(&path);
+        assert!(bytes.len() > 100);
+        assert_eq!(&bytes[0..3], &[0xFF, 0xD8, 0xFF]);
+    }
 
     #[test]
     fn histogram_counts_pixels_accurately() {

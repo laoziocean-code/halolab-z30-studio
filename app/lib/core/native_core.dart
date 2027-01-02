@@ -358,6 +358,78 @@ typedef _DecodeNefToTiff16FileDart = int Function(
   ffi.Pointer<ffi.Uint32>,
 );
 
+typedef _EncodeRgbaJpegFileNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Uint32,
+  ffi.Uint32,
+  ffi.Uint8,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+);
+typedef _EncodeRgbaJpegFileDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+);
+
+typedef _EncodeRgbaJpegWithExifFileNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Uint32,
+  ffi.Uint32,
+  ffi.Uint8,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+);
+typedef _EncodeRgbaJpegWithExifFileDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+);
+
+typedef _EncodeRgbaTiff16FileNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Uint32,
+  ffi.Uint32,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+);
+typedef _EncodeRgbaTiff16FileDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+);
+
+typedef _DecodeImageFileRgbaNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Uint32,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint32>,
+  ffi.Pointer<ffi.Uint32>,
+);
+typedef _DecodeImageFileRgbaDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint32>,
+  ffi.Pointer<ffi.Uint32>,
+);
+
 typedef _ComputeHistogramNative = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Uint32,
@@ -516,6 +588,18 @@ class Z30NativeCore {
     try {
       _developFilmRgba = lib.lookupFunction<_DevelopFilmRgbaNative, _DevelopFilmRgbaDart>('z30_develop_film_rgba');
     } catch (_) {}
+    try {
+      _encodeRgbaJpegFile = lib.lookupFunction<_EncodeRgbaJpegFileNative, _EncodeRgbaJpegFileDart>('z30_encode_rgba_jpeg_file');
+    } catch (_) {}
+    try {
+      _encodeRgbaJpegWithExifFile = lib.lookupFunction<_EncodeRgbaJpegWithExifFileNative, _EncodeRgbaJpegWithExifFileDart>('z30_encode_rgba_jpeg_with_exif_file');
+    } catch (_) {}
+    try {
+      _encodeRgbaTiff16File = lib.lookupFunction<_EncodeRgbaTiff16FileNative, _EncodeRgbaTiff16FileDart>('z30_encode_rgba_tiff16_file');
+    } catch (_) {}
+    try {
+      _decodeImageFileRgba = lib.lookupFunction<_DecodeImageFileRgbaNative, _DecodeImageFileRgbaDart>('z30_decode_image_file_rgba');
+    } catch (_) {}
   }
 
   static const int dltpV5FileBytes = 17306112;
@@ -549,6 +633,10 @@ class Z30NativeCore {
   _DecodeNefToTiff16FileDart? _decodeNefToTiff16File;
   _ComputeHistogramDart? _computeHistogram;
   _DevelopFilmRgbaDart? _developFilmRgba;
+  _EncodeRgbaJpegFileDart? _encodeRgbaJpegFile;
+  _EncodeRgbaJpegWithExifFileDart? _encodeRgbaJpegWithExifFile;
+  _EncodeRgbaTiff16FileDart? _encodeRgbaTiff16File;
+  _DecodeImageFileRgbaDart? _decodeImageFileRgba;
 
   static Z30NativeCore? _instance;
   static bool _attempted = false;
@@ -561,14 +649,21 @@ class Z30NativeCore {
         ? 'z30_core_api.dll'
         : Platform.isMacOS
             ? 'libz30_core_api.dylib'
-            : 'libz30_core_api.so';
+            : Platform.isIOS
+                ? 'z30_core_api.framework/z30_core_api'
+                : 'libz30_core_api.so';
+    final sep = Platform.pathSeparator;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
-    final candidates = Platform.isAndroid
+    final macFrameworksDir = Platform.isMacOS && exeDir.endsWith('/Contents/MacOS')
+        ? '${File(Platform.resolvedExecutable).parent.parent.path}/Frameworks'
+        : null;
+    final candidates = (Platform.isAndroid || Platform.isIOS)
         ? [libName]
         : [
-            '$exeDir${Platform.pathSeparator}$libName',
-            'rust${Platform.pathSeparator}target${Platform.pathSeparator}release${Platform.pathSeparator}$libName',
-            '..${Platform.pathSeparator}rust${Platform.pathSeparator}target${Platform.pathSeparator}release${Platform.pathSeparator}$libName',
+            if (macFrameworksDir != null) '$macFrameworksDir/$libName',
+            '$exeDir$sep$libName',
+            'rust${sep}target${sep}release$sep$libName',
+            '..${sep}rust${sep}target${sep}release$sep$libName',
             libName,
           ];
     for (final path in candidates) {
@@ -1202,6 +1297,193 @@ class Z30NativeCore {
       calloc.free(wPtr);
       calloc.free(hPtr);
     }
+  }
+
+  /// Encodes an RGBA8 buffer directly into a true JPEG file on disk (`quality` 1..100).
+  bool encodeRgbaToJpegFile(
+    Uint8List rgba,
+    int width,
+    int height,
+    String dstPath, {
+    int quality = 92,
+  }) {
+    final fn = _encodeRgbaJpegFile;
+    if (fn == null || rgba.isEmpty || width <= 0 || height <= 0 || dstPath.isEmpty) {
+      return false;
+    }
+    final pathBytes = Uint8List.fromList(utf8.encode(dstPath));
+    final rgbaPtr = calloc<ffi.Uint8>(rgba.length);
+    final pathPtr = calloc<ffi.Uint8>(pathBytes.length);
+    try {
+      rgbaPtr.asTypedList(rgba.length).setAll(0, rgba);
+      pathPtr.asTypedList(pathBytes.length).setAll(0, pathBytes);
+      final rc = fn(rgbaPtr, width, height, quality.clamp(1, 100), pathPtr, pathBytes.length);
+      return rc == 1;
+    } finally {
+      calloc.free(rgbaPtr);
+      calloc.free(pathPtr);
+    }
+  }
+
+  /// Encodes an RGBA8 buffer as a true baseline JPEG, preserving EXIF APP1 metadata from [srcPath]
+  /// (with Orientation reset to 1 so viewers never double-rotate). Falls back cleanly to plain JPEG
+  /// encoding if the older DLL symbol isn't present.
+  bool encodeRgbaToJpegWithExifFile(
+    Uint8List rgba,
+    int width,
+    int height,
+    String dstPath, {
+    String? srcPath,
+    int quality = 92,
+  }) {
+    final fn = _encodeRgbaJpegWithExifFile;
+    if (fn == null) {
+      return encodeRgbaToJpegFile(rgba, width, height, dstPath, quality: quality);
+    }
+    if (rgba.isEmpty || width <= 0 || height <= 0 || dstPath.isEmpty) return false;
+    final dstBytes = Uint8List.fromList(utf8.encode(dstPath));
+    final srcBytes = (srcPath != null && srcPath.isNotEmpty)
+        ? Uint8List.fromList(utf8.encode(srcPath))
+        : null;
+    final rgbaPtr = calloc<ffi.Uint8>(rgba.length);
+    final dstPtr = calloc<ffi.Uint8>(dstBytes.length);
+    final srcPtr = srcBytes != null ? calloc<ffi.Uint8>(srcBytes.length) : ffi.nullptr;
+    try {
+      rgbaPtr.asTypedList(rgba.length).setAll(0, rgba);
+      dstPtr.asTypedList(dstBytes.length).setAll(0, dstBytes);
+      if (srcBytes != null) {
+        srcPtr.asTypedList(srcBytes.length).setAll(0, srcBytes);
+      }
+      final rc = fn(
+        rgbaPtr,
+        width,
+        height,
+        quality.clamp(1, 100),
+        srcPtr,
+        srcBytes?.length ?? 0,
+        dstPtr,
+        dstBytes.length,
+      );
+      return rc == 1;
+    } finally {
+      calloc.free(rgbaPtr);
+      calloc.free(dstPtr);
+      if (srcPtr != ffi.nullptr) calloc.free(srcPtr);
+    }
+  }
+
+  static Future<bool> encodeRgbaToJpegWithExifFileAsync(
+    Uint8List rgba,
+    int width,
+    int height,
+    String dstPath, {
+    String? srcPath,
+    int quality = 92,
+  }) {
+    final libPath = libraryPath;
+    return Isolate.run(() {
+      final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+      return core?.encodeRgbaToJpegWithExifFile(
+            rgba,
+            width,
+            height,
+            dstPath,
+            srcPath: srcPath,
+            quality: quality,
+          ) ??
+          false;
+    });
+  }
+
+  /// Writes an RGBA8 buffer as a lossless uncompressed 16-bit RGB TIFF file (for Portrait Darkroom handoff).
+  bool encodeRgbaToTiff16File(Uint8List rgba, int width, int height, String dstPath) {
+    final fn = _encodeRgbaTiff16File;
+    if (fn == null || rgba.isEmpty || width <= 0 || height <= 0 || dstPath.isEmpty) {
+      return false;
+    }
+    final pathBytes = Uint8List.fromList(utf8.encode(dstPath));
+    final rgbaPtr = calloc<ffi.Uint8>(rgba.length);
+    final pathPtr = calloc<ffi.Uint8>(pathBytes.length);
+    try {
+      rgbaPtr.asTypedList(rgba.length).setAll(0, rgba);
+      pathPtr.asTypedList(pathBytes.length).setAll(0, pathBytes);
+      return fn(rgbaPtr, width, height, pathPtr, pathBytes.length) == 1;
+    } finally {
+      calloc.free(rgbaPtr);
+      calloc.free(pathPtr);
+    }
+  }
+
+  /// Decodes an image file (including 8/16-bit compressed or uncompressed `.tif`/`.tiff`) to RGBA8.
+  DecodedRgbaImage? decodeImageFileRgba(String srcPath, {int maxDim = 1280}) {
+    final fn = _decodeImageFileRgba;
+    if (fn == null || srcPath.isEmpty) return null;
+    final pathBytes = Uint8List.fromList(utf8.encode(srcPath));
+    final pathPtr = calloc<ffi.Uint8>(pathBytes.length);
+    final wPtr = calloc<ffi.Uint32>(1);
+    final hPtr = calloc<ffi.Uint32>(1);
+    try {
+      pathPtr.asTypedList(pathBytes.length).setAll(0, pathBytes);
+      // Fast single-pass attempt for preview sizes; probe-then-allocate for full-res
+      final guessCap = maxDim > 0 ? maxDim * maxDim * 4 : 0;
+      ffi.Pointer<ffi.Uint8> outPtr = guessCap > 0 ? calloc<ffi.Uint8>(guessCap) : ffi.nullptr;
+      try {
+        var rc = fn(pathPtr, pathBytes.length, maxDim, outPtr, guessCap, wPtr, hPtr);
+        if (rc == -3 && wPtr.value > 0 && hPtr.value > 0) {
+          if (outPtr != ffi.nullptr) calloc.free(outPtr);
+          final exactCap = wPtr.value * hPtr.value * 4;
+          outPtr = calloc<ffi.Uint8>(exactCap);
+          rc = fn(pathPtr, pathBytes.length, maxDim, outPtr, exactCap, wPtr, hPtr);
+        }
+        if (rc <= 0 || wPtr.value <= 0 || hPtr.value <= 0) return null;
+        return DecodedRgbaImage(
+          rgba: Uint8List.fromList(outPtr.asTypedList(rc)),
+          width: wPtr.value,
+          height: hPtr.value,
+        );
+      } finally {
+        if (outPtr != ffi.nullptr) calloc.free(outPtr);
+      }
+    } finally {
+      calloc.free(pathPtr);
+      calloc.free(wPtr);
+      calloc.free(hPtr);
+    }
+  }
+
+  static Future<DecodedRgbaImage?> decodeImageFileRgbaAsync(String srcPath, {int maxDim = 1280}) {
+    final libPath = libraryPath;
+    return Isolate.run(() {
+      final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+      return core?.decodeImageFileRgba(srcPath, maxDim: maxDim);
+    });
+  }
+
+  static Future<bool> encodeRgbaToTiff16FileAsync(
+    Uint8List rgba,
+    int width,
+    int height,
+    String dstPath,
+  ) {
+    final libPath = libraryPath;
+    return Isolate.run(() {
+      final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+      return core?.encodeRgbaToTiff16File(rgba, width, height, dstPath) ?? false;
+    });
+  }
+
+  static Future<bool> encodeRgbaToJpegFileAsync(
+    Uint8List rgba,
+    int width,
+    int height,
+    String dstPath, {
+    int quality = 92,
+  }) {
+    final libPath = libraryPath;
+    return Isolate.run(() {
+      final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+      return core?.encodeRgbaToJpegFile(rgba, width, height, dstPath, quality: quality) ?? false;
+    });
   }
 
   static Future<({int width, int height})?> decodeNefToTiff16FileAsync(String srcPath, String dstPath) {

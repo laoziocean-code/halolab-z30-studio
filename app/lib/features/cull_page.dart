@@ -12,6 +12,7 @@ import '../core/cull_ai_service.dart';
 import '../core/cull_html_report.dart';
 import '../core/cull_models.dart';
 import '../core/native_core.dart';
+import '../core/studio_platform.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
 import '../widgets/cull_dialogs.dart';
@@ -783,30 +784,10 @@ class _CullPageState extends State<CullPage> {
       }
       return true;
     }
-    if (Platform.isWindows) {
-      final escaped = paths.map((p) => "'${p.replaceAll("'", "''")}'").join(',');
-      final script = "Add-Type -AssemblyName Microsoft.VisualBasic; "
-          "foreach (\$f in @($escaped)) { "
-          "if (Test-Path -LiteralPath \$f) { "
-          "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(\$f, 'OnlyErrorDialogs', 'SendToRecycleBin') "
-          "} }";
-      final res = await Process.run(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', script],
-      );
-      if (res.exitCode != 0) {
-        if (mounted) setState(() => _status = '移入回收站失败：${res.stderr}');
-        return false;
-      }
-      return true;
-    }
-    for (final p in paths) {
-      final f = File(p);
-      if (!f.existsSync()) continue;
-      final dir = Directory('${f.parent.path}${Platform.pathSeparator}_淘汰回收');
-      dir.createSync(recursive: true);
-      final name = p.split(Platform.pathSeparator).last;
-      await f.rename('${dir.path}${Platform.pathSeparator}$name');
+    final err = await StudioPlatform.moveFilesToTrash(paths);
+    if (err != null) {
+      if (mounted) setState(() => _status = err);
+      return false;
     }
     return true;
   }
@@ -814,6 +795,7 @@ class _CullPageState extends State<CullPage> {
   Future<void> _deleteEntries(List<CullEntry> targets, String title) async {
     if (targets.isEmpty) return;
     final perm = _permanentDelete;
+    final trashName = StudioPlatform.trashLabel;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -821,7 +803,7 @@ class _CullPageState extends State<CullPage> {
         content: Text(
           perm
               ? '⚠️ 将永久彻底删除 ${targets.length} 张照片（及同名 .xmp），不经过系统回收站，删除后无法恢复！确定继续吗？'
-              : '将把 ${targets.length} 张照片（及同名 .xmp）移入 Windows 系统回收站。\n需要后悔时可直接打开桌面回收站右键还原，不会永久擦除。',
+              : '将把 ${targets.length} 张照片（及同名 .xmp）移入$trashName。\n需要后悔时可直接从$trashName还原，不会永久擦除。',
           style: TextStyle(fontSize: 13, height: 1.5, color: perm ? HaloColors.danger : HaloColors.inkSecondary),
         ),
         actions: [
@@ -1741,7 +1723,7 @@ class _CullPageState extends State<CullPage> {
                             onPressed: () => widget.state.sendPhotosToFilmDevelop([e.path]),
                           ),
                         ),
-                        if (Platform.isWindows) ...[
+                        if (StudioPlatform.supportsPortraitEngine) ...[
                           const SizedBox(width: 6),
                           Expanded(
                             child: GlassButton(
@@ -2012,7 +1994,7 @@ class _CullPageState extends State<CullPage> {
                               widget.state.sendPhotosToFilmDevelop(targets);
                             },
                     ),
-                    if (Platform.isWindows)
+                    if (StudioPlatform.supportsPortraitEngine)
                       GlassButton(
                         label: '人像暗房',
                         icon: Icons.face_retouching_natural_outlined,

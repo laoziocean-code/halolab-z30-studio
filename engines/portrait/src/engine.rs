@@ -347,7 +347,7 @@ impl RealPortraitEngine {
     fn gpu_oom_fallback(&self, job_id: Option<&str>) -> bool {
         let models_dir = {
             let st = self.state.lock().unwrap();
-            if st.active_device != "directml" { return false; }
+            if !is_gpu_device(&st.active_device) { return false; }
             st.models_dir.clone()
         };
         let bundle = match ModelBundle::open(&models_dir, "cpu") {
@@ -359,7 +359,7 @@ impl RealPortraitEngine {
         };
         let prev = {
             let mut st = self.state.lock().unwrap();
-            if st.active_device != "directml" { return false; }
+            if !is_gpu_device(&st.active_device) { return false; }
             let prev = st.active_device.clone();
             st.bundle = Some(bundle);
             st.active_device = "cpu".to_string();
@@ -371,7 +371,7 @@ impl RealPortraitEngine {
         let code = ErrorCode::GpuOomFallback.as_str();
         let mut warn = Value::object();
         warn.insert("code", code.into());
-        warn.insert("message", "DirectML allocation/inference failed; falling back to CPU.".into());
+        warn.insert("message", format!("GPU ({prev}) allocation/inference failed; falling back to CPU.").into());
         warn.insert("fromDevice", prev.into());
         warn.insert("toDevice", "cpu".into());
         self.emit("warning", job_id, warn);
@@ -391,7 +391,7 @@ impl RealPortraitEngine {
         let preferred_raw = params.get("preferredDevice").and_then(Value::as_str).unwrap_or("auto").to_ascii_lowercase();
         let preferred = match preferred_raw.as_str() {
             "cpu" => "cpu",
-            "gpu" | "directml" => "directml",
+            "gpu" | "directml" | "coreml" => platform_gpu_device(),
             _ => "auto",
         };
 
@@ -402,14 +402,14 @@ impl RealPortraitEngine {
             }
             Err(first_err) if preferred != "cpu" => {
                 let b = ModelBundle::open(&models_dir, "cpu").map_err(|cpu_err| {
-                    let is_runtime = cpu_err.contains("onnxruntime.dll") || cpu_err.contains("ORT bridge");
+                    let is_runtime = is_runtime_load_error(&cpu_err);
                     let code = if is_runtime { ErrorCode::InternalError } else { ErrorCode::ModelMissing };
                     EngineError::new(code, format!("ModelBundle open failed on {preferred} ({first_err}) and cpu ({cpu_err}); modelsDir={}", models_dir.display()))
                 })?;
                 (b, "cpu".to_string(), true, Some(ErrorCode::GpuOomFallback.as_str().to_string()))
             }
             Err(err) => {
-                let is_runtime = err.contains("onnxruntime.dll") || err.contains("ORT bridge");
+                let is_runtime = is_runtime_load_error(&err);
                 let code = if is_runtime { ErrorCode::InternalError } else { ErrorCode::ModelMissing };
                 return Err(EngineError::new(code, format!("ModelBundle open failed on cpu: {err}; modelsDir={}", models_dir.display())));
             }
@@ -1046,14 +1046,14 @@ impl RealPortraitEngine {
             Some((r_selfie, r_biref))
         });
 
-        let mut det_result = if force_oom && active_device == "directml" {
-            Err("injected DirectML OOM fault (HALOLAB_PORTRAIT_FORCE_OOM=1)".to_string())
+        let mut det_result = if force_oom && is_gpu_device(&active_device) {
+            Err("injected GPU OOM fault (HALOLAB_PORTRAIT_FORCE_OOM=1)".to_string())
         } else if let Some((r_selfie, r_biref)) = reusable_masks {
             nets::run_faces_with_reused_masks(&bundle, &det_small8, 0.5, true, r_selfie, r_biref)
         } else {
             nets::run_detection_opts(&bundle, &det_small8, 0.5, true, use_biref)
         };
-        if det_result.is_err() && active_device == "directml" && self.gpu_oom_fallback(job_id) {
+        if det_result.is_err() && is_gpu_device(&active_device) && self.gpu_oom_fallback(job_id) {
             if let Some(b) = self.state.lock().unwrap().bundle.clone() {
                 bundle = b;
                 det_result = nets::run_detection_opts(&bundle, &det_small8, 0.5, true, use_biref);
@@ -1490,12 +1490,32 @@ fn request_id_of(header: &Value) -> String {
     header.get("requestId").and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+fn platform_gpu_device() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "coreml"
+    } else {
+        "directml"
+    }
+}
+
+fn is_gpu_device(dev: &str) -> bool {
+    matches!(dev, "directml" | "coreml" | "gpu")
+}
+
+fn is_runtime_load_error(err: &str) -> bool {
+    err.contains("onnxruntime.dll")
+        || err.contains("libonnxruntime")
+        || err.contains("ORT bridge")
+}
+
 fn normalize_device(reported: &str, preferred: &str) -> String {
     match reported {
         "cpu" => "cpu".to_string(),
-        "directml" | "gpu" => "directml".to_string(),
+        "directml" => "directml".to_string(),
+        "coreml" => "coreml".to_string(),
+        "gpu" => platform_gpu_device().to_string(),
         _ if preferred == "cpu" => "cpu".to_string(),
-        _ => "directml".to_string(),
+        _ => platform_gpu_device().to_string(),
     }
 }
 

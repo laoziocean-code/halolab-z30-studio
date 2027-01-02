@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../core/studio_platform.dart';
 import '../core/theme.dart';
 
 /// Integrated hairline top bar with drag area, breadcrumb, and crisp Windows controls.
+/// On macOS, native traffic-light buttons sit in the sidebar top-left, so Windows
+/// right-hand chrome buttons are omitted.
 class FramelessTitleStrip extends StatelessWidget {
   const FramelessTitleStrip({
     super.key,
@@ -16,6 +19,7 @@ class FramelessTitleStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final showWinControls = !StudioPlatform.isMacOS;
     return Container(
       height: 44,
       decoration: BoxDecoration(
@@ -31,7 +35,7 @@ class FramelessTitleStrip extends StatelessWidget {
               child: Container(
                 color: Colors.transparent,
                 alignment: Alignment.centerLeft,
-                padding: const EdgeInsets.only(left: 24, right: 12),
+                padding: EdgeInsets.only(left: 24, right: showWinControls ? 12 : 20),
                 child: Row(
                   children: [
                     if (leading != null) leading!,
@@ -42,30 +46,32 @@ class FramelessTitleStrip extends StatelessWidget {
               ),
             ),
           ),
-          _WinCtrlBtn(
-            tooltip: '最小化',
-            icon: Icons.remove_rounded,
-            onTap: () => windowManager.minimize(),
-          ),
-          _WinCtrlBtn(
-            tooltip: '最大化 / 还原',
-            icon: Icons.crop_square_rounded,
-            iconSize: 13,
-            onTap: () async {
-              if (await windowManager.isMaximized()) {
-                await windowManager.unmaximize();
-              } else {
-                await windowManager.maximize();
-              }
-            },
-          ),
-          _WinCtrlBtn(
-            tooltip: '关闭',
-            icon: Icons.close_rounded,
-            isClose: true,
-            onTap: () => windowManager.close(),
-          ),
-          const SizedBox(width: 6),
+          if (showWinControls) ...[
+            _WinCtrlBtn(
+              tooltip: '最小化',
+              icon: Icons.remove_rounded,
+              onTap: () => windowManager.minimize(),
+            ),
+            _WinCtrlBtn(
+              tooltip: '最大化 / 还原',
+              icon: Icons.crop_square_rounded,
+              iconSize: 13,
+              onTap: () async {
+                if (await windowManager.isMaximized()) {
+                  await windowManager.unmaximize();
+                } else {
+                  await windowManager.maximize();
+                }
+              },
+            ),
+            _WinCtrlBtn(
+              tooltip: '关闭',
+              icon: Icons.close_rounded,
+              isClose: true,
+              onTap: () => windowManager.close(),
+            ),
+            const SizedBox(width: 6),
+          ],
         ],
       ),
     );

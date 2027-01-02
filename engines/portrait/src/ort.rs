@@ -17,11 +17,16 @@ pub struct PortraitOrtSession {
     _private: [u8; 0],
 }
 
+#[cfg(windows)]
+type PortraitPathChar = u16;
+#[cfg(not(windows))]
+type PortraitPathChar = c_char;
+
 extern "C" {
-    fn portrait_ort_init(runtime_dir_override: *const u16) -> *const c_char;
+    fn portrait_ort_init(runtime_dir_override: *const PortraitPathChar) -> *const c_char;
     fn portrait_ort_version() -> *const c_char;
     fn portrait_ort_create_session(
-        model_path: *const u16,
+        model_path: *const PortraitPathChar,
         device: *const c_char,
         used_device: *mut c_char,
         used_device_len: c_int,
@@ -80,11 +85,19 @@ extern "C" {
     fn portrait_ort_shutdown();
 }
 
-fn to_wide(path: &Path) -> Vec<u16> {
+#[cfg(windows)]
+fn to_native_path(path: &Path) -> Vec<u16> {
     path.to_string_lossy().encode_utf16().collect::<Vec<u16>>()
         .into_iter()
         .chain(std::iter::once(0))
         .collect()
+}
+
+#[cfg(not(windows))]
+fn to_native_path(path: &Path) -> Vec<c_char> {
+    let mut bytes = path.to_string_lossy().as_bytes().to_vec();
+    bytes.push(0);
+    bytes.into_iter().map(|b| b as c_char).collect()
 }
 
 fn last_error() -> String {
@@ -110,12 +123,12 @@ impl OrtRuntime {
         }
         #[cfg(not(ort_bridge_unavailable))]
         {
-            let wide: Vec<u16> = if runtime_dir_override.as_os_str().is_empty() {
-                vec![0u16]
+            let native_dir: Vec<PortraitPathChar> = if runtime_dir_override.as_os_str().is_empty() {
+                vec![0 as PortraitPathChar]
             } else {
-                to_wide(runtime_dir_override)
+                to_native_path(runtime_dir_override)
             };
-            let err_ptr = unsafe { portrait_ort_init(wide.as_ptr()) };
+            let err_ptr = unsafe { portrait_ort_init(native_dir.as_ptr()) };
             if !err_ptr.is_null() {
                 let err = unsafe { std::ffi::CStr::from_ptr(err_ptr) }
                     .to_string_lossy()
@@ -161,12 +174,12 @@ impl OrtModel {
         }
         #[cfg(not(ort_bridge_unavailable))]
         {
-            let model_wide = to_wide(model_path);
+            let model_native = to_native_path(model_path);
             let device_c = CString::new(device).unwrap();
-            let mut used = [0i8; 16];
+            let mut used = [0 as c_char; 16];
             let session = unsafe {
                 portrait_ort_create_session(
-                    model_wide.as_ptr(),
+                    model_native.as_ptr(),
                     device_c.as_ptr(),
                     used.as_mut_ptr(),
                     used.len() as c_int,
@@ -175,7 +188,7 @@ impl OrtModel {
             if session.is_null() {
                 return Err(last_error());
             }
-            let mut name_buf = [0i8; 64];
+            let mut name_buf = [0 as c_char; 64];
             let mut dims = [0i64; 8];
             let mut rank = 0i32;
             let mut is_float = 0i32;
@@ -222,7 +235,7 @@ impl OrtModel {
         }
         #[cfg(not(ort_bridge_unavailable))]
         {
-            let mut name_buf = [0i8; 64];
+            let mut name_buf = [0 as c_char; 64];
             let mut dims = [0i64; 8];
             let mut rank = 0i32;
             let mut is_float = 0i32;

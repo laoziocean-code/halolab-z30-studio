@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/android_platform.dart';
+import 'core/studio_platform.dart';
 import 'core/studio_state.dart';
 import 'core/theme.dart';
 import 'features/color_studio_page.dart';
@@ -158,6 +159,8 @@ class _NavSpec {
     required this.group,
     required this.pageIndex,
     this.z30Only = false,
+    this.stepTag,
+    this.flowTip,
   });
 
   final IconData icon;
@@ -166,6 +169,8 @@ class _NavSpec {
   final String group;
   final int pageIndex;
   final bool z30Only;
+  final String? stepTag;
+  final String? flowTip;
 }
 
 class _StudioShellPage extends StatefulWidget {
@@ -186,9 +191,33 @@ class _StudioShellPageState extends State<_StudioShellPage>
   static const _allNavItems = [
     _NavSpec(icon: Icons.sensors_rounded, activeIcon: Icons.sensors_rounded, label: '设备连接', group: '工作台', pageIndex: 0, z30Only: true),
     _NavSpec(icon: Icons.photo_library_outlined, activeIcon: Icons.photo_library_rounded, label: '传图归档', group: '工作台', pageIndex: 1, z30Only: true),
-    _NavSpec(icon: Icons.grid_view_outlined, activeIcon: Icons.grid_view_rounded, label: '暗房筛图', group: '工作台', pageIndex: 2),
-    _NavSpec(icon: Icons.palette_outlined, activeIcon: Icons.palette_rounded, label: '色彩管理', group: '工作台', pageIndex: 8),
-    _NavSpec(icon: Icons.face_retouching_natural_outlined, activeIcon: Icons.face_retouching_natural_rounded, label: '人像暗房', group: '工作台', pageIndex: 9),
+    _NavSpec(
+      icon: Icons.grid_view_outlined,
+      activeIcon: Icons.grid_view_rounded,
+      label: '暗房筛图',
+      group: '工作台',
+      pageIndex: 2,
+      stepTag: '1',
+      flowTip: '第 1 步 · 初筛与评分后可发送至色彩管理或人像暗房',
+    ),
+    _NavSpec(
+      icon: Icons.palette_outlined,
+      activeIcon: Icons.palette_rounded,
+      label: '色彩管理',
+      group: '工作台',
+      pageIndex: 8,
+      stepTag: '2',
+      flowTip: '第 2 步 · 调色与胶片模拟，支持无损直达交接至人像暗房',
+    ),
+    _NavSpec(
+      icon: Icons.face_retouching_natural_outlined,
+      activeIcon: Icons.face_retouching_natural_rounded,
+      label: '人像暗房',
+      group: '工作台',
+      pageIndex: 9,
+      stepTag: '3',
+      flowTip: '第 3 步 · 接收已调色交接成片，继续磨皮美型精修',
+    ),
     _NavSpec(icon: Icons.system_update_alt_rounded, activeIcon: Icons.system_update_alt_rounded, label: '固件更新', group: 'Z30 工坊', pageIndex: 3, z30Only: true),
     _NavSpec(icon: Icons.camera_outlined, activeIcon: Icons.camera_rounded, label: '模拟相机', group: 'Z30 工坊', pageIndex: 4, z30Only: true),
     _NavSpec(icon: Icons.accessibility_new_rounded, activeIcon: Icons.accessibility_new_rounded, label: '姿势框', group: 'Z30 工坊', pageIndex: 5, z30Only: true),
@@ -313,6 +342,20 @@ class _StudioShellPageState extends State<_StudioShellPage>
     );
   }
 
+  Future<void> _copyDiagnostics(BuildContext context, StudioState s) async {
+    final report = await s.buildDiagnosticsReport();
+    await Clipboard.setData(ClipboardData(text: report));
+    s.log('已复制跨平台诊断报告到剪贴板（${report.length} 字符）');
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已复制跨平台诊断报告（可直接粘贴至 GitHub Issue 或群聊排障）'),
+          duration: Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
   void _openMobileLogsSheet(BuildContext context, StudioState s) {
     final t = IosGlassTokens.of(context);
     showModalBottomSheet<void>(
@@ -349,6 +392,12 @@ class _StudioShellPageState extends State<_StudioShellPage>
                   const SizedBox(width: 8),
                   IosStatusPill(label: '${s.logs.length}', color: t.accent, dot: false),
                   const Spacer(),
+                  IosGlassIconButton(
+                    icon: Icons.bug_report_outlined,
+                    size: 32,
+                    onTap: () => _copyDiagnostics(ctx, s),
+                  ),
+                  const SizedBox(width: 6),
                   IosGlassIconButton(
                     icon: Icons.close_rounded,
                     size: 32,
@@ -589,11 +638,11 @@ class _StudioShellPageState extends State<_StudioShellPage>
             onOpenControlsWorkshop: () => _openControlsWorkshop(context, s),
           ),
           FilmDevelopPage(state: s),
-          if (Platform.isWindows)
+          if (StudioPlatform.supportsPortraitEngine)
             PortraitDarkroomPage(state: s)
           else
             const Scaffold(
-              body: Center(child: Text('人像暗房仅在 Windows 桌面端可用')),
+              body: Center(child: Text('人像暗房仅在桌面端（Windows / macOS）可用')),
             ),
         ];
 
@@ -617,6 +666,11 @@ class _StudioShellPageState extends State<_StudioShellPage>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    // Reserve top-left inset for macOS native traffic-light window controls
+                    if (StudioPlatform.isMacOS)
+                      const DragToMoveArea(
+                        child: SizedBox(height: 28, width: double.infinity),
+                      ),
                     // Brand strip aligned precisely with 44px top bar
                     DragToMoveArea(
                       child: Container(
@@ -834,6 +888,16 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                       const SizedBox(width: 8),
                                       GlassBadge(label: '${s.logs.length}'),
                                       const Spacer(),
+                                      Tooltip(
+                                        message: '复制完整运行环境、网口、FFI/AI 引擎状态与脱敏日志，方便跨平台排障反馈',
+                                        child: GlassButton(
+                                          label: '复制诊断报告',
+                                          icon: Icons.bug_report_outlined,
+                                          compact: true,
+                                          onPressed: () => _copyDiagnostics(context, s),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
                                       SpringPress(
                                         onTap: () => setState(() => _logDrawerOpen = false),
                                         child: Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: HaloColors.inkMuted),
@@ -904,7 +968,7 @@ class _SidebarNavRowState extends State<_SidebarNavRow> {
   @override
   Widget build(BuildContext context) {
     final active = widget.selected;
-    return SpringPress(
+    final row = SpringPress(
       pressedScale: 0.975,
       onTap: widget.onTap,
       child: MouseRegion(
@@ -925,19 +989,49 @@ class _SidebarNavRowState extends State<_SidebarNavRow> {
                 color: active ? HaloColors.tealBright : HaloColors.inkMuted,
               ),
               const SizedBox(width: 9),
-              Text(
-                widget.spec.label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: active ? FontWeight.w500 : FontWeight.w400,
-                  color: active ? HaloColors.ink : HaloColors.inkSecondary,
+              Expanded(
+                child: Text(
+                  widget.spec.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                    color: active ? HaloColors.ink : HaloColors.inkSecondary,
+                  ),
                 ),
               ),
+              if (widget.spec.stepTag != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    color: active
+                        ? HaloColors.tealBright.withValues(alpha: 0.18)
+                        : HaloColors.surfaceSunken,
+                    border: Border.all(
+                      color: active
+                          ? HaloColors.tealBright.withValues(alpha: 0.45)
+                          : HaloColors.hairline,
+                      width: 0.7,
+                    ),
+                  ),
+                  child: Text(
+                    widget.spec.stepTag!,
+                    style: TextStyle(
+                      fontSize: 9.2,
+                      fontWeight: FontWeight.w600,
+                      color: active ? HaloColors.tealBright : HaloColors.inkMuted,
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
       ),
     );
+    final tip = widget.spec.flowTip;
+    return tip == null ? row : Tooltip(message: tip, child: row);
   }
 }
 

@@ -1480,6 +1480,18 @@ pub fn default_cache_dir() -> PathBuf {
             return PathBuf::from(t).join("HaloLabZ30Studio").join("portrait_cache");
         }
     }
+    if cfg!(target_os = "macos") {
+        if let Ok(home) = std::env::var("HOME") {
+            let t = home.trim();
+            if !t.is_empty() {
+                return PathBuf::from(t)
+                    .join("Library")
+                    .join("Caches")
+                    .join("HaloLabZ30Studio")
+                    .join("portrait_cache");
+            }
+        }
+    }
     std::env::temp_dir().join("halolab_portrait_cache")
 }
 
@@ -1492,6 +1504,11 @@ pub fn default_models_dir() -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
+            // macOS .app bundle: <App.app>/Contents/MacOS/halolab-portrait-engine -> Contents/Resources/models/portrait
+            let bundle_models = exe_dir.join("..").join("Resources").join("models").join("portrait");
+            if bundle_models.join("manifest.json").is_file() || bundle_models.is_dir() {
+                return bundle_models;
+            }
             // Portable bundle: <dist>\engines\portrait\halolab-portrait-engine.exe -> <dist>\models\portrait
             let dist_models = exe_dir.join("..").join("..").join("models").join("portrait");
             if dist_models.join("manifest.json").is_file() || dist_models.is_dir() {
@@ -1503,9 +1520,38 @@ pub fn default_models_dir() -> PathBuf {
             }
         }
     }
+    if cfg!(target_os = "macos") {
+        if let Ok(home) = std::env::var("HOME") {
+            let t = home.trim();
+            if !t.is_empty() {
+                let user_models = PathBuf::from(t)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("HaloLabZ30Studio")
+                    .join("models")
+                    .join("portrait");
+                if user_models.join("manifest.json").is_file() || user_models.is_dir() {
+                    return user_models;
+                }
+            }
+        }
+    }
     let dev_models = PathBuf::from(r"E:\HaloLabModels\portrait");
     if dev_models.is_dir() {
         return dev_models;
+    }
+    if cfg!(target_os = "macos") {
+        if let Ok(home) = std::env::var("HOME") {
+            let t = home.trim();
+            if !t.is_empty() {
+                return PathBuf::from(t)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("HaloLabZ30Studio")
+                    .join("models")
+                    .join("portrait");
+            }
+        }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {

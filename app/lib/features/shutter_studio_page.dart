@@ -10,6 +10,7 @@ import 'package:z30_ptpip/z30_ptpip.dart';
 import '../core/android_platform.dart';
 import '../core/half_press_synth.dart';
 import '../core/native_core.dart';
+import '../core/studio_platform.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
 import '../widgets/ios_liquid_glass.dart';
@@ -59,6 +60,53 @@ class _WinWavPlayer {
     if (_activeBuf != null) {
       calloc.free(_activeBuf!);
       _activeBuf = null;
+    }
+  }
+}
+
+/// Zero-dependency macOS native WAV preview player backed by `/usr/bin/afplay`.
+class _MacWavPlayer {
+  static Process? _proc;
+  static File? _tmpFile;
+
+  static bool playMemoryWav(Uint8List wavBytes) {
+    if (!Platform.isMacOS || wavBytes.length < 44) return false;
+    stop();
+    try {
+      final f = File(
+        '${Directory.systemTemp.path}/halolab_shutter_${DateTime.now().microsecondsSinceEpoch}.wav',
+      );
+      f.writeAsBytesSync(wavBytes, flush: true);
+      _tmpFile = f;
+      Process.start('/usr/bin/afplay', [f.path]).then((p) {
+        _proc = p;
+        p.exitCode.whenComplete(() {
+          if (identical(_proc, p)) _proc = null;
+          try {
+            if (f.existsSync()) f.deleteSync();
+          } catch (_) {}
+        });
+      }).catchError((_) {});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static void stop() {
+    final p = _proc;
+    _proc = null;
+    if (p != null) {
+      try {
+        p.kill();
+      } catch (_) {}
+    }
+    final f = _tmpFile;
+    _tmpFile = null;
+    if (f != null) {
+      try {
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
     }
   }
 }
@@ -122,6 +170,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
   @override
   void dispose() {
     _WinWavPlayer.stop();
+    _MacWavPlayer.stop();
     AndroidPlatformBridge.stopWav();
     super.dispose();
   }
@@ -150,7 +199,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
   Future<void> _loadPreset(int presetId, {bool autoPlay = true}) async {
     final core = widget.state.nativeCore;
     if (core == null) {
-      setState(() => _status = '缺少 z30_core_api.dll，无法合成预设音频。');
+      setState(() => _status = '缺少 ${StudioPlatform.coreLibraryName}，无法合成预设音频。');
       return;
     }
     final spec = _presets[presetId];
@@ -238,8 +287,12 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
   }
 
   void _playWavBytes(Uint8List wav) {
-    if (Platform.isAndroid) {
-      AndroidPlatformBridge.playWavMemory(wav);
+    if (StudioPlatform.isMobile) {
+      MobilePlatformBridge.playWavMemory(wav);
+    } else if (Platform.isMacOS) {
+      if (!_MacWavPlayer.playMemoryWav(wav) && mounted) {
+        setState(() => _status = 'macOS 试听启动失败，请确认系统自带 afplay 可用。');
+      }
     } else if (!_WinWavPlayer.playMemoryWav(wav)) {
       if (mounted) setState(() => _status = '当前平台不支持原生内存 WAV 试听。');
     }
@@ -257,7 +310,7 @@ class _ShutterStudioPageState extends State<ShutterStudioPage> {
     final f = File(card.shutterWavPath(slot));
     if (!f.existsSync()) return;
     final bytes = await f.readAsBytes();
-    _WinWavPlayer.playMemoryWav(bytes);
+    _playWavBytes(bytes);
     setState(() => _status = '正在试听 SD 卡现役音效：${_slotDisplayName(slot)}（${bytes.length} B）。');
   }
 

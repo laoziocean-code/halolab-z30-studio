@@ -11,28 +11,31 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef _WIN32
+typedef wchar_t portrait_path_char_t;
+#else
+typedef char portrait_path_char_t;
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct PortraitOrtSession PortraitOrtSession;
 
-// Load DirectML.dll + onnxruntime.dll by absolute path.
-//   runtimeDir search: HALOLAB_PORTRAIT_RUNTIME env -> <exeDir>\runtime ->
-//   E:\HaloLabModels\runtime\probe_dml
-//   DirectML.dll search: runtimeDir -> HALOLAB_DIRECTML env ->
-//   E:\HaloLabModels\runtime\directml\1.15.4
-// `runtime_dir_override` may be NULL (use search order) or an explicit dir.
+// Load ORT runtime library by absolute path (DirectML + onnxruntime.dll on Windows;
+// libonnxruntime.dylib with optional CoreML EP on macOS).
+// `runtime_dir_override` may be NULL/empty (use search order) or an explicit dir.
 // Returns NULL on success, or a bridge-owned error string on failure.
-const char* portrait_ort_init(const wchar_t* runtime_dir_override);
+const char* portrait_ort_init(const portrait_path_char_t* runtime_dir_override);
 
 // Returns bridge-owned string like "1.24.4 (api 24)" or "(uninitialized)".
 const char* portrait_ort_version(void);
 
-// Create a session for `model_path` with device "auto" | "directml" | "cpu".
-// On success `used_device` receives "directml" or "cpu" (NUL-terminated,
+// Create a session for `model_path` with device "auto" | "directml" | "coreml" | "cpu".
+// On success `used_device` receives "directml", "coreml", or "cpu" (NUL-terminated,
 // buffer of `used_device_len` bytes). Returns NULL on failure.
-PortraitOrtSession* portrait_ort_create_session(const wchar_t* model_path,
+PortraitOrtSession* portrait_ort_create_session(const portrait_path_char_t* model_path,
                                                 const char* device,
                                                 char* used_device,
                                                 int used_device_len);

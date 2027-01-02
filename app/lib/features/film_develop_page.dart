@@ -960,6 +960,8 @@ class _FilmDevelopPageState extends State<FilmDevelopPage> {
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    // 专业单图精调模式由 ColorGradingWorkbench 自行处理快捷键，避免对比墙拦截
+    if (_proSingleMode) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
       if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
           event.logicalKey == LogicalKeyboardKey.arrowUp) {

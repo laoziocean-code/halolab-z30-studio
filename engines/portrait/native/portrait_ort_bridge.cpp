@@ -6,9 +6,21 @@
 // unit is compiled with /c and never links against onnxruntime.lib, keeping
 // the engine process fully isolated from the host app's ORT 1.32.0.
 
-#define NOMINMAX
-#include <windows.h>
-#include <objbase.h>
+#ifdef _WIN32
+#  define NOMINMAX
+#  include <windows.h>
+#  include <objbase.h>
+#  define PORTRAIT_STRDUP _strdup
+#else
+#  include <dlfcn.h>
+#  include <limits.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#  if defined(__APPLE__)
+#    include <mach-o/dyld.h>
+#  endif
+#  define PORTRAIT_STRDUP strdup
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -24,8 +36,14 @@
 
 #include "onnxruntime_c_api.h"
 
-#if ORT_API_VERSION != 24
-#error "This bridge targets ORT API 24 (Microsoft.ML.OnnxRuntime.DirectML 1.24.4). Point build.rs at the matching header."
+#ifdef _WIN32
+#  if ORT_API_VERSION != 24
+#    error "This bridge targets ORT API 24 (Microsoft.ML.OnnxRuntime.DirectML 1.24.4). Point build.rs at the matching header."
+#  endif
+#else
+#  if ORT_API_VERSION < 20
+#    error "macOS/POSIX portrait bridge requires ONNX Runtime C API >= 20."
+#  endif
 #endif
 
 namespace {
@@ -33,12 +51,20 @@ namespace {
 const OrtApi* g_api = nullptr;
 OrtEnv* g_env = nullptr;
 OrtMemoryInfo* g_mem = nullptr;
+#ifdef _WIN32
 HMODULE g_h_dml = nullptr;
 HMODULE g_h_ort = nullptr;
+#else
+void* g_h_ort = nullptr;
+#endif
 std::mutex g_mutex;
 
 typedef const OrtApiBase* (ORT_API_CALL* OrtGetApiBaseFn)(void);
+#ifdef _WIN32
 typedef OrtStatus* (ORT_API_CALL* AppendDmlFn)(OrtSessionOptions*, int);
+#else
+typedef OrtStatus* (*AppendCoreMlFn)(OrtSessionOptions*, uint32_t);
+#endif
 
 thread_local char g_last_error[1024] = {0};
 
@@ -57,6 +83,7 @@ bool check_status(const char* what, OrtStatus* st) {
   return false;
 }
 
+#ifdef _WIN32
 std::wstring env_wstring(const wchar_t* name) {
   const DWORD len = GetEnvironmentVariableW(name, nullptr, 0);
   if (len == 0) return L"";
@@ -166,11 +193,92 @@ AppendDmlFn resolve_append_dml() {
   return reinterpret_cast<AppendDmlFn>(
       GetProcAddress(g_h_ort, "OrtSessionOptionsAppendExecutionProvider_DML"));
 }
+#else
+std::string env_string(const char* name) {
+  const char* v = std::getenv(name);
+  return v ? std::string(v) : std::string();
+}
+
+std::string join_path(const std::string& dir, const char* file) {
+  if (dir.empty()) return std::string(file);
+  std::string p = dir;
+  if (p.back() != '/') p.push_back('/');
+  p += file;
+  return p;
+}
+
+bool file_exists(const std::string& path) {
+  struct stat st {};
+  return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+std::string executable_dir() {
+#if defined(__APPLE__)
+  uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  if (size == 0) return "";
+  std::string buf(size, '\0');
+  if (_NSGetExecutablePath(&buf[0], &size) != 0) return "";
+  char resolved[PATH_MAX] = {0};
+  const char* real = realpath(buf.c_str(), resolved);
+  std::string exe = real ? std::string(real) : std::string(buf.c_str());
+#else
+  char buf[PATH_MAX] = {0};
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n <= 0) return "";
+  std::string exe(buf, static_cast<size_t>(n));
+#endif
+  size_t slash = exe.find_last_of('/');
+  return slash == std::string::npos ? "" : exe.substr(0, slash);
+}
+
+void* load_ort_dylib(const std::string& explicit_dir) {
+  const char* lib_name =
+#if defined(__APPLE__)
+      "libonnxruntime.dylib";
+#else
+      "libonnxruntime.so";
+#endif
+  std::vector<std::string> candidates;
+  if (!explicit_dir.empty()) {
+    candidates.push_back(join_path(explicit_dir, lib_name));
+  }
+  {
+    std::string d = env_string("HALOLAB_PORTRAIT_RUNTIME");
+    if (!d.empty()) candidates.push_back(join_path(d, lib_name));
+  }
+  std::string exe_dir = executable_dir();
+  if (!exe_dir.empty()) {
+    candidates.push_back(join_path(exe_dir, std::string("runtime/").append(lib_name).c_str()));
+    candidates.push_back(join_path(exe_dir, std::string("../Frameworks/").append(lib_name).c_str()));
+    candidates.push_back(join_path(exe_dir, std::string("../../Frameworks/").append(lib_name).c_str()));
+    candidates.push_back(join_path(exe_dir, lib_name));
+  }
+  for (const auto& p : candidates) {
+    if (!file_exists(p)) continue;
+    void* h = dlopen(p.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (h) return h;
+  }
+  // Final fallback: let dyld resolve via @rpath
+  void* h = dlopen(lib_name, RTLD_NOW | RTLD_LOCAL);
+  if (h) return h;
+  const char* err = dlerror();
+  snprintf(g_last_error, sizeof(g_last_error),
+           "%s not found in search path (%s)", lib_name, err ? err : "unknown");
+  return nullptr;
+}
+
+AppendCoreMlFn resolve_append_coreml() {
+  if (!g_h_ort) return nullptr;
+  return reinterpret_cast<AppendCoreMlFn>(
+      dlsym(g_h_ort, "OrtSessionOptionsAppendExecutionProvider_CoreML"));
+}
+#endif
 
 struct SessionCore {
   OrtSession* session = nullptr;
   char used_device[16] = "cpu";
-  bool dml_attached = false;
+  bool gpu_attached = false;
   std::mutex run_mutex;
 };
 
@@ -187,10 +295,11 @@ size_t tensor_elem_count(const int64_t* dims, int rank) {
 
 extern "C" {
 
-const char* portrait_ort_init(const wchar_t* runtime_dir_override) {
+const char* portrait_ort_init(const portrait_path_char_t* runtime_dir_override) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_env) return nullptr; // already initialized
 
+#ifdef _WIN32
   std::wstring explicit_dir = runtime_dir_override ? runtime_dir_override : L"";
   if (explicit_dir.empty()) {
     explicit_dir = env_wstring(L"HALOLAB_PORTRAIT_RUNTIME");
@@ -204,8 +313,19 @@ const char* portrait_ort_init(const wchar_t* runtime_dir_override) {
 
   auto get_base = reinterpret_cast<OrtGetApiBaseFn>(
       GetProcAddress(g_h_ort, "OrtGetApiBase"));
+#else
+  std::string explicit_dir = runtime_dir_override ? runtime_dir_override : "";
+  if (explicit_dir.empty()) {
+    explicit_dir = env_string("HALOLAB_PORTRAIT_RUNTIME");
+  }
+  g_h_ort = load_ort_dylib(explicit_dir);
+  if (!g_h_ort) return g_last_error;
+
+  auto get_base = reinterpret_cast<OrtGetApiBaseFn>(
+      dlsym(g_h_ort, "OrtGetApiBase"));
+#endif
   if (!get_base) {
-    set_last_error("OrtGetApiBase export missing from onnxruntime.dll");
+    set_last_error("OrtGetApiBase export missing from onnxruntime library");
     return g_last_error;
   }
   const OrtApiBase* base = get_base();
@@ -229,13 +349,18 @@ const char* portrait_ort_init(const wchar_t* runtime_dir_override) {
 const char* portrait_ort_version(void) {
   if (!g_api || !g_h_ort) return "(uninitialized)";
   static char buf[64];
-  const OrtApiBase* base = reinterpret_cast<OrtGetApiBaseFn>(
-      GetProcAddress(g_h_ort, "OrtGetApiBase"))();
+#ifdef _WIN32
+  auto get_base = reinterpret_cast<OrtGetApiBaseFn>(GetProcAddress(g_h_ort, "OrtGetApiBase"));
+#else
+  auto get_base = reinterpret_cast<OrtGetApiBaseFn>(dlsym(g_h_ort, "OrtGetApiBase"));
+#endif
+  if (!get_base) return "(uninitialized)";
+  const OrtApiBase* base = get_base();
   snprintf(buf, sizeof(buf), "%s (api %d)", base->GetVersionString(), ORT_API_VERSION);
   return buf;
 }
 
-PortraitOrtSession* portrait_ort_create_session(const wchar_t* model_path,
+PortraitOrtSession* portrait_ort_create_session(const portrait_path_char_t* model_path,
                                                 const char* device,
                                                 char* used_device,
                                                 int used_device_len) {
@@ -254,43 +379,75 @@ PortraitOrtSession* portrait_ort_create_session(const wchar_t* model_path,
   g_api->SetIntraOpNumThreads(opts, 0);
   g_api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
 
-  bool want_dml = (std::strcmp(dev, "directml") == 0) || (std::strcmp(dev, "auto") == 0);
-  if (want_dml) {
+#ifdef _WIN32
+  const char* gpu_name = "directml";
+  bool want_gpu = (std::strcmp(dev, "directml") == 0) || (std::strcmp(dev, "auto") == 0);
+  bool strict_gpu = (std::strcmp(dev, "directml") == 0);
+  if (want_gpu) {
     AppendDmlFn append_dml = resolve_append_dml();
     if (!append_dml || !g_h_dml) {
-      if (std::strcmp(dev, "directml") == 0) {
+      if (strict_gpu) {
         g_api->ReleaseSessionOptions(opts);
         set_last_error("DirectML requested but unavailable (onnxruntime.dll DirectML export "
                        "or DirectML.dll missing)");
         return nullptr;
       }
-      // auto mode: fall through to CPU.
     } else {
       OrtStatus* st = append_dml(opts, 0);
       if (st) {
         g_api->ReleaseStatus(st);
-        if (std::strcmp(dev, "directml") == 0) {
+        if (strict_gpu) {
           g_api->ReleaseSessionOptions(opts);
           set_last_error("OrtSessionOptionsAppendExecutionProvider_DML failed");
           return nullptr;
         }
-        // auto mode: fall through to CPU.
       } else {
         // DirectML EP requires sequential execution and disabled memory pattern.
         OrtStatus* st_mp = g_api->DisableMemPattern(opts);
         if (st_mp) g_api->ReleaseStatus(st_mp);
         OrtStatus* st_em = g_api->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
         if (st_em) g_api->ReleaseStatus(st_em);
-        core->dml_attached = true;
+        core->gpu_attached = true;
       }
     }
   }
+#else
+  const char* gpu_name = "coreml";
+  bool want_gpu = (std::strcmp(dev, "coreml") == 0) ||
+                  (std::strcmp(dev, "directml") == 0) ||
+                  (std::strcmp(dev, "gpu") == 0) ||
+                  (std::strcmp(dev, "auto") == 0);
+  bool strict_gpu = (std::strcmp(dev, "coreml") == 0);
+  if (want_gpu) {
+    AppendCoreMlFn append_coreml = resolve_append_coreml();
+    if (!append_coreml) {
+      if (strict_gpu) {
+        g_api->ReleaseSessionOptions(opts);
+        set_last_error("CoreML requested but OrtSessionOptionsAppendExecutionProvider_CoreML is missing");
+        return nullptr;
+      }
+    } else {
+      // coreml_flags = 0 (allow CPU/GPU/ANE default dispatch with subgraphs).
+      OrtStatus* st = append_coreml(opts, 0);
+      if (st) {
+        g_api->ReleaseStatus(st);
+        if (strict_gpu) {
+          g_api->ReleaseSessionOptions(opts);
+          set_last_error("OrtSessionOptionsAppendExecutionProvider_CoreML failed");
+          return nullptr;
+        }
+      } else {
+        core->gpu_attached = true;
+      }
+    }
+  }
+#endif
 
   if (!check_status("CreateSession", g_api->CreateSession(g_env, model_path, opts, &core->session))) {
     g_api->ReleaseSessionOptions(opts);
-    if (core->dml_attached && std::strcmp(dev, "auto") == 0) {
-      // auto mode: retry with pure CPU options when DML session creation fails.
-      core->dml_attached = false;
+    if (core->gpu_attached && !strict_gpu) {
+      // auto mode: retry with pure CPU options when GPU/CoreML session creation fails.
+      core->gpu_attached = false;
       OrtSessionOptions* cpu_opts = nullptr;
       if (check_status("CreateSessionOptions(cpu)", g_api->CreateSessionOptions(&cpu_opts))) {
         g_api->SetIntraOpNumThreads(cpu_opts, 0);
@@ -299,7 +456,7 @@ PortraitOrtSession* portrait_ort_create_session(const wchar_t* model_path,
                                    g_api->CreateSession(g_env, model_path, cpu_opts, &core->session));
         g_api->ReleaseSessionOptions(cpu_opts);
         if (ok_cpu) {
-          core->dml_attached = false;
+          core->gpu_attached = false;
         } else {
           return nullptr;
         }
@@ -313,7 +470,7 @@ PortraitOrtSession* portrait_ort_create_session(const wchar_t* model_path,
   g_api->ReleaseSessionOptions(opts);
 
   std::snprintf(core->used_device, sizeof(core->used_device), "%s",
-                core->dml_attached ? "directml" : "cpu");
+                core->gpu_attached ? gpu_name : "cpu");
   if (used_device && used_device_len > 0) {
     std::snprintf(used_device, used_device_len, "%s", core->used_device);
   }
@@ -451,7 +608,7 @@ int portrait_ort_run_multi(PortraitOrtSession* session,
         for (auto* v : input_values) g_api->ReleaseValue(v);
         return 1;
       }
-      names[i] = _strdup(nm);
+      names[i] = PORTRAIT_STRDUP(nm);
       g_api->AllocatorFree(alloc, nm);
       if (!names[i]) {
         for (size_t k = 0; k <= i; ++k) free(names[k]);
@@ -463,8 +620,8 @@ int portrait_ort_run_multi(PortraitOrtSession* session,
 
   std::vector<OrtValue*> outputs(num_outputs, nullptr);
   {
-    std::unique_lock<std::mutex> dml_lock(core->run_mutex, std::defer_lock);
-    if (core->dml_attached) dml_lock.lock();
+    std::unique_lock<std::mutex> gpu_lock(core->run_mutex, std::defer_lock);
+    if (core->gpu_attached) gpu_lock.lock();
     if (!check_status("Run",
                       g_api->Run(core->session, nullptr, in_names_c.data(), input_values.data(),
                                  static_cast<size_t>(input_count), names.data(), num_outputs, outputs.data()))) {
@@ -596,9 +753,13 @@ void portrait_ort_shutdown(void) {
   if (g_env && g_api) g_api->ReleaseEnv(g_env);
   g_env = nullptr;
   g_api = nullptr;
+#ifdef _WIN32
   if (g_h_dml) FreeLibrary(g_h_dml);
   if (g_h_ort) FreeLibrary(g_h_ort);
   g_h_dml = nullptr;
+#else
+  if (g_h_ort) dlclose(g_h_ort);
+#endif
   g_h_ort = nullptr;
 }
 

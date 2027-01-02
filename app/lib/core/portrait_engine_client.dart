@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'frame_rpc.dart';
+import 'studio_platform.dart';
 
 /// 协议常量（对齐 docs/portrait/PORTRAIT_ENGINE_PROTOCOL.md V1.0）。
 const String kPortraitProtocolVersion = '1.0.0';
@@ -323,24 +324,29 @@ class PortraitEngineClient {
   String get activeDevice => _activeDevice;
   List<String> get recentStderr => List.unmodifiable(_stderrRing);
 
-  /// 探测人像引擎可执行文件路径（仅 Windows 生效）。
-  /// 优先级：用户配置 → `<exeDir>\engines\portrait\halolab-portrait-engine.exe` → 开发构建产物路径。
+  /// 探测人像引擎可执行文件路径（Windows / macOS 桌面端生效）。
+  /// 优先级：用户配置 → macOS Bundle / Windows 便携目录 → 开发构建产物路径。
   static String? detectExecutable({String? preferredPath}) {
-    if (!Platform.isWindows) return null;
+    if (!StudioPlatform.supportsPortraitEngine) return null;
     final sep = Platform.pathSeparator;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final cwd = Directory.current.path;
+    final binName = StudioPlatform.portraitExecutableName;
+    final macContents = StudioPlatform.macOsBundleContentsDir;
 
     final candidates = <String>[
       if (preferredPath != null && preferredPath.trim().isNotEmpty)
         preferredPath.trim(),
-      '$exeDir${sep}engines${sep}portrait${sep}halolab-portrait-engine.exe',
-      r'D:\devtools\target_portrait\release\halolab-portrait-engine.exe',
-      r'D:\devtools\target_portrait\debug\halolab-portrait-engine.exe',
-      '$cwd${sep}engines${sep}portrait${sep}target${sep}release${sep}halolab-portrait-engine.exe',
-      '$cwd${sep}..${sep}engines${sep}portrait${sep}target${sep}release${sep}halolab-portrait-engine.exe',
-      '$cwd${sep}engines${sep}portrait${sep}target${sep}debug${sep}halolab-portrait-engine.exe',
-      '$cwd${sep}..${sep}engines${sep}portrait${sep}target${sep}debug${sep}halolab-portrait-engine.exe',
+      if (macContents != null) '$macContents/MacOS/$binName',
+      if (macContents != null) '$macContents/Resources/engines/portrait/$binName',
+      '$exeDir${sep}engines${sep}portrait$sep$binName',
+      if (Platform.isMacOS) '$exeDir$sep$binName',
+      if (Platform.isWindows) r'D:\devtools\target_portrait\release\halolab-portrait-engine.exe',
+      if (Platform.isWindows) r'D:\devtools\target_portrait\debug\halolab-portrait-engine.exe',
+      '$cwd${sep}engines${sep}portrait${sep}target${sep}release$sep$binName',
+      '$cwd$sep..${sep}engines${sep}portrait${sep}target${sep}release$sep$binName',
+      '$cwd${sep}engines${sep}portrait${sep}target${sep}debug$sep$binName',
+      '$cwd$sep..${sep}engines${sep}portrait${sep}target${sep}debug$sep$binName',
     ];
 
     for (final c in candidates) {
@@ -350,7 +356,7 @@ class PortraitEngineClient {
   }
 
   /// 解析最终生效的人像模型目录：
-  /// 优先级：UI 持久化目录 → `HALOLAB_PORTRAIT_MODELS` 环境变量 → `<exeDir>\models\portrait` → 开发目录 `E:\HaloLabModels\portrait`。
+  /// 优先级：UI 持久化目录 → `HALOLAB_PORTRAIT_MODELS` 环境变量 → Bundle/便携目录 `models/portrait` → 用户目录 / 开发目录。
   static String resolveModelsDir({String? configuredDir}) {
     if (configuredDir != null && configuredDir.trim().isNotEmpty) {
       return configuredDir.trim();
@@ -358,10 +364,20 @@ class PortraitEngineClient {
     final envDir = Platform.environment['HALOLAB_PORTRAIT_MODELS']?.trim() ?? '';
     if (envDir.isNotEmpty) return envDir;
     final sep = Platform.pathSeparator;
+    final macRes = StudioPlatform.macOsBundleResourcesDir;
+    if (macRes != null) {
+      final macBundled = '$macRes/models/portrait';
+      if (File('$macBundled/manifest.json').existsSync() || Directory(macBundled).existsSync()) {
+        return macBundled;
+      }
+    }
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final bundled = '$exeDir${sep}models${sep}portrait';
     if (File('$bundled${sep}manifest.json').existsSync() || Directory(bundled).existsSync()) {
       return bundled;
+    }
+    if (Platform.isMacOS) {
+      return '${StudioPlatform.appSupportDir}${sep}models${sep}portrait';
     }
     if (Directory(kDefaultPortraitModelsDir).existsSync()) {
       return kDefaultPortraitModelsDir;
@@ -371,9 +387,9 @@ class PortraitEngineClient {
 
   /// 仅在尚未启动时懒启动进程（带单飞锁防并发拉起孤儿进程）。
   Future<void> ensureStarted({String? executablePath}) async {
-    if (!Platform.isWindows) {
+    if (!StudioPlatform.supportsPortraitEngine) {
       throw const PortraitEngineException(
-        '人像暗房引擎仅在 Windows 桌面端受支持',
+        '人像暗房引擎仅在桌面端（Windows / macOS）受支持',
         code: 'INVALID_PARAMS',
       );
     }
@@ -398,8 +414,8 @@ class PortraitEngineClient {
     final exe = executablePath ??
         detectExecutable(preferredPath: preferredExecutablePath);
     if (exe == null || !File(exe).existsSync()) {
-      throw const PortraitEngineException(
-        '未找到 halolab-portrait-engine.exe，请先编译或检查安装目录',
+      throw PortraitEngineException(
+        '未找到 ${StudioPlatform.portraitExecutableName}，请先编译或检查安装目录',
         code: 'INTERNAL_ERROR',
       );
     }

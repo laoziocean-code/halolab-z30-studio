@@ -2,11 +2,20 @@
 // Loads YuNet (face + 5 keypoints, MIT) and OCEC-S (open/closed eye, MIT)
 // via the official Microsoft ONNX Runtime C API.
 
-#define NOMINMAX
-#include <windows.h>
+#ifdef _WIN32
+#  define NOMINMAX
+#  include <windows.h>
+#  define Z30_EXPORT __declspec(dllexport)
+using z30_path_char_t = wchar_t;
+#else
+#  include <dlfcn.h>
+#  define Z30_EXPORT __attribute__((visibility("default")))
+using z30_path_char_t = char;
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -143,11 +152,52 @@ float run_ocec_eye_crop(const uint8_t* rgba, int w, int h, float cx, float cy, f
     return prob;
 }
 
+bool create_session_with_fallback(const z30_path_char_t* model_path, OrtSession** out_session) {
+    if (!model_path || !out_session) return false;
+    *out_session = nullptr;
+    OrtSessionOptions* opts = nullptr;
+    if (!check_status(g_ort->CreateSessionOptions(&opts))) return false;
+    g_ort->SetIntraOpNumThreads(opts, 2);
+    g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_BASIC);
+
+#if defined(__APPLE__)
+    // Optional CoreML EP opt-in via HALOLAB_ONNX_COREML=1 (default CPU is ~6-15ms on Apple Silicon
+    // with zero CoreML graph compilation latency or dynamic-op fallback jitter).
+    const char* want_coreml = std::getenv("HALOLAB_ONNX_COREML");
+    if (want_coreml && std::strcmp(want_coreml, "1") == 0) {
+        using AppendCoreMlFn = OrtStatus* (*)(OrtSessionOptions*, uint32_t);
+        auto append_coreml = reinterpret_cast<AppendCoreMlFn>(
+            dlsym(RTLD_DEFAULT, "OrtSessionOptionsAppendExecutionProvider_CoreML"));
+        if (append_coreml) {
+            OrtStatus* st = append_coreml(opts, 0);
+            if (st) g_ort->ReleaseStatus(st);
+        }
+    }
+#endif
+
+    bool ok = check_status(g_ort->CreateSession(g_env, model_path, opts, out_session));
+    g_ort->ReleaseSessionOptions(opts);
+    if (ok) return true;
+
+#if defined(__APPLE__)
+    // Retry pure CPU if CoreML EP session creation failed.
+    OrtSessionOptions* cpu_opts = nullptr;
+    if (!check_status(g_ort->CreateSessionOptions(&cpu_opts))) return false;
+    g_ort->SetIntraOpNumThreads(cpu_opts, 2);
+    g_ort->SetSessionGraphOptimizationLevel(cpu_opts, ORT_ENABLE_BASIC);
+    ok = check_status(g_ort->CreateSession(g_env, model_path, cpu_opts, out_session));
+    g_ort->ReleaseSessionOptions(cpu_opts);
+    return ok;
+#else
+    return false;
+#endif
+}
+
 } // namespace
 
 extern "C" {
 
-__declspec(dllexport) int z30_onnx_init(const wchar_t* yunet_path, const wchar_t* ocec_path) {
+Z30_EXPORT int z30_onnx_init(const z30_path_char_t* yunet_path, const z30_path_char_t* ocec_path) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!yunet_path || !ocec_path) return -1;
     if (!g_ort) {
@@ -167,17 +217,11 @@ __declspec(dllexport) int z30_onnx_init(const wchar_t* yunet_path, const wchar_t
         }
     }
 
-    OrtSessionOptions* opts = nullptr;
-    if (!check_status(g_ort->CreateSessionOptions(&opts))) return -6;
-    g_ort->SetIntraOpNumThreads(opts, 2);
-    g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_BASIC);
-
     if (g_yunet) { g_ort->ReleaseSession(g_yunet); g_yunet = nullptr; }
     if (g_ocec) { g_ort->ReleaseSession(g_ocec); g_ocec = nullptr; }
 
-    bool ok1 = check_status(g_ort->CreateSession(g_env, yunet_path, opts, &g_yunet));
-    bool ok2 = ok1 && check_status(g_ort->CreateSession(g_env, ocec_path, opts, &g_ocec));
-    g_ort->ReleaseSessionOptions(opts);
+    bool ok1 = create_session_with_fallback(yunet_path, &g_yunet);
+    bool ok2 = ok1 && create_session_with_fallback(ocec_path, &g_ocec);
     if (!ok2) {
         if (g_yunet) { g_ort->ReleaseSession(g_yunet); g_yunet = nullptr; }
         if (g_ocec) { g_ort->ReleaseSession(g_ocec); g_ocec = nullptr; }
@@ -186,13 +230,13 @@ __declspec(dllexport) int z30_onnx_init(const wchar_t* yunet_path, const wchar_t
     return 1;
 }
 
-__declspec(dllexport) int z30_onnx_is_ready() {
+Z30_EXPORT int z30_onnx_is_ready() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return (g_yunet && g_ocec) ? 1 : 0;
 }
 
 // Initializes optional NIMA MobileNet aesthetic scoring model (NHWC [1,224,224,3] -> [1,10] softmax).
-__declspec(dllexport) int z30_onnx_init_aesthetic(const wchar_t* nima_path) {
+Z30_EXPORT int z30_onnx_init_aesthetic(const z30_path_char_t* nima_path) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!nima_path) return -1;
     if (!g_ort) {
@@ -211,13 +255,8 @@ __declspec(dllexport) int z30_onnx_init_aesthetic(const wchar_t* nima_path) {
             return -5;
         }
     }
-    OrtSessionOptions* opts = nullptr;
-    if (!check_status(g_ort->CreateSessionOptions(&opts))) return -6;
-    g_ort->SetIntraOpNumThreads(opts, 2);
-    g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_BASIC);
     if (g_nima) { g_ort->ReleaseSession(g_nima); g_nima = nullptr; }
-    bool ok = check_status(g_ort->CreateSession(g_env, nima_path, opts, &g_nima));
-    g_ort->ReleaseSessionOptions(opts);
+    bool ok = create_session_with_fallback(nima_path, &g_nima);
     if (!ok) {
         g_nima = nullptr;
         return -7;
@@ -225,7 +264,7 @@ __declspec(dllexport) int z30_onnx_init_aesthetic(const wchar_t* nima_path) {
     return 1;
 }
 
-__declspec(dllexport) int z30_onnx_aesthetic_ready() {
+Z30_EXPORT int z30_onnx_aesthetic_ready() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_nima ? 1 : 0;
 }
@@ -233,7 +272,7 @@ __declspec(dllexport) int z30_onnx_aesthetic_ready() {
 // Scores an RGBA8888 image using NIMA MobileNet (AVA 1..10 distribution).
 // Writes weighted mean (1.0..10.0) to out_mean and standard deviation to out_std.
 // Returns 1 on success or negative error code.
-__declspec(dllexport) int z30_onnx_score_aesthetic_rgba(
+Z30_EXPORT int z30_onnx_score_aesthetic_rgba(
     const uint8_t* rgba,
     int width,
     int height,
@@ -309,7 +348,7 @@ __declspec(dllexport) int z30_onnx_score_aesthetic_rgba(
 // out_faces_data writes 8 floats per face:
 //   [x0, y0, x1, y1 (normalized 0..1), det_score, right_eye_open, left_eye_open, face_sharpness]
 // Returns number of detected faces (>=0) or negative error code.
-__declspec(dllexport) int z30_onnx_analyze_rgba(
+Z30_EXPORT int z30_onnx_analyze_rgba(
     const uint8_t* rgba,
     int width,
     int height,

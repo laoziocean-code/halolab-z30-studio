@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../core/ai_color_service.dart';
 import '../core/native_core.dart';
 import '../core/portrait_engine_client.dart';
+import '../core/studio_platform.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
 import '../widgets/ai_hub_dialog.dart';
@@ -50,6 +51,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   final FocusNode _focusNode = FocusNode();
 
   final List<String> _photos = [];
+  bool _sendingToColor = false;
   int _selectedIdx = 0;
 
   PortraitEditState _edit = const PortraitEditState();
@@ -154,6 +156,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     final dev =
         (_init?.activeDevice ?? _caps?.activeDevice ?? _client.activeDevice)
             .toLowerCase();
+    if (dev.contains('coreml')) return 'CoreML';
     return dev.contains('directml') || dev == 'gpu' || dev == 'cuda'
         ? 'DirectML'
         : 'CPU';
@@ -213,17 +216,129 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     _previewImage?.dispose();
     _originalImage?.dispose();
     _beforeCropImage?.dispose();
-    if (widget.client == null && Platform.isWindows) {
+    if (widget.client == null && StudioPlatform.supportsPortraitEngine) {
       unawaited(_client.shutdown());
     }
     super.dispose();
   }
 
   void _consumeIncomingPhotos() {
-    if (!Platform.isWindows) return;
+    if (!StudioPlatform.supportsPortraitEngine) return;
+    final baseUpdates = widget.state.consumePendingPortraitBaseUpdates();
+    if (baseUpdates.isNotEmpty) {
+      unawaited(_applyPortraitBaseUpdates(baseUpdates));
+    }
     final incoming = widget.state.consumePendingPortraitDarkroomPaths();
     if (incoming.isEmpty) return;
     unawaited(_addPhotos(incoming));
+  }
+
+  /// Swaps the underlying color-graded base image in-place while preserving all portrait retouch edits,
+  /// masks, liquify strokes, undo history, and sidecar state.
+  Future<void> _applyPortraitBaseUpdates(
+    List<({String sourcePath, String oldPath, String newPath})> updates,
+  ) async {
+    String? targetToOpen;
+    var preservedCount = 0;
+    for (final u in updates) {
+      final idx = _photos.indexOf(u.oldPath);
+      if (idx >= 0) {
+        final preservedEdit = _currentPhoto == u.oldPath
+            ? _edit
+            : (_editCache[u.oldPath] ?? await _store.load(u.oldPath) ?? const PortraitEditState());
+        final preservedHistory = _histories[u.oldPath];
+        _editCache[u.newPath] = preservedEdit;
+        if (preservedHistory != null) {
+          _histories[u.newPath] = preservedHistory;
+        }
+        _photos[idx] = u.newPath;
+        if (_checkedPhotos.remove(u.oldPath)) {
+          _checkedPhotos.add(u.newPath);
+        }
+        unawaited(_store.save(u.newPath, preservedEdit));
+        _selectedIdx = idx;
+        targetToOpen = u.newPath;
+        preservedCount++;
+      } else {
+        if (!_photos.contains(u.newPath)) {
+          _photos.add(u.newPath);
+        }
+        _selectedIdx = _photos.indexOf(u.newPath);
+        targetToOpen = u.newPath;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _statusText = preservedCount > 0
+          ? '已同步更新色彩底图，原有人像精修参数已完整保留'
+          : '已载入更新后的色彩底图';
+    });
+    if (preservedCount > 0) {
+      widget.state.showToast('已同步更新色彩底图，原有人像精修参数已完整保留');
+    }
+    if (targetToOpen != null) {
+      await _openPhotoSession(targetToOpen);
+    }
+  }
+
+  /// Losslessly exports the current retouched portrait as an uncompressed 16-bit TIFF
+  /// and sends it directly back to Color Grading for further film/color finishing.
+  Future<void> _sendCurrentToColorGrading() async {
+    final path = _currentPhoto;
+    final sid = _activeSessionId;
+    if (path == null || _sendingToColor) return;
+    if (sid == null || !_engineReady || _crashed) {
+      widget.state.sendPhotosToFilmDevelop([path]);
+      return;
+    }
+    setState(() {
+      _sendingToColor = true;
+      _statusText = '正在将人像精修成片无损（16-bit TIFF）送回色彩管理…';
+    });
+    try {
+      final handoffDir = Directory(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}halolab_portrait_handoff',
+      );
+      if (!await handoffDir.exists()) {
+        await handoffDir.create(recursive: true);
+      }
+      try {
+        final existing = handoffDir.listSync().whereType<File>().toList()
+          ..sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+        for (final old in existing.skip(20)) {
+          old.deleteSync();
+        }
+      } catch (_) {}
+      final base = _fileName(path)
+          .replaceAll(RegExp(r'\.[^.]+$'), '')
+          .replaceAll(RegExp(r'[^\w\u4e00-\u9fa5-]'), '_');
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final outPath =
+          '${handoffDir.path}${Platform.pathSeparator}${base}_retouched_$ts.tif';
+      final res = await _client.exportImage(
+        sessionId: sid,
+        outputPath: outPath,
+        format: 'tiff',
+        tiffCompression: 'none',
+        colorSpace: 'srgb',
+        preserveExif: true,
+        preserveIcc: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _sendingToColor = false;
+        _statusText = '已将人像精修成片送回色彩管理';
+      });
+      widget.state.showToast('已携带人像精修结果（16-bit TIFF）送回色彩管理');
+      widget.state.sendPhotosToFilmDevelop([res.outputPath]);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sendingToColor = false;
+        _statusText = '送回色彩管理失败：$e';
+      });
+      widget.state.showToast('送回色彩管理失败：$e', isError: true);
+    }
   }
 
   void _handleEngineEvent(PortraitEngineEvent ev) {
@@ -252,9 +367,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   }
 
   Future<bool> _ensureEngineInitialized({String? mockFault}) async {
-    if (!Platform.isWindows) {
+    if (!StudioPlatform.supportsPortraitEngine) {
       if (mounted) {
-        setState(() => _statusText = '人像暗房引擎仅在 Windows 桌面端受支持');
+        setState(() => _statusText = '人像暗房引擎仅在桌面端（Windows / macOS）受支持');
       }
       return false;
     }
@@ -356,7 +471,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   }
 
   Future<void> _pickModelsDirectory() async {
-    if (!Platform.isWindows) return;
+    if (!StudioPlatform.supportsPortraitEngine) return;
     final selected = await FilePicker.platform.getDirectoryPath(
       dialogTitle: '选择人像模型目录（含 manifest.json 与 .onnx）',
       initialDirectory: Directory(_resolvedModelsDir).existsSync() ? _resolvedModelsDir : null,
@@ -368,7 +483,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   }
 
   Future<void> _restartAndRecover() async {
-    if (!Platform.isWindows) return;
+    if (!StudioPlatform.supportsPortraitEngine) return;
     final epoch = ++_sessionEpoch;
     setState(() {
       _crashed = false;
@@ -385,7 +500,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   }
 
   Future<void> _pickPhotos() async {
-    if (!Platform.isWindows) return;
+    if (!StudioPlatform.supportsPortraitEngine) return;
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: const [
@@ -405,7 +520,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   }
 
   Future<void> _addPhotos(List<String> paths) async {
-    if (!Platform.isWindows) return;
+    if (!StudioPlatform.supportsPortraitEngine) return;
     final added = <String>[];
     for (final p in paths) {
       if (p.trim().isEmpty) continue;
@@ -438,7 +553,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   }
 
   Future<void> _openPhotoSession(String path) async {
-    if (!Platform.isWindows) return;
+    if (!StudioPlatform.supportsPortraitEngine) return;
     final epoch = ++_sessionEpoch;
     final prevSessionId = _activeSessionId;
     _previewDebounce?.cancel();
@@ -1143,6 +1258,25 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   }) =>
       _withModuleValueOn(_edit, module, key, value, globalModule: globalModule);
 
+  void _restorePortraitToOriginal({required bool keepOrientation}) {
+    if (_currentPhoto == null) return;
+    final next = keepOrientation
+        ? PortraitEditState(
+            rotationQuarter: _edit.rotationQuarter,
+            flipHorizontal: _edit.flipHorizontal,
+            revision: _edit.revision,
+          )
+        : PortraitEditState(revision: _edit.revision);
+    _commitEdit(next, immediate: true);
+    setState(() {
+      _appliedAiPlanId = null;
+      _statusText = keepOrientation
+          ? '已还原至原图（保留旋转/翻转），按 Ctrl+Z 可撤销'
+          : '已彻底还原至原图（含旋转/翻转），按 Ctrl+Z 可撤销';
+    });
+    widget.state.showToast(_statusText);
+  }
+
   void _resetModule(String moduleId) {
     final fid = _edit.selectedFaceId;
     if (fid != null && fid.isNotEmpty && _perFaceModules.contains(moduleId)) {
@@ -1560,8 +1694,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (!Platform.isWindows) {
-      return const Center(child: Text('人像暗房仅在 Windows 桌面端可用'));
+    if (!StudioPlatform.supportsPortraitEngine) {
+      return const Center(child: Text('人像暗房仅在桌面端（Windows / macOS）可用'));
     }
 
     return Focus(
@@ -1619,7 +1753,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                       ),
                       GlassBadge(
                         label: _deviceLabel,
-                        color: _deviceLabel == 'DirectML'
+                        color: (_deviceLabel == 'DirectML' || _deviceLabel == 'CoreML')
                             ? HaloColors.tealBright
                             : HaloColors.inkSecondary,
                       ),
@@ -1679,6 +1813,18 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                         icon: Icons.restart_alt_rounded,
                         compact: true,
                         onPressed: _restartAndRecover,
+                      ),
+                      Tooltip(
+                        message: '将当前已精修的人像以无损 16-bit TIFF 直接送回色彩管理继续调色/加胶片',
+                        child: GlassButton(
+                          key: const ValueKey('portrait_send_back_color_btn'),
+                          label: _sendingToColor ? '回传中…' : '送回色彩管理',
+                          icon: Icons.palette_outlined,
+                          compact: true,
+                          onPressed: (_currentPhoto == null || _sendingToColor || _exporting)
+                              ? null
+                              : _sendCurrentToColorGrading,
+                        ),
                       ),
                       if (_exporting)
                         GlassButton(
@@ -1874,14 +2020,46 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                               ),
                               const SizedBox(width: 8),
                               Expanded(
-                                child: Text(_fileName(p),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                        fontSize: 11,
-                                        color: selected
-                                            ? HaloColors.ink
-                                            : HaloColors.inkSecondary)),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(_fileName(p),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            color: selected
+                                                ? HaloColors.ink
+                                                : HaloColors.inkSecondary)),
+                                    if (p.contains('halolab_color_handoff') ||
+                                        p.contains('_graded_'))
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 4.5, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(4),
+                                            color: HaloColors.tealSoftBg,
+                                            border: Border.all(
+                                                color: HaloColors.teal
+                                                    .withValues(alpha: 0.45),
+                                                width: 0.7),
+                                          ),
+                                          child: Text(
+                                            '已调色交接',
+                                            style: TextStyle(
+                                              fontSize: 8.8,
+                                              fontWeight: FontWeight.w600,
+                                              color: HaloColors.tealBright,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                                SizedBox(
                                  width: 26,
@@ -2053,6 +2231,42 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                   icon: Icons.redo_rounded,
                   compact: true,
                   onPressed: _history.canRedo ? _redo : null),
+              Tooltip(
+                message: '一键还原至未精修原图（保留旋转/翻转，按 Ctrl+Z 可撤销）',
+                child: GlassButton(
+                  key: const ValueKey('portrait_restore_original_btn'),
+                  label: '还原原图',
+                  icon: Icons.history_rounded,
+                  compact: true,
+                  onPressed: _currentPhoto == null
+                      ? null
+                      : () => _restorePortraitToOriginal(keepOrientation: true),
+                ),
+              ),
+              PopupMenuButton<String>(
+                key: const ValueKey('portrait_restore_menu_btn'),
+                tooltip: '更多还原选项',
+                padding: EdgeInsets.zero,
+                onSelected: (v) {
+                  if (v == 'all') {
+                    _restorePortraitToOriginal(keepOrientation: false);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'all',
+                    enabled: _currentPhoto != null,
+                    child: const Text('彻底还原（含旋转与翻转）'),
+                  ),
+                ],
+                child: Icon(
+                  Icons.arrow_drop_down_rounded,
+                  size: 18,
+                  color: _currentPhoto == null
+                      ? HaloColors.inkMuted.withValues(alpha: 0.45)
+                      : HaloColors.inkSecondary,
+                ),
+              ),
               if (_rendering)
                 SizedBox(
                   width: 14,
