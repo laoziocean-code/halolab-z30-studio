@@ -222,13 +222,14 @@ fn apply_skin_core(
     if eff.iter().any(|&v| v > 0.001) {
         if sw.iter().any(|&v| v > 0.001) {
             let tp = texture_preserve.clamp(0.0, 1.0);
-            let r = scaled_r(6.0 + smooth.clamp(0.0, 1.0) * 4.0, scale, 24);
-            let detail_r = scaled_r(2.0, scale, 6);
-            let smoothed = guided_filter(guide, &lab.l, None, w, h, r, 18.0 + tp * 42.0);
+            // Frequency-separation-inspired smoothing: gentler radius & stronger pore-texture
+            // retention so skin looks clean and photographic rather than waxy/blurred.
+            let r = scaled_r(4.5 + smooth.clamp(0.0, 1.0) * 3.0, scale, 18);
+            let detail_r = scaled_r(2.0, scale, 5);
+            let smoothed = guided_filter(guide, &lab.l, None, w, h, r, 12.0 + tp * 28.0);
             let detail_mean = box_filter(&lab.l, w, h, detail_r);
-            // M3a: preserve pore-level micro texture even at 70-100% strength.
-            let micro_gain = (0.36 + 0.44 * tp).clamp(0.0, 0.85);
-            let amount = (0.68 + 0.2 * (1.0 - tp)).clamp(0.0, 0.90);
+            let micro_gain = (0.52 + 0.36 * tp).clamp(0.45, 0.90);
+            let amount = (0.48 + 0.16 * (1.0 - tp)).clamp(0.0, 0.66);
             lab.l.par_chunks_mut(w).zip(smoothed.par_chunks(w)).zip(detail_mean.par_chunks(w)).zip(sw.par_chunks(w)).for_each(|(((row, srow), drow), mrow)| {
                 for i in 0..row.len() {
                     let micro = (row[i] - drow[i]) * micro_gain;
@@ -238,13 +239,13 @@ fn apply_skin_core(
             });
         }
         if even_tone > 0.0 {
-            let rl = scaled_r(14.0, scale, 36);
-            let rc = scaled_r(16.0, scale, 40);
+            let rl = scaled_r(12.0, scale, 30);
+            let rc = scaled_r(14.0, scale, 34);
             let mean_l = box_filter(&lab.l, w, h, rl);
             let mean_a = box_filter(&lab.a, w, h, rc);
             let mean_b = box_filter(&lab.b, w, h, rc);
-            let ka = even_tone.clamp(0.0, 1.0) * 0.5;
-            let kl = even_tone.clamp(0.0, 1.0) * 0.22;
+            let ka = even_tone.clamp(0.0, 1.0) * 0.36;
+            let kl = even_tone.clamp(0.0, 1.0) * 0.12;
             for i in 0..n {
                 let m = eff[i] * (face_m[i] + neck_m[i] * 0.7).min(1.0).clamp(0.0, 1.0);
                 let a = m * ka;
@@ -254,27 +255,30 @@ fn apply_skin_core(
             }
         }
         if blemish > 0.0 {
-            let rb = scaled_r(4.0, scale, 12);
-            let rd = scaled_r(2.0, scale, 6);
+            // Tight spot-only blemish suppression: only targets small isolated dark spots
+            // (drop > 2.2) so natural nasolabial folds, nose shadows, and facial contours stay intact.
+            let rb = scaled_r(3.0, scale, 8);
+            let rd = scaled_r(2.0, scale, 5);
             let local = box_filter(&lab.l, w, h, rb);
-            let detail = guided_filter(guide, &lab.l, None, w, h, rd, 30.0);
-            let thr = mole_threshold.clamp(2.0, 40.0);
-            let amount = blemish.clamp(0.0, 1.0) * 0.58;
+            let detail = guided_filter(guide, &lab.l, None, w, h, rd, 22.0);
+            let thr = mole_threshold.clamp(4.0, 40.0);
+            let amount = blemish.clamp(0.0, 1.0) * 0.55;
             for i in 0..n {
                 let drop = local[i] - lab.l[i];
-                if drop > 0.6 {
-                    let mut wgt = (drop / 6.0).min(1.0) * eff[i];
-                    if protect_moles && drop > thr { wgt *= 0.12; }
-                    lab.l[i] += (detail[i] - lab.l[i]).max(0.0).min(drop) * amount * wgt * 2.2;
+                if drop > 2.2 {
+                    let mut wgt = ((drop - 2.2) / 5.5).min(1.0) * eff[i];
+                    if protect_moles && drop > thr { wgt *= 0.10; }
+                    let lift = (detail[i] - lab.l[i]).max(0.0).min(drop * 0.75);
+                    lab.l[i] += lift * amount * wgt;
                 }
             }
         }
         if oil > 0.0 {
-            let ro = scaled_r(9.0, scale, 24);
+            let ro = scaled_r(8.0, scale, 20);
             let local = box_filter(&lab.l, w, h, ro);
-            let k = oil.clamp(0.0, 1.0) * 0.7;
+            let k = oil.clamp(0.0, 1.0) * 0.55;
             for i in 0..n {
-                let spec = (lab.l[i] - local[i] - 3.0).max(0.0);
+                let spec = (lab.l[i] - local[i] - 3.5).max(0.0);
                 if spec > 0.0 { lab.l[i] -= spec * k * eff[i]; }
             }
         }
@@ -365,27 +369,32 @@ fn apply_eyes_module(
         for i in 0..n { lab.l[i] += (boosted[i] - lab.l[i]) + amount * 4.5 * maps.eyeball[i]; }
     }
     if dark_circle > 0.0 {
+        // Gentle deficit-only under-eye brightening: ONLY lifts pixels genuinely darker
+        // than surrounding cheek skin (never adds a flat white patch!).
         let k = dark_circle.clamp(0.0, 1.0);
-        let rdc = scaled_r(14.0, scale, 36);
+        let rdc = scaled_r(12.0, scale, 32);
         let ml = box_filter(&lab.l, w, h, rdc);
         let ma = box_filter(&lab.a, w, h, rdc);
         let mb = box_filter(&lab.b, w, h, rdc);
         for i in 0..n {
             let m = maps.under_eye[i] * k;
             if m <= 0.001 { continue; }
-            let lift = ((ml[i] - lab.l[i]).max(0.0) * 0.75 + 3.5) * m;
-            lab.l[i] = (lab.l[i] + lift).min(94.0);
-            lab.a[i] += (ma[i] - lab.a[i]) * 0.42 * m;
-            lab.b[i] += (mb[i] - lab.b[i]) * 0.35 * m + (if mb[i] < -1.0 { -mb[i] * 0.15 * m } else { 0.0 });
+            let deficit = (ml[i] - lab.l[i]).max(0.0).min(9.0);
+            let lift = deficit * 0.62 * m;
+            lab.l[i] = (lab.l[i] + lift).min(92.0);
+            lab.a[i] += (ma[i] - lab.a[i]) * 0.30 * m;
+            lab.b[i] += (mb[i] - lab.b[i]) * 0.25 * m;
         }
     }
     if eye_bag > 0.0 {
         let k = eye_bag.clamp(0.0, 1.0);
-        let reb = scaled_r(4.0, scale, 12);
+        let reb = scaled_r(4.0, scale, 10);
         let blur = box_filter(&lab.l, w, h, reb);
         for i in 0..n {
             let m = maps.under_eye[i] * k;
-            lab.l[i] += (blur[i] - lab.l[i]) * 0.48 * m + (blur[i] - lab.l[i]).max(0.0) * 0.22 * m;
+            if m <= 0.001 { continue; }
+            let shadow = (blur[i] - lab.l[i]).max(0.0).min(7.0);
+            lab.l[i] += shadow * 0.45 * m;
         }
     }
     if eye_white > 0.0 || redness > 0.0 {

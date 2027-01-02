@@ -3877,17 +3877,29 @@ class _FaceBoxesPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Do not cover a single-portrait face with a distracting white box in global mode;
+    // only draw subtle camera-viewfinder corner ticks when a face is selected or multiple faces exist.
+    if (selectedFaceId == null && faces.length <= 1) return;
     final fitted = _fittedRect(size);
     for (final f in faces) {
       final r = _boxRect(f, fitted);
       if (r.width <= 0 || r.height <= 0) continue;
       final selected = f.faceId == selectedFaceId;
+      if (selectedFaceId != null && !selected) continue;
       final paint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = selected ? 2.6 : 1.6
-        ..color = selected ? const Color(0xFF2DD4BF) : const Color(0xCCFFFFFF);
-      canvas.drawRRect(
-          RRect.fromRectAndRadius(r, const Radius.circular(4)), paint);
+        ..strokeWidth = selected ? 2.0 : 1.2
+        ..strokeCap = StrokeCap.round
+        ..color = selected ? const Color(0xCC2DD4BF) : const Color(0x77FFFFFF);
+      final arm = math.min(r.width, r.height) * 0.16;
+      canvas.drawLine(r.topLeft, r.topLeft + Offset(arm, 0), paint);
+      canvas.drawLine(r.topLeft, r.topLeft + Offset(0, arm), paint);
+      canvas.drawLine(r.topRight, r.topRight + Offset(-arm, 0), paint);
+      canvas.drawLine(r.topRight, r.topRight + Offset(0, arm), paint);
+      canvas.drawLine(r.bottomLeft, r.bottomLeft + Offset(arm, 0), paint);
+      canvas.drawLine(r.bottomLeft, r.bottomLeft + Offset(0, -arm), paint);
+      canvas.drawLine(r.bottomRight, r.bottomRight + Offset(-arm, 0), paint);
+      canvas.drawLine(r.bottomRight, r.bottomRight + Offset(0, -arm), paint);
       final hitPaint = Paint()..color = Colors.transparent;
       canvas.drawRect(r.inflate(4), hitPaint);
     }

@@ -385,9 +385,10 @@ pub fn build_displacement_field(
             let mw = a.mouth_w;
             let (mu, mv) = a.mouth_c;
             let eye_mid_v = (a.eye_l.1 + a.eye_r.1) * 0.5;
-            let v_jaw = mv + (a.chin_v - mv) * 0.16;
-            // Generous C1 cap so 25%~80% slimming is visibly crisp while Jacobian stays > 0.30.
-            let cap = 0.095 * f.w;
+            // Anchor slimming at lower masseter / jaw contour (below mouth line) so lips and
+            // cheekbones are never pinched or skewed.
+            let v_jaw = mv + (a.chin_v - mv) * 0.36;
+            let cap = 0.058 * f.w;
 
             let bound_r = erx.max(ery) * outer_mul + a.chin_v.abs() * 0.1 + 4.0;
             let x0 = ((a.origin.0 - bound_r).floor().max(0.0) as usize).min(w);
@@ -405,19 +406,20 @@ pub fn build_displacement_field(
                     let r = (nu * nu + nv * nv).sqrt();
                     if r >= outer_mul { continue; }
 
-                    // Smooth elliptical anchor: 1.0 across face & cheek silhouette, smoothly
-                    // fading to 0 before outer_mul so distant background lines remain straight.
-                    let mut anchor = 1.0 - smoothstep((r - 0.88) / (outer_mul - 0.88));
+                    // Smooth elliptical anchor: 1.0 inside cheek contour, fading smoothly to 0
+                    // before outer_mul so background lines remain straight.
+                    let mut anchor = 1.0 - smoothstep((r - 0.84) / (outer_mul - 0.84));
                     let i = y * w + x;
-                    if has_subject && r > 1.04 {
+                    if has_subject && r > 0.96 {
                         let bg = (1.0 - subj_blur[i]).clamp(0.0, 1.0);
-                        let outer_t = smoothstep((r - 1.04) / (outer_mul - 1.04));
+                        let outer_t = smoothstep((r - 0.96) / (outer_mul - 0.96));
                         anchor *= 1.0 - bg * bg * outer_t;
                     }
-                    // Smooth hair protection near cheek, firm pin on outer hair rim (r >= 0.80).
+                    // Only pin OUTER hair (r >= 0.86), never zero out cheek-adjacent hair at r < 0.82!
+                    // Otherwise a hair-covered cheek stays frozen while the open cheek caves in asymmetrically.
                     let hair_factor = if hair_blur.len() == n {
-                        let hair_pin = smoothstep((r - 0.64) / 0.16);
-                        let outer_rim = smoothstep((r - 0.80) / 0.10);
+                        let hair_pin = smoothstep((r - 0.82) / 0.14);
+                        let outer_rim = smoothstep((r - 0.88) / 0.10);
                         let h_w = hair_blur[i].clamp(0.0, 1.0) * (1.0 - outer_rim)
                             + hair[i].clamp(0.0, 1.0).max(hair_blur[i].clamp(0.0, 1.0)) * outer_rim;
                         1.0 - h_w * hair_pin
@@ -427,38 +429,34 @@ pub fn build_displacement_field(
                     let mut du = 0f32;
                     let mut dv = 0f32;
 
-                    // 1. Slim face: bilateral cheek/masseter peak kernels centered at +-0.42*f.w
-                    //    so actual cheek contour receives full smooth inward pull while nose/mouth
-                    //    stay naturally untouched. Clearly visible from slimFace=20+, never distorts.
+                    // 1. Slim face: smooth symmetric linear-in-u bilateral taper centered on lower
+                    //    jawline/masseter (proportional to u so contour tapers evenly without pinching
+                    //    a local dent or skewing the mouth).
                     if sp.slim_face != 0.0 {
-                        let cheek_u = f.w * 0.42;
-                        let bl = gauss(u + cheek_u, v - v_jaw, f.w * 0.34, f.h * 0.32);
-                        let br = gauss(u - cheek_u, v - v_jaw, f.w * 0.34, f.h * 0.32);
-                        let below_eye = smoothstep((v - (eye_mid_v + f.h * 0.10)) / (f.h * 0.16));
-                        let mouth_guard = protect_ellipse(u, v, mu, mv, mw * 0.92, f.h * 0.12);
-                        let nose_guard = protect_ellipse(u, v, a.nose.0, a.nose.1, f.w * 0.17, f.h * 0.11);
-                        let side_w = (br - bl) * (f.w * 0.125) * sp.slim_face;
-                        du += side_w * below_eye * mouth_guard * nose_guard * hair_factor;
+                        let env_jaw = gauss(u, v - v_jaw, f.w * 0.68, f.h * 0.30);
+                        let below_eye = smoothstep((v - (eye_mid_v + f.h * 0.22)) / (f.h * 0.16));
+                        let mouth_guard = protect_ellipse(u, v, mu, mv, mw * 1.15, f.h * 0.15);
+                        let nose_guard = protect_ellipse(u, v, a.nose.0, a.nose.1, f.w * 0.20, f.h * 0.13);
+                        du += u * (sp.slim_face * 0.165) * env_jaw * below_eye * mouth_guard * nose_guard * hair_factor;
                     }
 
-                    // 2. Jawline taper: bilateral lower-jaw corners contraction + subtle upward lift.
+                    // 2. Jawline taper: smooth bilateral lower-jaw corners contraction + subtle lift.
                     if sp.jawline != 0.0 {
-                        let corner_u = f.w * 0.37;
-                        let corner_v = mv + (a.chin_v - mv) * 0.42;
-                        let bl = gauss(u + corner_u, v - corner_v, f.w * 0.30, f.h * 0.24);
-                        let br = gauss(u - corner_u, v - corner_v, f.w * 0.30, f.h * 0.24);
-                        let mouth_guard = protect_ellipse(u, v, mu, mv, mw * 0.90, f.h * 0.12);
-                        let wj = mouth_guard * hair_factor;
-                        du += (br - bl) * (f.w * 0.098) * sp.jawline * wj;
-                        dv += (bl + br).min(1.0) * (f.h * 0.028) * sp.jawline * wj;
+                        let corner_u = f.w * 0.35;
+                        let corner_v = mv + (a.chin_v - mv) * 0.50;
+                        let bl = gauss(u + corner_u, v - corner_v, f.w * 0.30, f.h * 0.22);
+                        let br = gauss(u - corner_u, v - corner_v, f.w * 0.30, f.h * 0.22);
+                        let mouth_guard = protect_ellipse(u, v, mu, mv, mw * 1.12, f.h * 0.15);
+                        let wj = (bl + br).min(1.0) * mouth_guard * hair_factor;
+                        du += u * (sp.jawline * 0.145) * wj;
+                        dv += (a.chin_v - v).clamp(0.0, f.h * 0.38) * (sp.jawline * 0.040) * wj;
                     }
 
                     // 3. Head size: uniform gentle contraction around cranial center (includes hair!).
                     if sp.head_size != 0.0 {
                         let head_cv = eye_mid_v - f.h * 0.05;
-                        let bh = gauss(u, v - head_cv, f.w * 0.80, f.h * 0.82);
-                        let kh = sp.head_size * 0.145 * bh;
-                        // Positive head_size = smaller head (sample outward in inverse warp).
+                        let bh = gauss(u, v - head_cv, f.w * 0.78, f.h * 0.80);
+                        let kh = sp.head_size * 0.105 * bh;
                         du += u * kh;
                         dv += (v - head_cv) * kh;
                     }
@@ -470,85 +468,85 @@ pub fn build_displacement_field(
                         let sym_h = sym * a.frontal_confidence;
                         if sym_h > 1e-4 {
                             if a.jaw_asym_u > 0.3 && u > 0.0 {
-                                let b_jaw = gauss(u - f.w * 0.36, v - v_jaw, f.w * 0.28, f.h * 0.24);
-                                du += a.jaw_asym_u * (0.95 * sym_h) * b_jaw * hair_factor;
+                                let b_jaw = gauss(u - f.w * 0.34, v - v_jaw, f.w * 0.28, f.h * 0.24);
+                                du += a.jaw_asym_u * (0.70 * sym_h) * b_jaw * hair_factor;
                             } else if a.jaw_asym_u < -0.3 && u < 0.0 {
-                                let b_jaw = gauss(u + f.w * 0.36, v - v_jaw, f.w * 0.28, f.h * 0.24);
-                                du += a.jaw_asym_u * (0.95 * sym_h) * b_jaw * hair_factor;
+                                let b_jaw = gauss(u + f.w * 0.34, v - v_jaw, f.w * 0.28, f.h * 0.24);
+                                du += a.jaw_asym_u * (0.70 * sym_h) * b_jaw * hair_factor;
                             }
                             if a.cheek_asym_u > 0.3 && u > 0.0 {
-                                let b_ch = gauss(u - f.w * 0.40, v - a.nose.1, f.w * 0.26, f.h * 0.24);
-                                du += a.cheek_asym_u * (0.85 * sym_h) * b_ch * hair_factor;
+                                let b_ch = gauss(u - f.w * 0.38, v - a.nose.1, f.w * 0.26, f.h * 0.24);
+                                du += a.cheek_asym_u * (0.60 * sym_h) * b_ch * hair_factor;
                             } else if a.cheek_asym_u < -0.3 && u < 0.0 {
-                                let b_ch = gauss(u + f.w * 0.40, v - a.nose.1, f.w * 0.26, f.h * 0.24);
-                                du += a.cheek_asym_u * (0.85 * sym_h) * b_ch * hair_factor;
+                                let b_ch = gauss(u + f.w * 0.38, v - a.nose.1, f.w * 0.26, f.h * 0.24);
+                                du += a.cheek_asym_u * (0.60 * sym_h) * b_ch * hair_factor;
                             }
                         }
                         if a.mouth_asym_v.abs() > 0.2 {
                             let bml = gauss(u - a.m_l.0, v - a.m_l.1, mw * 0.48, f.h * 0.10);
                             let bmr = gauss(u - a.m_r.0, v - a.m_r.1, mw * 0.48, f.h * 0.10);
-                            dv -= a.mouth_asym_v * (0.60 * sym) * bml;
-                            dv += a.mouth_asym_v * (0.60 * sym) * bmr;
+                            dv -= a.mouth_asym_v * (0.50 * sym) * bml;
+                            dv += a.mouth_asym_v * (0.50 * sym) * bmr;
                         }
                         if a.eye_asym_v.abs() > 0.2 {
                             let bel = gauss(u - a.eye_l.0, v - a.eye_l.1, f.w * 0.16, f.h * 0.10);
                             let ber = gauss(u - a.eye_r.0, v - a.eye_r.1, f.w * 0.16, f.h * 0.10);
-                            dv -= a.eye_asym_v * (0.50 * sym) * bel;
-                            dv += a.eye_asym_v * (0.50 * sym) * ber;
+                            dv -= a.eye_asym_v * (0.45 * sym) * bel;
+                            dv += a.eye_asym_v * (0.45 * sym) * ber;
                         }
                     }
 
                     // 5. Eyes: enlarge / vertical open / subtle outer-corner tilt (never twists iris).
-                    let eye_rx = f.w * 0.150;
-                    let eye_ry = f.h * 0.108;
+                    let eye_rx = f.w * 0.135;
+                    let eye_ry = f.h * 0.095;
                     for (ec, osign) in [(a.eye_l, -1.0f32), (a.eye_r, 1.0f32)] {
                         let eu = u - ec.0;
                         let ev = v - ec.1;
                         let b = gauss(eu, ev, eye_rx, eye_ry);
                         if b <= 1e-4 { continue; }
                         if sp.eye_enlarge != 0.0 {
-                            let ke = sp.eye_enlarge * 0.34 * b * hair_factor;
+                            let ke = sp.eye_enlarge * 0.24 * b * hair_factor;
                             du -= eu * ke;
                             dv -= ev * ke;
                         }
                         if sp.eye_height != 0.0 {
-                            dv -= ev * (sp.eye_height * 0.28 * b * hair_factor);
+                            dv -= ev * (sp.eye_height * 0.20 * b * hair_factor);
                         }
                         if sp.eye_tilt != 0.0 {
                             let outer_u = ec.0 + osign * f.w * 0.095;
                             let bo = gauss(u - outer_u, ev, f.w * 0.085, f.h * 0.065);
-                            dv += sp.eye_tilt * (f.h * 0.028 * bo);
+                            dv += sp.eye_tilt * (f.h * 0.022 * bo);
                         }
                     }
 
                     // 6. Nose: slim wings / refine bridge / subtle tip length.
                     if sp.nose_slim != 0.0 {
-                        let bn = gauss(u - a.nose.0, v - a.nose.1, f.w * 0.140, f.h * 0.098);
-                        du += (u - a.nose.0) * (sp.nose_slim * 0.24 * bn);
+                        let bn = gauss(u - a.nose.0, v - a.nose.1, f.w * 0.135, f.h * 0.095);
+                        du += (u - a.nose.0) * (sp.nose_slim * 0.18 * bn);
                     }
                     if sp.nose_bridge != 0.0 {
-                        let bb = gauss(u - a.bridge.0, v - a.bridge.1, f.w * 0.095, f.h * 0.11);
-                        du += (u - a.bridge.0) * (sp.nose_bridge * 0.16 * bb);
+                        let bb = gauss(u - a.bridge.0, v - a.bridge.1, f.w * 0.090, f.h * 0.11);
+                        du += (u - a.bridge.0) * (sp.nose_bridge * 0.12 * bb);
                     }
                     if sp.nose_length != 0.0 {
                         let bl = gauss(u - a.nose.0, v - a.nose.1, f.w * 0.12, f.h * 0.10);
-                        dv += sp.nose_length * (0.024 * f.h) * bl;
+                        dv += sp.nose_length * (0.018 * f.h) * bl;
                     }
 
                     // 7. Mouth: smile / width / thickness (clean lip-only localization).
                     if sp.mouth_smile != 0.0 {
                         for (cu, cv) in [a.m_l, a.m_r] {
-                            let bm = gauss(u - cu, v - cv, mw * 0.42, mw * 0.35);
-                            dv += sp.mouth_smile * (mw * 0.10 * bm);
+                            let bm = gauss(u - cu, v - cv, mw * 0.40, mw * 0.34);
+                            dv += sp.mouth_smile * (mw * 0.08 * bm);
                         }
                     }
                     if sp.mouth_width != 0.0 {
                         let bw = gauss(u - mu, v - mv, mw * 0.65, mw * 0.38);
-                        du += (u - mu) * (sp.mouth_width * 0.18 * bw);
+                        du += (u - mu) * (sp.mouth_width * 0.14 * bw);
                     }
                     if sp.mouth_thickness != 0.0 {
                         let bt = gauss(u - mu, v - mv, mw * 0.56, mw * 0.30);
-                        dv -= (v - mv) * (sp.mouth_thickness * 0.20 * bt);
+                        dv -= (v - mv) * (sp.mouth_thickness * 0.15 * bt);
                     }
 
                     // C1-safe rational magnitude limiter + rotate vector back to image coordinates.
