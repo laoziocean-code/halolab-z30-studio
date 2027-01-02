@@ -1,6 +1,8 @@
 //! Standalone per-model ORT DirectML vs CPU benchmark (first vs warm + VRAM peak).
 #[path = "../src/imageio.rs"]
 mod imageio;
+#[path = "../src/jpeg_enc.rs"]
+mod jpeg_enc;
 #[path = "../src/sha256.rs"]
 mod sha256;
 #[path = "../src/ort.rs"]

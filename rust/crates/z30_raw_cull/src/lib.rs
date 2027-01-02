@@ -15,7 +15,7 @@ pub use quality::{
 };
 pub use raw_decode::{
     apply_ev_temp_rgba, apply_film_burn_rgba, apply_film_grain_rgba, compute_histogram_rgba,
-    decode_nef_to_rgba,
+    decode_nef_to_rgba, decode_nef_to_tiff16, decode_nef_to_tiff16_file,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

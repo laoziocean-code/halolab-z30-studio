@@ -547,7 +547,7 @@ class PortraitEditState {
     this.repairLayers = const <PortraitRepairLayer>[],
     this.faceParams = const <String, Map<String, dynamic>>{},
     this.selectedFaceId,
-    this.subjectMatting = 'birefnet',
+    this.subjectMatting = 'selfie_only',
   });
 
   static const int currentSchemaVersion = 1;
@@ -734,9 +734,9 @@ class PortraitEditState {
               e.key.toString(): Map<String, dynamic>.from(e.value as Map),
       },
       selectedFaceId: params['selectedFaceId']?.toString(),
-      subjectMatting: params['subjectMatting'] == 'selfie_only'
-          ? 'selfie_only'
-          : 'birefnet',
+      subjectMatting: params['subjectMatting'] == 'birefnet'
+          ? 'birefnet'
+          : 'selfie_only',
     );
   }
 }

@@ -150,6 +150,6 @@ void main() {
     expect(maxActive, 1);
     expect(closed, hasLength(2), reason: 'items cancelled before start never open sessions');
     expect(items.last.status, PortraitBatchStatus.cancelled);
-    expect(defaultPortraitBatchOutputPath(r'D:\a\p.jpg', 'tiff16'), r'D:\a\p_portrait_m3a.tiff');
+    expect(defaultPortraitBatchOutputPath(r'D:\a\p.jpg', 'tiff16'), r'D:\a\p_portrait.tiff');
   });
 }

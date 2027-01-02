@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:z30_ptpip/z30_ptpip.dart';
 
+import '../core/pose_ai_service.dart';
 import '../core/pose_codec.dart';
 import 'ios_liquid_glass.dart';
 import 'pose_painter.dart';
@@ -40,6 +41,7 @@ class _PoseDirectorSheetState extends State<PoseDirectorSheet> {
   late final PageController _pageCtrl;
   late int _index;
   late bool _mirror;
+  PoseGuideOverlay _guide = PoseGuideOverlay.headroom;
 
   @override
   void initState() {
@@ -73,9 +75,11 @@ class _PoseDirectorSheetState extends State<PoseDirectorSheet> {
   Widget build(BuildContext context) {
     final total = widget.slotSegs.length;
     final name = _index < widget.slotNames.length ? widget.slotNames[_index] : '姿势 ${_index + 1}';
-    final tip = (_index < widget.slotTips.length && widget.slotTips[_index].trim().isNotEmpty)
+    final rawTip = (_index < widget.slotTips.length && widget.slotTips[_index].trim().isNotEmpty)
         ? widget.slotTips[_index].trim()
         : '自然放松肩膀，轻微侧脸看向斜前方光影，抓拍松弛瞬间';
+    final parsed = ParsedDirectorTip.parse(rawTip);
+    final tip = parsed.spokenTip.isNotEmpty ? parsed.spokenTip : rawTip;
 
     return Material(
       color: const Color(0xF507090D),
@@ -100,6 +104,16 @@ class _PoseDirectorSheetState extends State<PoseDirectorSheet> {
                     ),
                   ),
                   const Spacer(),
+                  IosGlassChip(
+                    label: _guide.label,
+                    icon: Icons.grid_on_rounded,
+                    selected: _guide != PoseGuideOverlay.none,
+                    onTap: () {
+                      final values = PoseGuideOverlay.values;
+                      setState(() => _guide = values[(values.indexOf(_guide) + 1) % values.length]);
+                    },
+                  ),
+                  const SizedBox(width: 6),
                   IosGlassChip(
                     label: _mirror ? '镜像已开' : '水平镜像',
                     icon: Icons.flip_rounded,
@@ -141,6 +155,7 @@ class _PoseDirectorSheetState extends State<PoseDirectorSheet> {
                           mirror: _mirror,
                           scale: widget.scale,
                           color: widget.color,
+                          guideOverlay: _guide,
                         ),
                       ),
                     ),
@@ -174,6 +189,23 @@ class _PoseDirectorSheetState extends State<PoseDirectorSheet> {
                           ),
                       ],
                     ),
+                    if (parsed.hasProMeta) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          if (parsed.focalLength.isNotEmpty)
+                            _proMetaPill(Icons.camera_rounded, '焦段 ${parsed.focalLength}'),
+                          if (parsed.cameraAngle.isNotEmpty)
+                            _proMetaPill(Icons.videocam_outlined, '机位 ${parsed.cameraAngle}'),
+                          if (parsed.lighting.isNotEmpty)
+                            _proMetaPill(Icons.wb_sunny_outlined, '光位 ${parsed.lighting}'),
+                          if (parsed.composition.isNotEmpty)
+                            _proMetaPill(Icons.crop_free_rounded, parsed.composition),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 6),
                     Text(
                       tip,
@@ -220,6 +252,28 @@ class _PoseDirectorSheetState extends State<PoseDirectorSheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _proMetaPill(IconData icon, String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: const Color(0xFF28D6C8)),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 11, fontWeight: FontWeight.w500),
+          ),
+        ],
       ),
     );
   }

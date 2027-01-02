@@ -174,7 +174,13 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
   String _status = '选一张参考图即可「本地统计」或「AI 逆向」。';
 
   final _hintCtrl = TextEditingController();
+  final _refineCtrl = TextEditingController();
   final _nameCtrl = TextEditingController(text: 'AI Draft');
+  List<({String tierId, String tierLabel, String tierDesc, AiColorRecipe recipe})> _proVariants = const [];
+  String? _activeTierId;
+  ImageToneSummary? _refSummary;
+  ImageToneSummary? _gradedSummary;
+  bool _refining = false;
   final _baseUrlCtrl = TextEditingController();
   final _modelCtrl = TextEditingController();
   final _apiKeyCtrl = TextEditingController();
@@ -213,6 +219,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
     _adjustOrigImg?.dispose();
     _adjustGradedImg?.dispose();
     _hintCtrl.dispose();
+    _refineCtrl.dispose();
     _nameCtrl.dispose();
     _baseUrlCtrl.dispose();
     _modelCtrl.dispose();
@@ -305,6 +312,7 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
       final out = core.applyColorRecipeRgba(_recipe.toFloatList(), srcRgba, srcW, srcH);
       if (out != null) {
         graded = await _decodeRgbaImage(out, srcW, srcH);
+        _gradedSummary = ImageToneSummary.fromRgba(out, srcW, srcH);
       } else {
         err = '调色预览计算失败';
       }
@@ -376,6 +384,9 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
       _refW = w;
       _refH = h;
       _refName = path.split(Platform.pathSeparator).last;
+      _refSummary = ImageToneSummary.fromRgba(_refRgba!, w, h);
+      _proVariants = const [];
+      _activeTierId = null;
       if (widget.previewRgba == null) {
         final oldOrig = _adjustOrigImg;
         final oldGraded = _adjustGradedImg;
@@ -458,6 +469,14 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
       setState(() => _status = '请先选择一张参考图。');
       return;
     }
+    _config = AiColorService.loadConfig();
+    if (!_config.enabled) {
+      setState(() {
+        _status = '全局 AI 总控开关已关闭：请先在桌面左下角「AI 中心」打开总开关。';
+      });
+      _showSnack('全局 AI 总控开关已关闭，已拦截请求', isError: true);
+      return;
+    }
     if (!_config.isConfigured) {
       setState(() {
         _showApiOverlay = true;
@@ -467,16 +486,17 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
     }
     setState(() {
       _busy = true;
-      _status = '正在调用 ${_config.preset.label}（${_config.model}）进行视觉逆向分析…';
+      _status = '正在进行 8 色相色度学测绘并调用 ${_config.preset.label}（${_config.model}）生成 3 档专业逆向方案…';
     });
     try {
-      final refSummary = ImageToneSummary.fromRgba(refRgba, _refW, _refH);
+      final refSummary = _refSummary ?? ImageToneSummary.fromRgba(refRgba, _refW, _refH);
+      _refSummary = refSummary;
       final useSrc = _compareWithPreview && widget.previewRgba != null && widget.previewEncodedBytes != null;
       final srcSummary = useSrc
           ? ImageToneSummary.fromRgba(widget.previewRgba!, widget.previewW, widget.previewH)
           : null;
       final seq = (_myRecipes.length + 1).toString().padLeft(2, '0');
-      final next = await AiColorService.analyzeWithVisionLlm(
+      final variants = await AiColorService.analyzeProMultiVariants(
         config: _config,
         refImageBytes: refEnc,
         refSummary: refSummary,
@@ -485,20 +505,74 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
         userHint: _hintCtrl.text,
       );
       if (!mounted) return;
-      next.name = AiColorRecipe.sanitizeCameraName(next.name, fallback: 'AI Look $seq');
+      for (final v in variants) {
+        v.recipe.name = AiColorRecipe.sanitizeCameraName(v.recipe.name, fallback: 'AI Look $seq');
+      }
+      final first = variants.first;
       setState(() {
-        _recipe = next;
-        _nameCtrl.text = next.name;
+        _proVariants = variants;
+        _activeTierId = first.tierId;
+        _recipe = first.recipe.clone();
+        _nameCtrl.text = _recipe.name;
         _holdingOrigPreview = false;
-        _status = 'AI 逆向完成并已存入配方：${next.name}';
+        _status = 'AI 专业逆向完成：已生成 ${variants.length} 档方案（当前：${first.tierLabel} · ${_recipe.name}）';
       });
-      _autoSaveRecipe(next);
-      _showSnack('AI 逆向完成：${next.name}');
-      widget.onApplyRecipe(next);
+      _autoSaveRecipe(_recipe);
+      _showSnack('已生成 ${variants.length} 档专业方案：${first.tierLabel}');
+      widget.onApplyRecipe(_recipe);
     } catch (e) {
       if (mounted) setState(() => _status = 'AI 调用失败：$e');
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _selectProVariant(({String tierId, String tierLabel, String tierDesc, AiColorRecipe recipe}) v) {
+    setState(() {
+      _activeTierId = v.tierId;
+      _recipe = v.recipe.clone();
+      _nameCtrl.text = _recipe.name;
+      _holdingOrigPreview = false;
+      _status = '已切换至「${v.tierLabel}」：${v.recipe.name}';
+    });
+    _refreshAdjustPreview(fast: false);
+    widget.onApplyRecipe(_recipe);
+  }
+
+  Future<void> _runIterativeRefine() async {
+    final text = _refineCtrl.text.trim();
+    if (text.isEmpty || _refining || _busy || _recipe.source == '未生成') return;
+    _config = AiColorService.loadConfig();
+    if (!_config.enabled || !_config.isConfigured) {
+      _showSnack(!_config.enabled ? '全局 AI 总控开关已关闭' : '请先配置 API Key', isError: true);
+      return;
+    }
+    setState(() {
+      _refining = true;
+      _status = '正在按指令「$text」增量精修当前配方…';
+    });
+    try {
+      final refined = await AiColorService.refineRecipeWithInstruction(
+        config: _config,
+        currentRecipe: _recipe,
+        instruction: text,
+        refSummary: _refSummary,
+      );
+      if (!mounted) return;
+      _refineCtrl.clear();
+      setState(() {
+        _recipe = refined;
+        _nameCtrl.text = refined.name;
+        _holdingOrigPreview = false;
+        _status = '已按指令完成增量微调：${refined.analysis}';
+      });
+      _autoSaveRecipe(refined);
+      _showSnack('已完成对话微调');
+      widget.onApplyRecipe(refined);
+    } catch (e) {
+      if (mounted) setState(() => _status = '微调失败：$e');
+    } finally {
+      if (mounted) setState(() => _refining = false);
     }
   }
 
@@ -891,6 +965,13 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                GlassButton(
+                  label: '.cube LUT',
+                  icon: Icons.grid_3x3_rounded,
+                  compact: true,
+                  onPressed: _busy || _recipe.source == '未生成' ? null : _exportCubeFile,
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   child: GlassButton(
                     label: '保存',
@@ -960,56 +1041,182 @@ class _AiColorWorkbenchState extends State<_AiColorWorkbench> {
   Widget _buildGenerateTab() {
     return ListView(
       children: [
-        // 1. Clean hero reference image picker card
-        GestureDetector(
-          onTap: _busy ? null : _pickReferenceImage,
-          child: Container(
-            height: 176,
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.36),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _refEncoded != null ? HaloColors.teal.withValues(alpha: 0.45) : HaloColors.hairline),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: _refEncoded != null
-                ? Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Image.memory(_refEncoded!, fit: BoxFit.cover),
-                      Positioned(
-                        right: 10,
-                        top: 10,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.62),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
+        // 1. Pro side-by-side Reference vs Graded comparison + RGB Histogram Scope
+        SizedBox(
+          height: 176,
+          child: Row(
+            children: [
+              Expanded(
+                child: GestureDetector(
+                  onTap: _busy ? null : _pickReferenceImage,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.36),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _refEncoded != null ? HaloColors.teal.withValues(alpha: 0.45) : HaloColors.hairline,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: _refEncoded != null
+                        ? Stack(
+                            fit: StackFit.expand,
                             children: [
-                              Icon(Icons.swap_horiz_rounded, size: 13, color: Colors.white),
-                              SizedBox(width: 4),
-                              Text('换图', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
+                              Image.memory(_refEncoded!, fit: BoxFit.cover),
+                              Positioned(
+                                left: 8,
+                                top: 8,
+                                child: GlassBadge(label: '参考图', color: HaloColors.tealBright),
+                              ),
+                              Positioned(
+                                right: 8,
+                                top: 8,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.62),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: const Text('换图', style: TextStyle(fontSize: 10.5, color: Colors.white)),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.add_photo_alternate_outlined, size: 30, color: HaloColors.teal),
+                              const SizedBox(height: 6),
+                              Text('点击选择参考图', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                              const SizedBox(height: 3),
+                              Text('512px 视觉识图 + 8色相色度测绘', style: TextStyle(fontSize: 10.5, color: HaloColors.inkMuted)),
                             ],
                           ),
-                        ),
-                      ),
-                    ],
-                  )
-                : Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.add_photo_alternate_outlined, size: 32, color: HaloColors.teal),
-                      SizedBox(height: 8),
-                      Text('点击选择参考图', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
-                      SizedBox(height: 3),
-                      Text('支持从相册或文件导入任意风格样片', style: TextStyle(fontSize: 11, color: HaloColors.inkMuted)),
-                    ],
                   ),
+                ),
+              ),
+              if (_refEncoded != null && _adjustGradedImg != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _previewRev,
+                    builder: (_, __, ___) => Container(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.36),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: HaloColors.hairlineStrong),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (_adjustGradedImg != null)
+                            RawImage(image: _adjustGradedImg, fit: BoxFit.cover),
+                          Positioned(
+                            left: 8,
+                            top: 8,
+                            child: GlassBadge(label: '逆向成品', color: HaloColors.ok),
+                          ),
+                          if (_gradedSummary != null && _gradedSummary!.rHist32.isNotEmpty)
+                            Positioned(
+                              left: 6,
+                              right: 6,
+                              bottom: 6,
+                              height: 44,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.58),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                padding: const EdgeInsets.all(4),
+                                child: CustomPaint(
+                                  painter: _RgbScopePainter(_gradedSummary!),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
+        if (_proVariants.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              for (var i = 0; i < _proVariants.length; i++) ...[
+                if (i > 0) const SizedBox(width: 6),
+                Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: () => _selectProVariant(_proVariants[i]),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(9),
+                        color: _activeTierId == _proVariants[i].tierId
+                            ? HaloColors.tealBright.withValues(alpha: 0.16)
+                            : HaloColors.surfaceSunken,
+                        border: Border.all(
+                          color: _activeTierId == _proVariants[i].tierId
+                              ? HaloColors.tealBright
+                              : HaloColors.hairline,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _proVariants[i].tierLabel,
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: HaloColors.ink),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _proVariants[i].tierDesc,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 10, color: HaloColors.inkMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+        if (_recipe.source != '未生成') ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _refineCtrl,
+                  style: TextStyle(fontSize: 12, color: HaloColors.ink),
+                  onSubmitted: (_) => _runIterativeRefine(),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    hintText: '对话式微调当前配方（如：暗部再压深偏青、肤色透亮些）',
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              GlassButton(
+                label: _refining ? '精修中…' : 'AI 微调',
+                icon: Icons.auto_fix_high_rounded,
+                compact: true,
+                onPressed: _refining || _busy ? null : _runIterativeRefine,
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: 12),
         // 2. Minimal English camera-safe name + optional style hint
         TextField(
@@ -1834,4 +2041,48 @@ class _CurvePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CurvePainter old) => old.nodes != nodes || old.color != color;
+}
+
+class _RgbScopePainter extends CustomPainter {
+  _RgbScopePainter(this.summary);
+  final ImageToneSummary summary;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final n = summary.rHist32.length;
+    if (n == 0 || size.width <= 0 || size.height <= 0) return;
+    var maxV = 1;
+    for (var i = 0; i < n; i++) {
+      maxV = math.max(maxV, summary.rHist32[i]);
+      maxV = math.max(maxV, summary.gHist32[i]);
+      maxV = math.max(maxV, summary.bHist32[i]);
+    }
+    void drawChannel(List<int> bins, Color col) {
+      final path = Path();
+      for (var i = 0; i < n; i++) {
+        final x = (i / (n - 1)) * size.width;
+        final y = size.height * (1.0 - (bins[i] / maxV).clamp(0.0, 1.0));
+        if (i == 0) {
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = col
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.25
+          ..isAntiAlias = true,
+      );
+    }
+
+    drawChannel(summary.rHist32, const Color(0xCCFF6B6B));
+    drawChannel(summary.gHist32, const Color(0xCC4ADE80));
+    drawChannel(summary.bHist32, const Color(0xCC60A5FA));
+  }
+
+  @override
+  bool shouldRepaint(covariant _RgbScopePainter old) => old.summary != summary;
 }

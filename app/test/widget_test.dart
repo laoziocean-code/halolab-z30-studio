@@ -54,15 +54,34 @@ void main() {
     await tester.pumpWidget(const HaloLabStudioApp());
     await tester.pump(const Duration(milliseconds: 600));
 
+    // Normalize starting mode regardless of persisted settings on host machine
+    if (find.text('Z30 专属模式').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Z30 专属模式'));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    // Verify 通用摄影师模式 (non-Z30 universal darkroom modules)
+    expect(find.text('通用摄影师模式'), findsOneWidget);
+    expect(find.text('暗房筛图'), findsAtLeastNWidgets(1));
+    expect(find.text('胶片冲印'), findsAtLeastNWidgets(1));
+    expect(find.text('人像暗房'), findsAtLeastNWidgets(1));
+    expect(find.text('设备连接'), findsNothing);
+
+    // Toggle bottom-left switch to unlock Nikon Z30 专属模式
+    await tester.tap(find.text('通用摄影师模式'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Z30 专属模式'), findsOneWidget);
     expect(find.text('设备连接'), findsAtLeastNWidgets(1));
     expect(find.text('传图归档'), findsOneWidget);
-    expect(find.text('暗房筛图'), findsOneWidget);
-    expect(find.text('胶片冲印'), findsOneWidget);
-    expect(find.text('人像暗房'), findsOneWidget);
     expect(find.text('固件更新'), findsOneWidget);
     expect(find.text('模拟相机'), findsOneWidget);
     expect(find.text('姿势框'), findsOneWidget);
     expect(find.text('快门音效'), findsOneWidget);
+
+    // Restore default 通用摄影师模式 so host settings stay clean
+    await tester.tap(find.text('Z30 专属模式'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('通用摄影师模式'), findsOneWidget);
   });
 
   testWidgets('switches to iOS Liquid Glass mobile shell, firmware back-toggle, and Simulated Camera Studio', (tester) async {
@@ -107,13 +126,14 @@ void main() {
     expect(find.text('分屏'), findsOneWidget);
     expect(find.text('效果'), findsOneWidget);
     expect(find.text('恢复原相机直出'), findsOneWidget);
+    // Scroll down to reveal the subtab bar (光晕 / 水印 / AI仿色)
+    await tester.drag(find.byType(ListView).first, const Offset(0, -260));
+    await tester.pumpAndSettle();
     expect(find.text('光晕'), findsOneWidget);
     expect(find.text('水印'), findsOneWidget);
     expect(find.text('AI仿色'), findsOneWidget);
 
     // Switch to Halation & Texture tab (now includes TRIX400 & CINE500)
-    await tester.drag(find.byType(ListView).first, const Offset(0, -240));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('光晕'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));

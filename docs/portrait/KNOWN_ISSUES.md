@@ -1,6 +1,6 @@
 # HaloLab 人像暗房已知边界与后续演进（M4 终验版）
 
-- **整理日期**：2027-01-02（对应 M4 实测与全量回归结果，详见 [TEST_REPORT.md](TEST_REPORT.md)）
+- **整理日期**：2027-01-02（公开发布预检与全面修复后更新）
 - **适用产物**：Windows 桌面端 `dist\HaloLabZ30Studio\` + 独立进程 `engines\portrait\halolab-portrait-engine.exe`
 
 ## 1. 推理后端与硬件边界
@@ -22,15 +22,15 @@
 
 ## 2. 输入格式与精度边界
 
-- **RAW 暂不直接进入人像引擎**：`halolab-portrait-engine` 的 `importImage` / `createEditSession` 支持 JPEG、PNG、TIFF（含 16-bit）、BMP，不直接解析 Nikon `.NEF` 等 RAW 原始文件。RAW 请先在相机链路/选片流程中解码或导出为 TIFF/JPEG 后再进入人像暗房精修（宿主侧 `z30_core_api` 中的 `rawler` 用于选片与元数据/预览读取，与人像引擎相互隔离）。
+- **RAW 原生 16-bit 直进**：Nikon `.NEF` 等 RAW 文件在人像暗房导入时，自动由宿主 `z30_core_api`（`rawler` 完整 Bayer 解码）在后台 Isolate 解码为无损 16-bit 缓存 TIFF 后送入人像引擎，全程保持 16-bit 浮点精度，同时保持 `engines/portrait` 与 `rawler`（LGPL-2.1-only）物理隔离。
 - **测试图场景说明**：批处理与历史回归使用的 `portrait_real_20mp.jpg`（5568×3712，约 20.7 MP，文件 11,463,350 B）实拍内容偏室内沙发场景，M4 批处理实测 `faceCount = 0`（说明非人脸区域误检拒止有效，但它**不是一张含清晰人脸的人像样张**）。做人脸精修/478 点/五官变形的视觉验收时，请选用 `sample_02_portrait.jpg`、`grid_face_input.jpg`、`portrait_24mp_input.jpg` 或真实含正脸的人像照片，不要仅凭该 20.7 MP 沙发场景图判断人脸精修效果。
 
 ## 3. 平台、打包与分发边界
 
 - **仅 Windows 桌面端，不含 Android**：人像暗房页面仅在 Windows 平台挂载，未加入 `_mobileTabToPage`；`engines/portrait/` 是独立 Cargo workspace，刻意不并入 `rust/Cargo.toml`，以保持 Android `aarch64` 交叉编译干净隔离。M4 全程未改动 `rust/`、`app/android/`、`packages/`、`scripts/build_android.ps1`。
 - **未签名 exe 与 SmartScreen 提示**：`dist\HaloLabZ30Studio\halolab_z30_studio.exe` 与 `halolab-portrait-engine.exe` 为本地 release 构建，未做代码签名。首次运行可能触发 Windows SmartScreen「Windows 已保护你的电脑」提示，属未签名应用的正常系统行为；正式公开发布建议采购/配置代码签名证书签名主程序、引擎 exe 与随附 DLL。
-- **模型权重与运行时 DLL 不随 git 分发**：仓库不提交 `.onnx`、DirectML/ORT DLL 或测试大图。便携 dist 目录包含人像 ORT 1.24.4 / DirectML 1.15.4 runtime（`engines\portrait\runtime\`）和宿主 ORT 1.32.0，但人像权重需用户按 `E:\HaloLabModels\portrait\manifest.json` 自行准备或通过 `HALOLAB_PORTRAIT_MODELS` / `modelsDir` 指定目录（`required: true` 模型缺失会阻塞初始化；LaMa 为 `required: false`，缺失时仅 Remove 不可用，Patch 与常规精修不受影响）。
-- **本地 M4 改动尚未提交**：M3b 检查点为 `cb119d4e41dc7ee166f9822342dead96ec42e3e4`；M4 代码/文档改动当前保留在 worktree 工作区，等待 H 终验与仓库主人决定是否合并/提交/发布。
+- **模型内置与可选扩展包**：便携发布包 `dist\HaloLabZ30Studio\models\portrait\` 默认内置 4 个轻量核心模型（~22 MB，MIT/Apache-2.0：YuNet、OCEC、Selfie Multiclass、Face Landmarker 478），开箱即用且默认走 `selfie_only` 护显存；重型扩展模型 `BiRefNet_lite_fp16.onnx`（114 MB）与 `lama_fp32.onnx`（208 MB）设为可选（`required: false`），用户可按 `manifest.json` 自行放入同目录，或在人像暗房顶部点击「选择模型目录」/设置环境变量 `HALOLAB_PORTRAIT_MODELS` 指向自定义目录。
+- **许可与合规文件随包分发**：便携包自动附带 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`LGPL-2.1-COMPLIANCE.md` 及 `licenses\` 下的 DirectML / ONNX Runtime 许可与第三方声明文件。
 
 ## 4. 许可证与合规跟进项
 
@@ -44,5 +44,4 @@
 
 ## 5. 交互语义说明（非缺陷，使用须知）
 
-- **全局撤销栈 vs 修复图层撤销**：Remove / Patch 面板内的「撤销修复」「清除本工具修复」直接操作引擎非破坏修复图层与 sidecar `repairLayers`（从原始图像确定性重放）；顶部全局滑块历史的 Undo/Redo 只回退调色/精修参数，不会重算已提交的 LaMa 像素修复层（语义类似 Photoshop 的独立修复图层）。
-- **全局 M3 参数名残留**：`portrait_darkroom_page.dart` 内部辅助函数仍保留形参名 `m3Disabled`（默认 `false`，当前无传 `true` 的调用点），仅属内部变量命名，UI 上已无「M3/M3b 占位」或「未开放」误导文案。
+- **全局撤销栈与修复图层统一**：顶部 Undo/Redo（`Ctrl+Z` / `Ctrl+Shift+Z`）统一管理调参滑块与 Remove/Patch 非破坏修复图层；撤销修复层时自动向引擎重放 `repairLayers` 并同步更新 `%APPDATA%\HaloLabZ30Studio\portrait_cache\` 下的 `.portrait.json` sidecar。「按住 Before」始终对比最原始底图。

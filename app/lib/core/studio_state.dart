@@ -92,6 +92,10 @@ class StudioState extends ChangeNotifier {
   String? lastCullDir;
   String? lastPreviewImagePath;
   String? spektraInstallDir;
+  String? portraitModelsDir;
+  /// Desktop shell mode: false = 通用摄影师模式 (default), true = Nikon Z30 专属模式.
+  bool desktopZ30Mode = false;
+  AiColorConfig aiConfig = AiColorConfig();
   bool keepSdOriginals = true;
   bool mobileLightMode = false;
   bool forcedWhiteStatusBar = false;
@@ -437,7 +441,42 @@ class StudioState extends ChangeNotifier {
         final v = m['transferScanLimit'] as int;
         if (valid.contains(v)) transferScanLimit = v;
       }
+      if (m['desktopZ30Mode'] is bool) {
+        desktopZ30Mode = m['desktopZ30Mode'] as bool;
+      }
+      if (m['portraitModelsDir'] is String && (m['portraitModelsDir'] as String).trim().isNotEmpty) {
+        portraitModelsDir = (m['portraitModelsDir'] as String).trim();
+      }
     } catch (_) {}
+    try {
+      aiConfig = AiColorService.loadConfig();
+    } catch (_) {}
+  }
+
+  Future<void> updateAiConfig(AiColorConfig cfg) async {
+    aiConfig = cfg;
+    AiColorService.saveConfig(cfg);
+    log('已更新全局 AI 配置：${cfg.statusLabel}');
+    notifyListeners();
+  }
+
+  Future<void> setAiEnabled(bool enabled) async {
+    await updateAiConfig(aiConfig.copyWith(enabled: enabled));
+  }
+
+  void setDesktopZ30Mode(bool z30Mode) {
+    if (desktopZ30Mode == z30Mode) return;
+    desktopZ30Mode = z30Mode;
+    _saveSettings();
+    log(z30Mode ? '已切换至「Nikon Z30 专属模式」' : '已切换至「通用摄影师模式」');
+    notifyListeners();
+  }
+
+  void setPortraitModelsDir(String? dir) {
+    final cleaned = dir?.trim();
+    portraitModelsDir = (cleaned == null || cleaned.isEmpty) ? null : cleaned;
+    _saveSettings();
+    notifyListeners();
   }
 
   void _saveSettings() {
@@ -455,6 +494,8 @@ class StudioState extends ChangeNotifier {
         'lastCullDir': lastCullDir,
         'lastPreviewImagePath': lastPreviewImagePath,
         'spektraInstallDir': spektraInstallDir,
+        'portraitModelsDir': portraitModelsDir,
+        'desktopZ30Mode': desktopZ30Mode,
         'keepSdOriginals': keepSdOriginals,
         'mobileLightMode': mobileLightMode,
         'themePref': themePref.name,

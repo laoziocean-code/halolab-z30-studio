@@ -1950,6 +1950,24 @@ class _CullPageState extends State<CullPage> {
                               widget.state.sendPhotosToFilmDevelop(targets);
                             },
                     ),
+                    if (Platform.isWindows)
+                      GlassButton(
+                        label: '人像暗房',
+                        icon: Icons.face_retouching_natural_outlined,
+                        compact: true,
+                        onPressed: _entries.isEmpty
+                            ? null
+                            : () {
+                                final picked = _entries
+                                    .where((e) => e.pick == CullPickState.pick)
+                                    .map((e) => e.path)
+                                    .toList();
+                                final targets = picked.isNotEmpty
+                                    ? picked
+                                    : list.map((e) => e.path).toList();
+                                widget.state.sendPhotosToPortraitDarkroom(targets);
+                              },
+                      ),
                     PopupMenuButton<String>(
                       tooltip: '更多操作',
                       color: HaloColors.popupBg,

@@ -215,8 +215,6 @@ pub fn guided_filter(
     let corr_ip = box_filter(&ip, w, h, r);
     let ii: Vec<f32> = guide.iter().map(|g| g * g).collect();
     let corr_ii = box_filter(&ii, w, h, r);
-    let ip2: Vec<f32> = src.iter().map(|s| s * s).collect();
-    let _corr_ip2 = box_filter(&ip2, w, h, r);
 
     let mean_a: Vec<f32> = (0..n)
         .map(|i| {
@@ -309,10 +307,28 @@ pub struct Stroke {
 }
 
 /// Rasterize strokes into a 0..1 mask (proportional coordinates -> pixel).
+/// Points outside [0, 1] are NOT clamped so cropped/banded strokes never smear along edges.
 pub fn rasterize_strokes(
     strokes: &[Stroke],
     w: usize,
     h: usize,
+    base: Option<&[f32]>,
+) -> Vec<f32> {
+    rasterize_strokes_mapped(strokes, w, h, 0.0, 0.0, w as f32, h as f32, w as f32, h as f32, base)
+}
+
+/// Rasterize full-image normalized [0, 1] strokes into a crop/band window `(crop_cx, crop_cy, crop_cw, crop_ch)`
+/// rendered at output dimensions `w x h` of an image whose full size is `full_w x full_h`.
+pub fn rasterize_strokes_mapped(
+    strokes: &[Stroke],
+    w: usize,
+    h: usize,
+    crop_cx: f32,
+    crop_cy: f32,
+    crop_cw: f32,
+    crop_ch: f32,
+    full_w: f32,
+    full_h: f32,
     base: Option<&[f32]>,
 ) -> Vec<f32> {
     let mut mask = match base {
@@ -320,21 +336,36 @@ pub fn rasterize_strokes(
         None => vec![0f32; w * h],
     };
     if w == 0 || h == 0 { return mask; }
+    let sx = w as f32 / crop_cw.max(1.0);
+    let sy = h as f32 / crop_ch.max(1.0);
+    let map_pt = |pt: StrokePoint| -> (f32, f32) {
+        let fx = pt.x * (full_w - 1.0).max(0.0);
+        let fy = pt.y * (full_h - 1.0).max(0.0);
+        ((fx - crop_cx) * sx, (fy - crop_cy) * sy)
+    };
     for s in strokes {
+        if s.points.is_empty() { continue; }
         let mode_add = s.mode != "erase";
-        let rad_f = (s.radius * w as f32).max(2.0);
+        let rad_f = (s.radius * full_w * sx).max(2.0);
         let rad = rad_f.ceil() as usize;
         let r2 = rad_f * rad_f;
         let hard = s.hardness.clamp(0.0, 1.0);
         let op = s.opacity.clamp(0.0, 1.0);
         let mut centers = Vec::new();
         if let Some(first) = s.points.first() {
-            centers.push((first.x.clamp(0.0, 1.0) * (w - 1) as f32, first.y.clamp(0.0, 1.0) * (h - 1) as f32));
+            centers.push(map_pt(*first));
         }
         for pair in s.points.windows(2) {
-            let (ax, ay) = centers.last().copied().unwrap_or((pair[0].x, pair[0].y));
-            let bx = pair[1].x.clamp(0.0, 1.0) * (w - 1) as f32;
-            let by = pair[1].y.clamp(0.0, 1.0) * (h - 1) as f32;
+            let (ax, ay) = map_pt(pair[0]);
+            let (bx, by) = map_pt(pair[1]);
+            // Quick bounding-box cull against current output window expanded by rad_f.
+            let min_x = ax.min(bx) - rad_f;
+            let max_x = ax.max(bx) + rad_f;
+            let min_y = ay.min(by) - rad_f;
+            let max_y = ay.max(by) + rad_f;
+            if max_x < 0.0 || min_x >= w as f32 || max_y < 0.0 || min_y >= h as f32 {
+                continue;
+            }
             let dist = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
             let step = (rad_f * 0.4).max(1.0);
             let n = (dist / step).ceil().max(1.0) as usize;
@@ -344,6 +375,9 @@ pub fn rasterize_strokes(
             }
         }
         for (cx, cy) in centers {
+            if cx + rad_f < 0.0 || cx - rad_f >= w as f32 || cy + rad_f < 0.0 || cy - rad_f >= h as f32 {
+                continue;
+            }
             let icx = cx.round() as i64;
             let icy = cy.round() as i64;
             let ir = rad as i64;
@@ -408,11 +442,14 @@ pub fn resize_image_nearest(img: &RgbImage, w1: u32, h1: u32) -> RgbImage {
     if img.width() == w1 && img.height() == h1 {
         return img.clone();
     }
+    let (w0, h0) = (img.width().max(1), img.height().max(1));
     let mut out = RgbImage::new(w1, h1);
     out.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
-        let y = ((i / w1 as usize) as u32).min(img.height().saturating_sub(1));
-        let x = ((i % w1 as usize) as u32).min(img.width().saturating_sub(1));
-        let s = img.get_pixel(x, y);
+        let dy = (i / w1.max(1) as usize) as u64;
+        let dx = (i % w1.max(1) as usize) as u64;
+        let sx = ((dx * w0 as u64) / w1.max(1) as u64).min(w0 as u64 - 1) as u32;
+        let sy = ((dy * h0 as u64) / h1.max(1) as u64).min(h0 as u64 - 1) as u32;
+        let s = img.get_pixel(sx, sy);
         px.copy_from_slice(&s.0);
     });
     out

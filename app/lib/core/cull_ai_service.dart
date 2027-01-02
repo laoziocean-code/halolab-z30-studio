@@ -68,8 +68,11 @@ JSON 结构如下：
     required Uint8List imageBytes,
     required CullEntry entry,
   }) async {
+    if (!config.enabled) {
+      throw StateError('全局 AI 总控开关已关闭，请在左下角「AI 中心」开启后再使用 AI 精评');
+    }
     if (!config.isConfigured) {
-      throw StateError('请先在「参数设置 → 配置 AI 接口」填写 API Key 与模型名');
+      throw StateError('请先在左下角「AI 中心」填写 API Key 与模型名');
     }
     final b64 = await AiColorService.encodeCompactPngBase64(imageBytes, maxEdge: 512);
     final ctxLines = <String>[

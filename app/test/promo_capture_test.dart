@@ -158,17 +158,20 @@ void main() {
     }
 
     // Halation subtab
-    await tester.tap(find.text('光晕'));
+    await tester.ensureVisible(find.text('光晕'));
+    await tester.tap(find.text('光晕'), warnIfMissed: false);
     await _settle(tester, ms: 800);
     await _capture(tester, boundaryKey, '03_camera_halation.png');
 
     // Watermark subtab
-    await tester.tap(find.text('水印'));
+    await tester.ensureVisible(find.text('水印'));
+    await tester.tap(find.text('水印'), warnIfMissed: false);
     await _settle(tester, ms: 800);
     await _capture(tester, boundaryKey, '03_camera_watermark.png');
 
     // AI subtab
-    await tester.tap(find.text('AI仿色'));
+    await tester.scrollUntilVisible(find.text('AI仿色'), -220, scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('AI仿色'), warnIfMissed: false);
     await _settle(tester, ms: 800);
     await _capture(tester, boundaryKey, '03_camera_ai.png');
 

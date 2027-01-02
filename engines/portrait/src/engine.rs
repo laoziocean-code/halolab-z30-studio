@@ -77,6 +77,7 @@ struct RealSession {
     repaired_rgb16: Option<Arc<Rgb16Image>>,
     repair_footprint: Option<Vec<u8>>,
     preview_base: Option<Arc<RgbImage>>,
+    preview_base16: Option<Arc<Rgb16Image>>,
     det: Option<Detection>,
     det_matting: String,
 }
@@ -149,6 +150,8 @@ impl Drop for JobGuard {
 pub struct RealPortraitEngine {
     state: Mutex<RealState>,
     lama: heal::LamaEngine,
+    detect_lock: Mutex<()>,
+    repair_lock: Mutex<()>,
     jobs: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     previews: Arc<Mutex<HashMap<String, Arc<PreviewTracker>>>>,
     events: EventSink,
@@ -174,6 +177,8 @@ impl RealPortraitEngine {
                 sessions: BTreeMap::new(),
             }),
             lama: heal::LamaEngine::new(imageio::default_models_dir()),
+            detect_lock: Mutex::new(()),
+            repair_lock: Mutex::new(()),
             jobs: Arc::new(Mutex::new(HashMap::new())),
             previews: Arc::new(Mutex::new(HashMap::new())),
             events,
@@ -350,12 +355,16 @@ impl RealPortraitEngine {
             }
             Err(first_err) if preferred != "cpu" => {
                 let b = ModelBundle::open(&models_dir, "cpu").map_err(|cpu_err| {
-                    EngineError::new(ErrorCode::ModelMissing, format!("ModelBundle open failed on {preferred} ({first_err}) and cpu ({cpu_err}); modelsDir={}", models_dir.display()))
+                    let is_runtime = cpu_err.contains("onnxruntime.dll") || cpu_err.contains("ORT bridge");
+                    let code = if is_runtime { ErrorCode::InternalError } else { ErrorCode::ModelMissing };
+                    EngineError::new(code, format!("ModelBundle open failed on {preferred} ({first_err}) and cpu ({cpu_err}); modelsDir={}", models_dir.display()))
                 })?;
                 (b, "cpu".to_string(), true, Some(ErrorCode::GpuOomFallback.as_str().to_string()))
             }
             Err(err) => {
-                return Err(EngineError::new(ErrorCode::ModelMissing, format!("ModelBundle open failed on cpu: {err}; modelsDir={}", models_dir.display())));
+                let is_runtime = err.contains("onnxruntime.dll") || err.contains("ORT bridge");
+                let code = if is_runtime { ErrorCode::InternalError } else { ErrorCode::ModelMissing };
+                return Err(EngineError::new(code, format!("ModelBundle open failed on cpu: {err}; modelsDir={}", models_dir.display())));
             }
         };
 
@@ -399,27 +408,42 @@ impl RealPortraitEngine {
     }
 
     fn handle_get_capabilities(&self) -> Value {
-        let (active_device, models_ready, degraded, fallback_code) = {
+        let (active_device, degraded, fallback_code, models_dir, has_bundle, has_ocec, has_lm478, biref_loaded) = {
             let st = self.state.lock().unwrap();
-            (st.active_device.clone(), st.bundle.is_some() && st.models_ready, st.degraded, st.fallback_code.clone())
+            let b = st.bundle.as_ref();
+            let biref_loaded = b.map(|x| x.birefnet.lock().map(|g| g.is_some()).unwrap_or(false)).unwrap_or(false);
+            (
+                st.active_device.clone(),
+                st.degraded,
+                st.fallback_code.clone(),
+                st.models_dir.clone(),
+                b.is_some() && st.models_ready,
+                b.map(|x| x.ocec.is_some()).unwrap_or(false),
+                b.map(|x| x.landmarker478.is_some()).unwrap_or(false),
+                biref_loaded,
+            )
         };
         let mut models = Vec::new();
-        for (id, role, license) in [
-            ("yunet", "face_detection", "MIT"),
-            ("selfie_multiclass", "face_parsing", "Apache-2.0"),
-            ("birefnet_lite", "subject_matting", "MIT"),
-            ("ocec_s", "eye_state", "MIT"),
-            ("face_landmarks_478", "face_landmarks", "Apache-2.0"),
-        ] {
+        let biref_path = models_dir.join("BiRefNet_lite_fp16.onnx");
+        let specs: [(&str, &str, &str, bool, bool, bool); 5] = [
+            ("yunet", "face_detection", "MIT", has_bundle, true, has_bundle),
+            ("selfie_multiclass", "face_parsing", "Apache-2.0", has_bundle, true, has_bundle),
+            ("birefnet_lite", "subject_matting", "MIT", biref_path.is_file(), false, biref_loaded),
+            ("ocec_s", "eye_state", "MIT", has_ocec || models_dir.join("ocec_s.onnx").is_file(), false, has_ocec),
+            ("face_landmarks_478", "face_landmarks", "Apache-2.0", has_lm478 || models_dir.join("face_landmarks_478.onnx").is_file(), false, has_lm478),
+        ];
+        for (id, role, license, ready, required, loaded) in specs {
             let mut m = Value::object();
             m.insert("id", id.into());
             m.insert("version", "1.0".into());
             m.insert("role", role.into());
-            m.insert("status", (if models_ready { "ready" } else { "missing" }).into());
+            m.insert("status", (if ready { "ready" } else { "missing" }).into());
+            m.insert("required", required.into());
+            m.insert("loaded", loaded.into());
             m.insert("license", license.into());
             models.push(m);
         }
-        let lama_path = models_dir_for_lama(&self.state).join(heal::LAMA_FILENAME);
+        let lama_path = models_dir.join(heal::LAMA_FILENAME);
         models.push({
             let mut m = Value::object();
             m.insert("id", heal::LAMA_MODEL_ID.into());
@@ -576,6 +600,7 @@ impl RealPortraitEngine {
                 repaired_rgb16: None,
                 repair_footprint: None,
                 preview_base,
+                preview_base16: None,
                 det: None,
                 det_matting: String::new(),
             });
@@ -694,6 +719,7 @@ impl RealPortraitEngine {
     }
 
     fn handle_apply_repair(&self, params: &Value) -> Result<(Value, Vec<u8>), EngineError> {
+        let _repair_guard = self.repair_lock.lock().unwrap_or_else(|e| e.into_inner());
         let session_id = params.get("sessionId").and_then(Value::as_str).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, "Missing required parameter: sessionId"))?;
         let tool_raw = params.get("tool").or_else(|| params.get("target")).and_then(Value::as_str).unwrap_or("remove");
         let tool = match tool_raw { "heal" | "remove" => "remove", "patch" => "patch", other => return Err(EngineError::new(ErrorCode::InvalidParams, format!("Unsupported repair tool: {other}"))) };
@@ -773,6 +799,8 @@ impl RealPortraitEngine {
             s.repair_layers = layers;
             s.repaired_rgb16 = if active_layers_empty(&s.repair_layers) { None } else { Some(Arc::new(repaired)) };
             s.repair_footprint = Some(footprint);
+            s.preview_base = None;
+            s.preview_base16 = None;
             if op == "apply" || op == "clear" { s.masks.insert(mask_target.to_string(), Vec::new()); }
             else if op == "undo" { s.masks.insert(mask_target.to_string(), mask_strokes); }
             s.revision = s.revision.max(old_revision) + 1;
@@ -802,38 +830,45 @@ impl RealPortraitEngine {
         Ok((res, payload))
     }
 
-    fn preview_base(&self, session_id: &str, full16: &Arc<Rgb16Image>) -> Result<Arc<RgbImage>, EngineError> {
+    fn preview_base16(&self, session_id: &str, full16: &Arc<Rgb16Image>) -> Result<Arc<Rgb16Image>, EngineError> {
         {
             let st = self.state.lock().unwrap();
             let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
-            if let Some(b) = &s.preview_base { return Ok(b.clone()); }
+            if let Some(b) = &s.preview_base16 { return Ok(b.clone()); }
         }
         let (w, h) = work_dims(full16.width(), full16.height(), PREVIEW_BASE_EDGE);
-        let small16 = imageio::resize16(full16, w, h);
-        let base = Arc::new(imageio::rgb16_to_rgb8(&small16));
+        let small16 = Arc::new(imageio::resize16(full16, w, h));
+        let base8 = Arc::new(imageio::rgb16_to_rgb8(&small16));
         {
             let mut st = self.state.lock().unwrap();
             if let Some(s) = st.sessions.get_mut(session_id) {
-                if s.preview_base.is_none() { s.preview_base = Some(base.clone()); }
-                return Ok(s.preview_base.clone().unwrap_or(base));
+                if s.preview_base16.is_none() { s.preview_base16 = Some(small16.clone()); }
+                if s.preview_base.is_none() { s.preview_base = Some(base8); }
+                return Ok(s.preview_base16.clone().unwrap_or(small16));
             }
         }
         Err(EngineError::new(ErrorCode::InvalidParams, format!("Session closed: {session_id}")))
     }
 
     fn ensure_detection(&self, session_id: &str, job_id: Option<&str>, flag: &Arc<AtomicBool>) -> Result<Detection, EngineError> {
-        let (rgb16, sha, cache_dir, bundle, active_device, params) = {
+        let _detect_guard = self.detect_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (rgb16, sha, cache_dir, models_dir, bundle, active_device, params) = {
             let st = self.state.lock().unwrap();
             let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
-            (s.rgb16.clone(), s.sha256.clone(), st.cache_dir.clone(), st.bundle.clone(), st.active_device.clone(), s.params.clone())
+            (s.rgb16.clone(), s.sha256.clone(), st.cache_dir.clone(), st.models_dir.clone(), st.bundle.clone(), st.active_device.clone(), s.params.clone())
         };
-        let matting = retouch::matting_mode(&params).to_string();
-        let use_biref = matting != "selfie_only";
+        let requested_matting = retouch::matting_mode(&params).to_string();
+        let requested_biref = requested_matting != "selfie_only";
+        let biref_available = models_dir.join("BiRefNet_lite_fp16.onnx").is_file();
+        let try_matting = if requested_biref { "birefnet" } else { "selfie_only" };
         {
             let st = self.state.lock().unwrap();
             if let Some(s) = st.sessions.get(session_id) {
                 if let Some(det) = &s.det {
-                    if s.det_matting == matting {
+                    let satisfies = s.det_matting == try_matting
+                        || (try_matting == "selfie_only" && (s.det_matting == "birefnet" || s.det_matting.is_empty()))
+                        || (!biref_available && s.det_matting == "selfie_only");
+                    if satisfies {
                         return Ok(det.clone());
                     }
                 }
@@ -843,16 +878,21 @@ impl RealPortraitEngine {
             return Err(EngineError::new(ErrorCode::Cancelled, "Cancelled before detection"));
         }
         if let Ok(()) = fs::create_dir_all(&cache_dir) {
-            let cache_path = nets::detection_cache_path(&cache_dir, &sha, &matting);
-            let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nets::load_detection(&cache_path))).ok().flatten();
-            if let Some(det) = loaded {
-                if det.src_w == rgb16.width() && det.src_h == rgb16.height() && det.selfie.is_some() && (!use_biref || det.birefnet.is_some()) {
-                    let mut st = self.state.lock().unwrap();
-                    if let Some(s) = st.sessions.get_mut(session_id) { s.det = Some(det.clone()); s.det_matting = matting.clone(); }
-                    return Ok(det);
+            for candidate_matting in if requested_biref && !biref_available { vec!["birefnet", "selfie_only"] } else { vec![try_matting] } {
+                let need_biref = candidate_matting != "selfie_only";
+                let cache_path = nets::detection_cache_path(&cache_dir, &sha, candidate_matting);
+                let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nets::load_detection(&cache_path))).ok().flatten();
+                if let Some(det) = loaded {
+                    if det.src_w == rgb16.width() && det.src_h == rgb16.height() && det.selfie.is_some() && (!need_biref || det.birefnet.is_some()) {
+                        let mut st = self.state.lock().unwrap();
+                        if let Some(s) = st.sessions.get_mut(session_id) { s.det = Some(det.clone()); s.det_matting = candidate_matting.to_string(); }
+                        return Ok(det);
+                    }
                 }
             }
         }
+        let use_biref = requested_biref && biref_available;
+        let matting = if use_biref { "birefnet".to_string() } else { "selfie_only".to_string() };
         let (dw, dh) = work_dims(rgb16.width(), rgb16.height(), 1600);
         let det_small16 = imageio::resize16(&rgb16, dw, dh);
         let det_small8 = imageio::rgb16_to_rgb8(&det_small16);
@@ -942,11 +982,19 @@ impl RealPortraitEngine {
         let full_h = base16.height();
         let crop = pixel_crop(full_w, full_h, region);
         self.emit_progress(job_id, "prepare", 0.05, "preparing 16-bit preview base");
-        if include_repairs { let _ = self.preview_base(session_id, &snap.rgb16)?; }
         let work16: Rgb16Image = if region.is_some() {
+            if include_repairs { let _ = self.preview_base16(session_id, &snap.rgb16); }
             let cropped16 = image::imageops::crop_imm(base16.as_ref(), crop.cx, crop.cy, crop.cw, crop.ch).to_image();
             let (w, h) = work_dims(cropped16.width(), cropped16.height(), max_edge);
             imageio::resize16(&cropped16, w, h)
+        } else if include_repairs {
+            let base2048 = self.preview_base16(session_id, &snap.rgb16)?;
+            let (w, h) = work_dims(full_w, full_h, max_edge);
+            if base2048.width() == w && base2048.height() == h {
+                base2048.as_ref().clone()
+            } else {
+                imageio::resize16(&base2048, w, h)
+            }
         } else {
             let (w, h) = work_dims(full_w, full_h, max_edge);
             imageio::resize16(base16, w, h)
@@ -996,8 +1044,8 @@ impl RealPortraitEngine {
         let region = parse_region(params.get("region"))?;
         let flip_h = params.get("flipHorizontal").and_then(Value::as_bool).unwrap_or(false);
         let guard = self.register_job(request_id, job_id);
-        let flag = guard.flag.clone();
-        let check_cancel = || if flag.load(Ordering::SeqCst) { Some(ErrorCode::Cancelled) } else { None };
+        let rev_hint = params.get("revision").and_then(Value::as_i64).unwrap_or_else(|| self.snapshot_session(session_id).map(|s| s.revision).unwrap_or(0));
+        let (_tracker, _gen, check_cancel) = self.preview_abort_checker(session_id, rev_hint, guard.flag.clone());
 
         let snap = self.snapshot_session(session_id)?;
         let full_w = snap.rgb16.width();
@@ -1070,6 +1118,10 @@ impl RealPortraitEngine {
         let output_path_str = params.get("outputPath").and_then(Value::as_str).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, "Missing required parameter: outputPath"))?;
         let format = params.get("format").and_then(Value::as_str).unwrap_or("jpeg").to_ascii_lowercase();
         let quality = params.get("quality").and_then(Value::as_u64).unwrap_or(92).clamp(1, 100) as u32;
+        let subsampling_raw = params.get("subsampling").and_then(Value::as_str).unwrap_or("444").to_ascii_lowercase();
+        let subsampling = if subsampling_raw == "420" || subsampling_raw == "4:2:0" { "420" } else { "444" };
+        let color_space_raw = params.get("colorSpace").and_then(Value::as_str).unwrap_or("srgb").to_ascii_lowercase();
+        let color_space = if color_space_raw == "keep" { "keep" } else { "srgb" };
         let preserve_exif = params.get("preserveExif").and_then(Value::as_bool).unwrap_or(true);
         let preserve_icc = params.get("preserveIcc").and_then(Value::as_bool).unwrap_or(true);
         let compression_raw = params.get("compression").or_else(|| params.get("tiffCompression")).and_then(Value::as_str).unwrap_or("deflate").to_ascii_lowercase();
@@ -1095,16 +1147,19 @@ impl RealPortraitEngine {
         let det_full = self.ensure_detection(session_id, job_id, &guard.flag)?;
         let check_cancel = || if guard.flag.load(Ordering::SeqCst) { Some(ErrorCode::Cancelled) } else { None };
         let cache_dir = self.state.lock().unwrap().cache_dir.clone();
-        let (exif, icc) = if preserve_exif || preserve_icc {
+        let (exif, icc) = if preserve_exif || preserve_icc || color_space == "srgb" {
             imageio::metadata_for_path(Path::new(&source_path))
         } else { (Vec::new(), Vec::new()) };
+        let src_cs = imageio::detect_color_space_from_icc(&icc);
+        let convert_to_srgb = color_space == "srgb" && (src_cs == "adobe-rgb" || src_cs == "display-p3");
         let exif_ref: &[u8] = if preserve_exif { &exif } else { &[] };
-        let icc_ref: &[u8] = if preserve_icc { &icc } else { &[] };
+        let icc_ref: &[u8] = if preserve_icc && !convert_to_srgb { &icc } else { &[] };
         self.emit_progress(job_id, "render", 0.15, "streaming 16-bit band render");
-        // Larger core bands amortize the shape-warp halo overlap (up to ~450 px on 24 MP);
+        // Larger core bands amortize both resolution-normalized filter radius and shape-warp halo overlap;
         // in-flight count stays capped at <= 4 to bound peak RSS well under 4 GB.
         let band_rows: u32 = params.get("bandRows").and_then(Value::as_u64).unwrap_or(288).clamp(64, 1024) as u32;
-        let overlap: u32 = 128 + crate::shape::max_displacement_bound(&det_full, &snap.params).ceil() as u32;
+        let overlap: u32 = retouch::required_band_overlap(full_w, full_h, &snap.params)
+            + crate::shape::max_displacement_bound(&det_full, &snap.params).ceil() as u32;
         let parallel_strips = params.get("parallelStrips").and_then(Value::as_bool).unwrap_or(true)
             && std::env::var("HALOLAB_EXPORT_SERIAL").ok().as_deref() != Some("1");
         let max_in_flight: usize = params.get("maxInFlight").and_then(Value::as_u64).unwrap_or(4).clamp(1, 4) as usize;
@@ -1114,22 +1169,32 @@ impl RealPortraitEngine {
                     imageio::write_tiff16_strips_parallel(
                         Path::new(output_path_str), full_w, full_h, band_rows, compression, exif_ref, icc_ref, max_in_flight,
                         |y0, y1| {
-                            retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, overlap, &check_cancel)
-                                .map_err(|c| format!("render aborted: {}", c.as_str()))
+                            let mut rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, overlap, &check_cancel)
+                                .map_err(|c| format!("render aborted: {}", c.as_str()))?;
+                            if convert_to_srgb { imageio::convert_wide_gamut_to_srgb16(&mut rows, &src_cs); }
+                            Ok(rows)
                         },
                     )
                 } else {
                     imageio::write_tiff16_strips_atomic(
                         Path::new(output_path_str), full_w, full_h, band_rows, compression, exif_ref, icc_ref,
                         |y0, y1, out| {
-                            let rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, overlap, &check_cancel)
+                            let mut rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, overlap, &check_cancel)
                                 .map_err(|c| format!("render aborted: {}", c.as_str()))?;
+                            if convert_to_srgb { imageio::convert_wide_gamut_to_srgb16(&mut rows, &src_cs); }
                             out.clear();
                             out.extend_from_slice(&rows);
                             Ok(())
                         },
                     )
-                }.map_err(|e| EngineError::new(ErrorCode::InternalError, format!("Streaming TIFF encode failed: {e}")))?;
+                }.map_err(|e| {
+                    let code = if e.contains("CANCELLED") || guard.flag.load(Ordering::SeqCst) {
+                        ErrorCode::Cancelled
+                    } else {
+                        ErrorCode::InternalError
+                    };
+                    EngineError::new(code, format!("Streaming TIFF encode failed: {e}"))
+                })?;
                 (n, 16u32, full_w, full_h)
             }
             "jpeg" | "jpg" | "png" => {
@@ -1142,8 +1207,10 @@ impl RealPortraitEngine {
                     for group in ranges.chunks(max_in_flight) {
                         if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Export cancelled")); }
                         let chunks: Vec<Vec<u16>> = group.par_iter().map(|&(gy0, gy1)| {
-                            retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, gy0, gy1, overlap, &check_cancel)
-                                .map_err(|c| EngineError::new(c, "Export render aborted"))
+                            let mut rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, gy0, gy1, overlap, &check_cancel)
+                                .map_err(|c| EngineError::new(c, "Export render aborted"))?;
+                            if convert_to_srgb { imageio::convert_wide_gamut_to_srgb16(&mut rows, &src_cs); }
+                            Ok::<Vec<u16>, EngineError>(rows)
                         }).collect::<Result<Vec<_>, _>>()?;
                         for chunk in chunks { raw_all.extend_from_slice(&chunk); }
                     }
@@ -1152,8 +1219,9 @@ impl RealPortraitEngine {
                     while y0 < full_h {
                         let y1 = (y0 + band_rows).min(full_h);
                         if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Export cancelled")); }
-                        let rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, overlap, &check_cancel)
+                        let mut rows = retouch::render_band_u16(&snap.rgb16, &det_full, &snap.params, &snap.masks, y0, y1, overlap, &check_cancel)
                             .map_err(|c| EngineError::new(c, "Export render aborted"))?;
+                        if convert_to_srgb { imageio::convert_wide_gamut_to_srgb16(&mut rows, &src_cs); }
                         raw_all.extend_from_slice(&rows);
                         y0 = y1;
                     }
@@ -1161,7 +1229,7 @@ impl RealPortraitEngine {
                 let full16 = Rgb16Image::from_raw(full_w, full_h, raw_all).ok_or_else(|| EngineError::new(ErrorCode::InternalError, "Invalid 16-bit export buffer"))?;
                 let rgb8 = imageio::rgb16_to_rgb8(&full16);
                 let encoded = match format.as_str() {
-                    "jpeg" | "jpg" => imageio::build_jpeg(&rgb8, quality, exif_ref, icc_ref, &cache_dir).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("JPEG encode failed: {e}")))?,
+                    "jpeg" | "jpg" => imageio::build_jpeg_with_subsampling(&rgb8, quality, subsampling, exif_ref, icc_ref, &cache_dir).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("JPEG encode failed: {e}")))?,
                     _ => imageio::build_png(&rgb8),
                 };
                 imageio::atomic_write(Path::new(output_path_str), &encoded).map_err(|e| EngineError::new(ErrorCode::InternalError, format!("Atomic write failed for {output_path_str}: {e}")))?;
@@ -1174,6 +1242,8 @@ impl RealPortraitEngine {
         let mut res = Value::object();
         res.insert("outputPath", output_path_str.into());
         res.insert("format", format.into());
+        res.insert("subsampling", subsampling.into());
+        res.insert("colorSpace", (if convert_to_srgb { "srgb" } else if color_space == "keep" { src_cs.as_str() } else { "srgb" }).into());
         res.insert("width", out_w.into());
         res.insert("height", out_h.into());
         res.insert("bytes", n_bytes.into());
@@ -1486,7 +1556,7 @@ mod tests {
             st.initialized = true;
             st.sessions.insert("s1".into(), RealSession {
                 source_path: src_str, sha256: "testsha".into(), revision: 3,
-                params: Value::object(), masks: BTreeMap::new(), rgb16: Arc::new(image::DynamicImage::ImageRgb8(rgb).into_rgb16()), repair_layers: Vec::new(), repaired_rgb16: None, repair_footprint: None, preview_base: None, det: Some(fake_det()), det_matting: "birefnet".into(),
+                params: Value::object(), masks: BTreeMap::new(), rgb16: Arc::new(image::DynamicImage::ImageRgb8(rgb).into_rgb16()), repair_layers: Vec::new(), repaired_rgb16: None, repair_footprint: None, preview_base: None, preview_base16: None, det: Some(fake_det()), det_matting: "birefnet".into(),
             });
         }
         (engine, dir, src)

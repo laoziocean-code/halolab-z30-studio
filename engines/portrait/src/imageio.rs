@@ -272,8 +272,90 @@ fn tiff_icc_profile(data: &[u8]) -> Vec<u8> {
     Vec::new()
 }
 
+fn tiff_orientation(data: &[u8]) -> u32 {
+    if data.len() < 8 {
+        return 1;
+    }
+    let little = match &data[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return 1,
+    };
+    if read_u16_endian(data, 2, little) != Some(42) {
+        return 1;
+    }
+    let Some(ifd_off) = read_u32_endian(data, 4, little).map(|v| v as usize) else {
+        return 1;
+    };
+    let Some(count) = read_u16_endian(data, ifd_off, little) else {
+        return 1;
+    };
+    let mut off = ifd_off + 2;
+    for _ in 0..count {
+        let Some(tag) = read_u16_endian(data, off, little) else {
+            return 1;
+        };
+        if tag == EXIF_ORIENTATION_TAG {
+            return read_u16_endian(data, off + 8, little).unwrap_or(1).clamp(1, 8) as u32;
+        }
+        off += 12;
+    }
+    1
+}
+
 fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
+}
+
+pub fn detect_color_space_from_icc(icc: &[u8]) -> String {
+    guess_color_space(icc)
+}
+
+/// Convert 16-bit RGB buffer from wide-gamut (`adobe-rgb` or `display-p3`) to sRGB in-place.
+/// Returns `true` if a conversion was applied.
+pub fn convert_wide_gamut_to_srgb16(raw: &mut [u16], src_color_space: &str) -> bool {
+    let is_adobe = src_color_space == "adobe-rgb";
+    let is_p3 = src_color_space == "display-p3";
+    if !is_adobe && !is_p3 {
+        return false;
+    }
+    let srgb_to_lin = |v: f32| -> f32 {
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let lin_to_srgb = |v: f32| -> f32 {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    };
+    for px in raw.chunks_exact_mut(3) {
+        let r = px[0] as f32 / 65535.0;
+        let g = px[1] as f32 / 65535.0;
+        let b = px[2] as f32 / 65535.0;
+        let (sr, sg, sb) = if is_adobe {
+            let rl = r.powf(2.19921875);
+            let gl = g.powf(2.19921875);
+            let bl = b.powf(2.19921875);
+            // Linear Adobe RGB (1998) D65 -> Linear sRGB D65
+            (
+                1.39835 * rl - 0.39835 * gl,
+                gl,
+                -0.04294 * gl + 1.04294 * bl,
+            )
+        } else {
+            let rl = srgb_to_lin(r);
+            let gl = srgb_to_lin(g);
+            let bl = srgb_to_lin(b);
+            // Linear Display P3 D65 -> Linear sRGB D65
+            (
+                1.22494 * rl - 0.22494 * gl,
+                -0.04206 * rl + 1.04206 * gl,
+                -0.01964 * rl - 0.07864 * gl + 1.09828 * bl,
+            )
+        };
+        px[0] = (lin_to_srgb(sr) * 65535.0).round() as u16;
+        px[1] = (lin_to_srgb(sg) * 65535.0).round() as u16;
+        px[2] = (lin_to_srgb(sb) * 65535.0).round() as u16;
+    }
+    true
 }
 
 fn guess_color_space(icc: &[u8]) -> String {
@@ -317,15 +399,15 @@ pub fn import_image(path: &Path) -> Result<(RgbImage, SourceImage), String> {
     }
 
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let (mut exif_blob, icc_profile) = if bytes.starts_with(b"\xff\xd8") {
+    let (mut exif_blob, icc_profile, orientation) = if bytes.starts_with(b"\xff\xd8") {
         let seg = parse_jpeg_metadata(&bytes);
-        (seg.exif, seg.icc)
+        let ori = exif_orientation(&seg.exif);
+        (seg.exif, seg.icc, ori)
     } else if bytes.starts_with(b"II") || bytes.starts_with(b"MM") {
-        (Vec::new(), tiff_icc_profile(&bytes))
+        (exif_app1_from_tiff(&bytes), tiff_icc_profile(&bytes), tiff_orientation(&bytes))
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), 1)
     };
-    let orientation = exif_orientation(&exif_blob);
 
     let decoded: DynamicImage = image::load_from_memory(&bytes)
         .map_err(|e| format!("Decode failed for {}: {e}", path.display()))?;
@@ -427,15 +509,15 @@ pub fn import_image16(path: &Path) -> Result<(Rgb16Image, SourceImage), String> 
     }
 
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let (mut exif_blob, icc_profile) = if bytes.starts_with(b"\xff\xd8") {
+    let (mut exif_blob, icc_profile, orientation) = if bytes.starts_with(b"\xff\xd8") {
         let seg = parse_jpeg_metadata(&bytes);
-        (seg.exif, seg.icc)
+        let ori = exif_orientation(&seg.exif);
+        (seg.exif, seg.icc, ori)
     } else if bytes.starts_with(b"II") || bytes.starts_with(b"MM") {
-        (Vec::new(), tiff_icc_profile(&bytes))
+        (exif_app1_from_tiff(&bytes), tiff_icc_profile(&bytes), tiff_orientation(&bytes))
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), 1)
     };
-    let orientation = exif_orientation(&exif_blob);
 
     let decoded: DynamicImage = image::load_from_memory(&bytes)
         .map_err(|e| format!("Decode failed for {}: {e}", path.display()))?;
@@ -510,22 +592,22 @@ pub fn build_jpeg(
     quality: u32,
     exif: &[u8],
     icc: &[u8],
+    work_dir: &Path,
+) -> Result<Vec<u8>, String> {
+    build_jpeg_with_subsampling(rgb, quality, "444", exif, icc, work_dir)
+}
+
+pub fn build_jpeg_with_subsampling(
+    rgb: &RgbImage,
+    quality: u32,
+    subsampling: &str,
+    exif: &[u8],
+    icc: &[u8],
     _work_dir: &Path,
 ) -> Result<Vec<u8>, String> {
     let quality = quality.clamp(1, 100) as u8;
-    let mut cursor = Cursor::new(Vec::new());
-    {
-        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, quality);
-        encoder
-            .write_image(
-                rgb.as_raw(),
-                rgb.width(),
-                rgb.height(),
-                image::ExtendedColorType::Rgb8,
-            )
-            .map_err(|e| format!("JPEG encode failed: {e}"))?;
-    }
-    let encoded = cursor.into_inner();
+    let use_420 = subsampling.trim().eq_ignore_ascii_case("420") || subsampling.trim() == "4:2:0";
+    let encoded = crate::jpeg_enc::encode_baseline_jpeg(rgb, quality, use_420)?;
     if encoded.len() < 2 || encoded[0..2] != [0xFF, 0xD8] {
         return Err("JPEG encoder output missing SOI".to_string());
     }
@@ -1392,7 +1474,13 @@ pub fn default_cache_dir() -> PathBuf {
             return PathBuf::from(t);
         }
     }
-    PathBuf::from(r"E:\HaloLabModels\cache")
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let t = local.trim();
+        if !t.is_empty() {
+            return PathBuf::from(t).join("HaloLabZ30Studio").join("portrait_cache");
+        }
+    }
+    std::env::temp_dir().join("halolab_portrait_cache")
 }
 
 pub fn default_models_dir() -> PathBuf {
@@ -1402,7 +1490,29 @@ pub fn default_models_dir() -> PathBuf {
             return PathBuf::from(t);
         }
     }
-    PathBuf::from(r"E:\HaloLabModels\portrait")
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            // Portable bundle: <dist>\engines\portrait\halolab-portrait-engine.exe -> <dist>\models\portrait
+            let dist_models = exe_dir.join("..").join("..").join("models").join("portrait");
+            if dist_models.join("manifest.json").is_file() || dist_models.is_dir() {
+                return dist_models;
+            }
+            let sibling_models = exe_dir.join("models").join("portrait");
+            if sibling_models.join("manifest.json").is_file() || sibling_models.is_dir() {
+                return sibling_models;
+            }
+        }
+    }
+    let dev_models = PathBuf::from(r"E:\HaloLabModels\portrait");
+    if dev_models.is_dir() {
+        return dev_models;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            return exe_dir.join("..").join("..").join("models").join("portrait");
+        }
+    }
+    PathBuf::from("models").join("portrait")
 }
 
 #[cfg(test)]

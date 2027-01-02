@@ -32,9 +32,7 @@ pub struct ShapeParams {
 }
 
 fn slider_norm(v: f64) -> f32 {
-    let x = v as f32;
-    let n = if x.abs() > 2.0 { x / 100.0 } else { x };
-    n.clamp(-1.0, 1.0)
+    ((v as f32) / 100.0).clamp(-1.0, 1.0)
 }
 
 fn key_alias(v: &Value, key: &str) -> Option<f64> {

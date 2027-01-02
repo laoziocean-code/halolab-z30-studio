@@ -9,9 +9,11 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:z30_ptpip/z30_ptpip.dart';
 
 import '../core/android_platform.dart';
+import '../core/pose_ai_service.dart';
 import '../core/pose_codec.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
+import '../widgets/ai_hub_dialog.dart';
 import '../widgets/ios_liquid_glass.dart';
 import '../widgets/liquid_glass.dart';
 import '../widgets/pose_director_sheet.dart';
@@ -130,8 +132,10 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
   bool _previewingMaster = false;
   bool _dirty = false;
   bool _vertical = false;
+  PoseGuideOverlay _guideOverlay = PoseGuideOverlay.thirds;
   int _threshold = 204;
   bool _busy = false;
+  bool _aiExtracting = false;
   String _status = '正在加载姿势框母库与 30 槽装配台…';
 
   void _syncOverlayState() {
@@ -186,6 +190,189 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
       if (!ok && mounted) {
         widget.state.showToast('当前固件未支持实时样式（需 halolab-v25）', isError: true);
       }
+    }
+  }
+
+  void _transformCurrentSlot(List<PoseSegment> Function(List<PoseSegment>) fn, String label) {
+    final cur = _slotSegs[_selectedSlot];
+    if (cur.isEmpty) return;
+    setState(() {
+      _previewingMaster = false;
+      _slotSegs[_selectedSlot] = fn(cur);
+      _dirty = true;
+      _status = '槽位 #${(_selectedSlot + 1).toString().padLeft(2, '0')} 已$label';
+    });
+    _syncOverlayState();
+  }
+
+  Future<void> _aiExtractFromReferencePhoto() async {
+    if (_aiExtracting) return;
+    final ready = await AiHubDialog.ensureAiReady(
+      context,
+      widget.state,
+      featureName: '姿势框 AI 参考图智能提线',
+    );
+    if (!ready || !mounted) return;
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.image,
+      withData: true,
+    );
+    if (picked == null || picked.files.isEmpty || !mounted) return;
+    final f = picked.files.first;
+    final bytes = f.bytes ?? (f.path != null ? await File(f.path!).readAsBytes() : null);
+    if (bytes == null || bytes.isEmpty || !mounted) return;
+
+    setState(() {
+      _aiExtracting = true;
+      _status = 'AI 正在识别人物骨架与构图轮廓，生成极简矢量姿势线框…';
+    });
+    try {
+      final result = await PoseAiService.extractPoseFromReference(
+        config: widget.state.aiConfig,
+        imageBytes: bytes,
+        verticalFraming: _vertical,
+      );
+      if (!mounted) return;
+      setState(() => _aiExtracting = false);
+
+      final nameCtrl = TextEditingController(text: result.name);
+      var segs = result.segments;
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setD) => AlertDialog(
+            title: Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 18, color: HaloColors.tealBright),
+                const SizedBox(width: 8),
+                const Text('AI 参考图智能提线预览', style: TextStyle(fontSize: 15)),
+              ],
+            ),
+            content: SizedBox(
+              width: 680,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    height: 260,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              color: HaloColors.wellDark,
+                              child: Image.memory(bytes, fit: BoxFit.contain),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              color: HaloColors.wellDark,
+                              border: Border.all(color: HaloColors.hairlineStrong),
+                            ),
+                            child: CustomPaint(
+                              size: Size.infinite,
+                              painter: _PosePainter(
+                                segs,
+                                strokeWidth: 2.0,
+                                dashed: true,
+                                viewfinder: true,
+                                verticalFraming: _vertical,
+                                guideOverlay: _guideOverlay,
+                                color: HaloColors.tealBright,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      GlassBadge(label: '${segs.length} 段极简矢量', color: HaloColors.tealBright),
+                      if (result.focalLength.isNotEmpty) GlassBadge(label: '焦段 ${result.focalLength}'),
+                      if (result.cameraAngle.isNotEmpty) GlassBadge(label: '机位 ${result.cameraAngle}'),
+                      if (result.lighting.isNotEmpty) GlassBadge(label: '光位 ${result.lighting}'),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () => setD(() => segs = PoseAiService.centerAndNormalize(segs)),
+                        icon: const Icon(Icons.center_focus_strong_rounded, size: 14),
+                        label: const Text('一键居中归一化', style: TextStyle(fontSize: 11.5)),
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () => setD(() => segs = PoseAiService.mirrorHorizontal(segs)),
+                        icon: const Icon(Icons.flip_rounded, size: 14),
+                        label: const Text('水平镜像', style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text('导演口播建议：${result.coachingTip}', style: TextStyle(fontSize: 12, color: HaloColors.ink)),
+                  if (result.composition.isNotEmpty)
+                    Text('构图要点：${result.composition}', style: TextStyle(fontSize: 11.5, color: HaloColors.inkMuted)),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '姿势名称（装入当前槽位并加入自定义母库）',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, true),
+                icon: const Icon(Icons.check_rounded, size: 15),
+                label: Text('装入槽位 #${(_selectedSlot + 1).toString().padLeft(2, '0')}'),
+              ),
+            ],
+          ),
+        ),
+      );
+      final finalName = nameCtrl.text.trim().isNotEmpty ? nameCtrl.text.trim() : result.name;
+      nameCtrl.dispose();
+      if (confirm != true || !mounted) return;
+
+      final structuredTip = result.toStructuredTip();
+      final custom = _MasterPose(
+        id: 'ai_${DateTime.now().millisecondsSinceEpoch}',
+        name: finalName,
+        pack: 'custom',
+        category: result.category,
+        segs: segs,
+        tip: structuredTip,
+        isCustom: true,
+      );
+      setState(() {
+        _master.insert(0, custom);
+        _slotSegs[_selectedSlot] = segs;
+        _slotNames[_selectedSlot] = finalName;
+        _slotTips[_selectedSlot] = structuredTip;
+        _previewingMaster = false;
+        _dirty = true;
+        _status = '已将 AI 提取的「$finalName」(${segs.length} 段) 装入槽位 #${(_selectedSlot + 1).toString().padLeft(2, '0')}';
+      });
+      _syncOverlayState();
+      widget.state.log('AI 姿势框提线成功：「$finalName」（${segs.length} 段，${result.providerTag}）');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _aiExtracting = false;
+        _status = 'AI 提线失败：${e.toString().replaceFirst('Bad state: ', '')}';
+      });
     }
   }
 
@@ -1393,6 +1580,7 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                                       mirror: _poseMirror,
                                       scale: _activePoseScale,
                                       color: _activePoseColor,
+                                      guideOverlay: _guideOverlay,
                                     ),
                                   ),
                                 ),
@@ -1408,6 +1596,13 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             GlassButton(
+                              label: _aiExtracting ? 'AI 提线中…' : 'AI 参考图提线',
+                              icon: Icons.auto_awesome_rounded,
+                              primary: true,
+                              compact: true,
+                              onPressed: _aiExtracting ? null : _aiExtractFromReferencePhoto,
+                            ),
+                            GlassButton(
                               label: '导演提词',
                               icon: Icons.record_voice_over_rounded,
                               compact: true,
@@ -1418,6 +1613,36 @@ class _PoseStudioPageState extends State<PoseStudioPage> {
                               icon: Icons.draw_rounded,
                               compact: true,
                               onPressed: _openSketchEditor,
+                            ),
+                            GlassCapsule(
+                              label: '构图:${_guideOverlay.label}',
+                              selected: _guideOverlay != PoseGuideOverlay.none,
+                              onTap: () {
+                                final vals = PoseGuideOverlay.values;
+                                setState(() => _guideOverlay = vals[(vals.indexOf(_guideOverlay) + 1) % vals.length]);
+                              },
+                            ),
+                            GlassButton(
+                              label: '居中',
+                              icon: Icons.center_focus_strong_rounded,
+                              compact: true,
+                              onPressed: () => _transformCurrentSlot(PoseAiService.centerAndNormalize, '居中归一化'),
+                            ),
+                            GlassButton(
+                              label: '镜像',
+                              icon: Icons.flip_rounded,
+                              compact: true,
+                              onPressed: () => _transformCurrentSlot(PoseAiService.mirrorHorizontal, '矢量水平翻转'),
+                            ),
+                            GlassButton(
+                              label: '+5%',
+                              compact: true,
+                              onPressed: () => _transformCurrentSlot((s) => PoseAiService.scaleAroundCenter(s, 1.05), '放大 5%'),
+                            ),
+                            GlassButton(
+                              label: '-5%',
+                              compact: true,
+                              onPressed: () => _transformCurrentSlot((s) => PoseAiService.scaleAroundCenter(s, 0.95), '缩小 5%'),
                             ),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),

@@ -236,9 +236,19 @@ class PortraitBatchItem {
 /// 串行批处理队列：同一时刻只处理一张，完成后关闭引擎会话释放大缓冲。
 class PortraitBatchQueue {
   bool _cancelled = false;
+  String? _activeJobId;
+  Future<void> Function(String jobId)? _activeCancelFn;
+
   bool get isCancelled => _cancelled;
 
-  void cancel() => _cancelled = true;
+  void cancel() {
+    _cancelled = true;
+    final jid = _activeJobId;
+    final fn = _activeCancelFn;
+    if (jid != null && fn != null) {
+      fn(jid).catchError((_) {});
+    }
+  }
 
   Future<List<PortraitBatchItem>> run({
     required List<PortraitBatchItem> items,
@@ -273,6 +283,8 @@ class PortraitBatchQueue {
       }
       item.outputPath = outPath;
       final jobId = 'batch-$i-${DateTime.now().microsecondsSinceEpoch}';
+      _activeJobId = jobId;
+      _activeCancelFn = cancelJob;
       String? sid;
       try {
         if (item.sourcePath.replaceAll('/', '\\').toLowerCase() == outPath.replaceAll('/', '\\').toLowerCase()) {
@@ -294,6 +306,7 @@ class PortraitBatchQueue {
         item.status = _cancelled ? PortraitBatchStatus.cancelled : PortraitBatchStatus.failed;
         item.error = '$e';
       } finally {
+        _activeJobId = null;
         if (sid != null) {
           try {
             await closeSession(sid);
@@ -373,5 +386,5 @@ String defaultPortraitBatchOutputPath(String sourcePath, String format) {
   final name = idx >= 0 ? sourcePath.substring(idx + 1) : sourcePath;
   final dot = name.lastIndexOf('.');
   final stem = dot > 0 ? name.substring(0, dot) : name;
-  return '$dir${sep}${stem}_portrait_m3a.$ext';
+  return '$dir${sep}${stem}_portrait.$ext';
 }

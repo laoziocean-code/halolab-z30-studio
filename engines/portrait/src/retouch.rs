@@ -8,7 +8,7 @@ use image::RgbImage;
 use crate::imageio::Rgb16Image;
 use rayon::prelude::*;
 
-use crate::dsp::{self, apply_tone, box_filter, guided_filter, rasterize_strokes, LabImage, Stroke, ToneParams};
+use crate::dsp::{self, apply_tone, box_filter, guided_filter, rasterize_strokes_mapped, LabImage, Stroke, ToneParams};
 use crate::features::{build_feature_maps, stamp_ellipse, FeatureMaps};
 use crate::imageio;
 use crate::json::Value;
@@ -45,10 +45,45 @@ fn boolean(v: &Value, key: &str, default: bool) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
+/// Resolution scale factor relative to a 1024px short-edge reference preview,
+/// ensuring preview (1280px), 1:1 ROI, and full 24MP export produce matching physical filter radii.
+fn radius_scale(w: usize, crop: WorkCrop) -> f32 {
+    let px_scale = (w as f32) / crop.cw.max(1.0);
+    let eff_short = crop.full_w.min(crop.full_h) * px_scale;
+    (eff_short / 1024.0).clamp(0.45, 3.2)
+}
+
+fn scaled_r(base: f32, scale: f32, max_r: usize) -> usize {
+    (base * scale).round().clamp(1.0, max_r as f32) as usize
+}
+
+/// Required vertical halo overlap (pixels) for seamless strip export at full resolution.
+pub fn required_band_overlap(full_w: u32, full_h: u32, params: &Value) -> u32 {
+    let scale = (full_w.min(full_h) as f32 / 1024.0).clamp(0.45, 3.2);
+    let mut max_support = (scaled_r(16.0, scale, 40) * 2) as u32;
+    if !is_module_disabled(params, "backdrop") {
+        let bd = params.get("backdrop").cloned().unwrap_or_else(Value::object);
+        let amount = num(&bd, "amount", 0.0).clamp(0.0, 1.0);
+        let bright = num_alias(&bd, &["brightness", "brightnessEven", "evenBrightness"], 0.0);
+        let uniform = num_alias(&bd, &["uniformity", "evenness", "uniform"], 0.0);
+        let despot = num_alias(&bd, &["spotSuppress", "despot", "blemish"], 0.0);
+        if amount > 0.0 || bright != 0.0 || uniform > 0.0 || despot > 0.0 {
+            let r = scaled_r(8.0 + amount * 24.0, scale, 64) as u32;
+            let mult = if uniform > 0.0 { 3 } else { 2 };
+            max_support = max_support.max(r * mult + scaled_r(8.0, scale, 24) as u32);
+        }
+    }
+    max_support.clamp(128, 288)
+}
+
+fn rasterize_crop(strokes: &[Stroke], w: usize, h: usize, crop: WorkCrop) -> Vec<f32> {
+    rasterize_strokes_mapped(strokes, w, h, crop.cx, crop.cy, crop.cw, crop.ch, crop.full_w, crop.full_h, None)
+}
+
 pub fn matting_mode(params: &Value) -> &'static str {
-    match params.get("subjectMatting").and_then(Value::as_str).unwrap_or("birefnet") {
-        "selfie_only" => "selfie_only",
-        _ => "birefnet",
+    match params.get("subjectMatting").and_then(Value::as_str).unwrap_or("selfie_only") {
+        "birefnet" => "birefnet",
+        _ => "selfie_only",
     }
 }
 
@@ -170,6 +205,7 @@ fn apply_skin_core(
     texture_preserve: f32,
     protect_moles: bool,
     mole_threshold: f32,
+    scale: f32,
 ) {
     let (w, h) = (lab.w, lab.h);
     let n = w * h;
@@ -186,9 +222,10 @@ fn apply_skin_core(
     if eff.iter().any(|&v| v > 0.001) {
         if sw.iter().any(|&v| v > 0.001) {
             let tp = texture_preserve.clamp(0.0, 1.0);
-            let r = (6.0 + smooth.clamp(0.0, 1.0) * 4.0).round() as usize;
+            let r = scaled_r(6.0 + smooth.clamp(0.0, 1.0) * 4.0, scale, 24);
+            let detail_r = scaled_r(2.0, scale, 6);
             let smoothed = guided_filter(guide, &lab.l, None, w, h, r, 18.0 + tp * 42.0);
-            let detail_mean = box_filter(&lab.l, w, h, 2);
+            let detail_mean = box_filter(&lab.l, w, h, detail_r);
             // M3a: preserve pore-level micro texture even at 70-100% strength.
             let micro_gain = (0.36 + 0.44 * tp).clamp(0.0, 0.85);
             let amount = (0.68 + 0.2 * (1.0 - tp)).clamp(0.0, 0.90);
@@ -201,9 +238,11 @@ fn apply_skin_core(
             });
         }
         if even_tone > 0.0 {
-            let mean_l = box_filter(&lab.l, w, h, 14);
-            let mean_a = box_filter(&lab.a, w, h, 16);
-            let mean_b = box_filter(&lab.b, w, h, 16);
+            let rl = scaled_r(14.0, scale, 36);
+            let rc = scaled_r(16.0, scale, 40);
+            let mean_l = box_filter(&lab.l, w, h, rl);
+            let mean_a = box_filter(&lab.a, w, h, rc);
+            let mean_b = box_filter(&lab.b, w, h, rc);
             let ka = even_tone.clamp(0.0, 1.0) * 0.5;
             let kl = even_tone.clamp(0.0, 1.0) * 0.22;
             for i in 0..n {
@@ -215,8 +254,10 @@ fn apply_skin_core(
             }
         }
         if blemish > 0.0 {
-            let local = box_filter(&lab.l, w, h, 4);
-            let detail = guided_filter(guide, &lab.l, None, w, h, 2, 30.0);
+            let rb = scaled_r(4.0, scale, 12);
+            let rd = scaled_r(2.0, scale, 6);
+            let local = box_filter(&lab.l, w, h, rb);
+            let detail = guided_filter(guide, &lab.l, None, w, h, rd, 30.0);
             let thr = mole_threshold.clamp(2.0, 40.0);
             let amount = blemish.clamp(0.0, 1.0) * 0.58;
             for i in 0..n {
@@ -229,7 +270,8 @@ fn apply_skin_core(
             }
         }
         if oil > 0.0 {
-            let local = box_filter(&lab.l, w, h, 9);
+            let ro = scaled_r(9.0, scale, 24);
+            let local = box_filter(&lab.l, w, h, ro);
             let k = oil.clamp(0.0, 1.0) * 0.7;
             for i in 0..n {
                 let spec = (lab.l[i] - local[i] - 3.0).max(0.0);
@@ -242,7 +284,7 @@ fn apply_skin_core(
 #[allow(dead_code)]
 fn apply_skin_wrapper(lab: &mut LabImage, guide: &[f32], mask: &[f32], smooth: f32, even_tone: f32, blemish: f32, tp: f32) {
     let z = vec![0f32; mask.len()];
-    apply_skin_core(lab, guide, mask, &z, &z, smooth, 0.0, 0.0, 0.0, even_tone, blemish, 0.0, tp, true, 12.0);
+    apply_skin_core(lab, guide, mask, &z, &z, smooth, 0.0, 0.0, 0.0, even_tone, blemish, 0.0, tp, true, 12.0, 1.0);
 }
 
 fn smooth01(t: f32) -> f32 {
@@ -289,12 +331,20 @@ fn apply_exposure_l(l: f32, ev: f32) -> f32 {
     }
 }
 
-fn contrast_boost(l: &[f32], mask: &[f32], factor: f32, w: usize) -> Vec<f32> {
-    let mean = l.iter().sum::<f32>() / l.len().max(1) as f32;
+fn contrast_boost(l: &[f32], mask: &[f32], factor: f32, w: usize, h: usize, scale: f32) -> Vec<f32> {
+    // Local neighborhood mean eliminates band-global statistics drift during strip export.
+    let local_mean = box_filter(l, w, h, scaled_r(16.0, scale, 40));
     let mut out = vec![0f32; l.len()];
-    out.par_chunks_mut(w.max(1)).zip(l.par_chunks(w.max(1))).zip(mask.par_chunks(w.max(1))).for_each(|((orow, lrow), mrow)| {
-        for i in 0..orow.len() { let c = (lrow[i] - mean) * factor + mean; orow[i] = lrow[i] + (c - lrow[i]) * mrow[i]; }
-    });
+    out.par_chunks_mut(w.max(1))
+        .zip(l.par_chunks(w.max(1)))
+        .zip(local_mean.par_chunks(w.max(1)))
+        .zip(mask.par_chunks(w.max(1)))
+        .for_each(|(((orow, lrow), meanrow), mrow)| {
+            for i in 0..orow.len() {
+                let c = (lrow[i] - meanrow[i]) * factor + meanrow[i];
+                orow[i] = lrow[i] + (c - lrow[i]) * mrow[i];
+            }
+        });
     out
 }
 
@@ -306,18 +356,20 @@ fn apply_eyes_module(
     eye_bag: f32,
     eye_white: f32,
     redness: f32,
+    scale: f32,
 ) {
     let (w, h) = (lab.w, lab.h);
     let n = w * h;
     if amount != 0.0 {
-        let boosted = contrast_boost(&lab.l, &maps.eyeball, 1.0 + amount * 0.35, w);
+        let boosted = contrast_boost(&lab.l, &maps.eyeball, 1.0 + amount * 0.35, w, h, scale);
         for i in 0..n { lab.l[i] += (boosted[i] - lab.l[i]) + amount * 4.5 * maps.eyeball[i]; }
     }
     if dark_circle > 0.0 {
         let k = dark_circle.clamp(0.0, 1.0);
-        let ml = box_filter(&lab.l, w, h, 14);
-        let ma = box_filter(&lab.a, w, h, 14);
-        let mb = box_filter(&lab.b, w, h, 14);
+        let rdc = scaled_r(14.0, scale, 36);
+        let ml = box_filter(&lab.l, w, h, rdc);
+        let ma = box_filter(&lab.a, w, h, rdc);
+        let mb = box_filter(&lab.b, w, h, rdc);
         for i in 0..n {
             let m = maps.under_eye[i] * k;
             if m <= 0.001 { continue; }
@@ -329,7 +381,8 @@ fn apply_eyes_module(
     }
     if eye_bag > 0.0 {
         let k = eye_bag.clamp(0.0, 1.0);
-        let blur = box_filter(&lab.l, w, h, 4);
+        let reb = scaled_r(4.0, scale, 12);
+        let blur = box_filter(&lab.l, w, h, reb);
         for i in 0..n {
             let m = maps.under_eye[i] * k;
             lab.l[i] += (blur[i] - lab.l[i]) * 0.48 * m + (blur[i] - lab.l[i]).max(0.0) * 0.22 * m;
@@ -397,7 +450,7 @@ fn apply_mouth_module(
 fn render_lab(
     lab: &mut LabImage,
     guide: &[f32],
-    orig_lab: &LabImage,
+    orig_lab: Option<&LabImage>,
     det: &Detection,
     params: &Value,
     masks: &BTreeMap<String, Vec<Stroke>>,
@@ -408,6 +461,7 @@ fn render_lab(
     let check = |ab: &dyn Fn() -> Option<ErrorCode>| -> Result<(), ErrorCode> {
         match ab() { Some(c) => Err(c), None => Ok(()) }
     };
+    let scale = radius_scale(lab.w, crop);
 
     check(abort)?;
     progress(0.05, "tone module");
@@ -452,27 +506,30 @@ fn render_lab(
         let bzone = maps.body_skin.clone();
         for key in ["skin", "face"] {
             if let Some(strokes) = masks.get(key).filter(|s| !s.is_empty()) {
-                let manual = rasterize_strokes(strokes, w, h, None);
+                let manual = rasterize_crop(strokes, w, h, crop);
                 for i in 0..w * h { let cut = (1.0 - maps.brow_eye_protect[i].max(maps.lip_teeth_protect[i])).clamp(0.0, 1.0); fzone[i] = fzone[i].max(manual[i] * cut).clamp(0.0, 1.0); }
             }
         }
         let active = smooth > 0.0 || fs > 0.0 || ns > 0.0 || bs > 0.0 || even_tone > 0.0 || blemish > 0.0 || oil > 0.0;
         if active {
-            apply_skin_core(lab, guide, &fzone, &nzone, &bzone, smooth, fs, ns, bs, even_tone, blemish, oil, tp, protect_moles, mole_threshold);
+            apply_skin_core(lab, guide, &fzone, &nzone, &bzone, smooth, fs, ns, bs, even_tone, blemish, oil, tp, protect_moles, mole_threshold, scale);
         }
 
         // Per-face skin override uses a local soft ellipse outside features.
         for (idx, f) in det.faces.iter().enumerate() {
             let Some(ov) = face_module_override(params, idx, "skin") else { continue; };
             let sm = num(ov, "smooth", 0.0);
-            let et = num(ov, "evenTone", 0.0);
-            let bl = num(ov, "blemish", 0.0);
-            if sm <= 0.0 && et <= 0.0 && bl <= 0.0 { continue; }
+            let f_sm = num_alias(ov, &["faceSmooth", "face_smooth"], 0.0);
+            let et = num_alias(ov, &["evenTone", "even_tone"], 0.0);
+            let bl = num_alias(ov, &["blemish", "blemishRemove"], 0.0);
+            let f_oil = num_alias(ov, &["oilControl", "oil", "degrease"], 0.0);
+            let f_mt = num_alias(ov, &["moleThreshold", "mole_threshold"], mole_threshold);
+            if sm <= 0.0 && f_sm <= 0.0 && et <= 0.0 && bl <= 0.0 && f_oil <= 0.0 { continue; }
             let mut ellipse = vec![0f32; w * h];
             stamp_ellipse(&mut ellipse, w, h, f.x + f.w * 0.5, f.y + f.h * 0.5, f.w * 0.5, f.h * 0.5, 0.65);
-            for i in 0..w * h { ellipse[i] *= (1.0 - maps.brow_eye_protect[i] * 0.92).max(0.0); }
+            for i in 0..w * h { ellipse[i] *= (1.0 - maps.brow_eye_protect[i].max(maps.lip_teeth_protect[i]) * 0.92).max(0.0); }
             let z = vec![0f32; w * h];
-            apply_skin_core(lab, guide, &ellipse, &z, &z, sm, 0.0, 0.0, 0.0, et, bl, 0.0, num(ov, "texturePreserve", tp), protect_moles, mole_threshold);
+            apply_skin_core(lab, guide, &ellipse, &z, &z, sm, f_sm, 0.0, 0.0, et, bl, f_oil, num(ov, "texturePreserve", tp), protect_moles, f_mt, scale);
         }
     }
 
@@ -487,7 +544,7 @@ fn render_lab(
         let gew = num_alias(&ge, &["eyeWhite", "scleraBrighten", "whitenEye"], 0.0);
         let gre = num_alias(&ge, &["redness", "deRedness", "redEye"], 0.0);
         if ga != 0.0 || gdc > 0.0 || geb > 0.0 || gew > 0.0 || gre > 0.0 {
-            apply_eyes_module(lab, &maps, ga, gdc, geb, gew, gre);
+            apply_eyes_module(lab, &maps, ga, gdc, geb, gew, gre, scale);
         }
         // Per-face overrides: local eye ellipse only.
         for (idx, f) in det.faces.iter().enumerate() {
@@ -536,20 +593,20 @@ fn render_lab(
         let uniform = num_alias(&bd, &["uniformity", "evenness", "uniform"], 0.0).clamp(0.0, 1.0);
         let despot = num_alias(&bd, &["spotSuppress", "despot", "blemish"], 0.0).clamp(0.0, 1.0);
         if amount > 0.0 || bright != 0.0 || uniform > 0.0 || despot > 0.0 {
-            let subject_soft = box_filter(subject, w, h, 3);
-            let subject_edge = box_filter(&subject_soft, w, h, 5);
+            let subject_soft = box_filter(subject, w, h, scaled_r(3.0, scale, 10));
+            let subject_edge = box_filter(&subject_soft, w, h, scaled_r(5.0, scale, 14));
             // Suppress near-subject background to prevent halos on hair edges.
             let mut bg_mask: Vec<f32> = subject_edge.iter().map(|se| { let base = (1.0 - *se).max(0.0); base * base }).collect();
             if let Some(strokes) = masks.get("backdrop").filter(|s| !s.is_empty()) {
-                let manual = rasterize_strokes(strokes, w, h, None);
+                let manual = rasterize_crop(strokes, w, h, crop);
                 for (m, v) in bg_mask.iter_mut().zip(manual) { *m = m.max(v * 0.85).clamp(0.0, 1.0); }
             }
-            let radius = (8.0 + amount * 24.0).round() as usize;
-            let weight = box_filter(&bg_mask, w, h, radius.min(48));
+            let radius = scaled_r(8.0 + amount * 24.0, scale, 64);
+            let weight = box_filter(&bg_mask, w, h, radius);
             let blur_weighted = |src: &[f32]| -> Vec<f32> {
                 let weighted: Vec<f32> = src.iter().zip(&bg_mask).map(|(v, m)| v * m).collect();
-                let num = box_filter(&weighted, w, h, radius.min(48));
-                let fallback = box_filter(src, w, h, radius.min(48));
+                let num = box_filter(&weighted, w, h, radius);
+                let fallback = box_filter(src, w, h, radius);
                 (0..w * h).map(|i| if weight[i] > 1e-4 { num[i] / weight[i] } else { fallback[i] }).collect()
             };
 
@@ -564,9 +621,10 @@ fn render_lab(
                 lab.a[i] += (ba[i] - lab.a[i]) * amount * m;
                 lab.b[i] += (bb[i] - lab.b[i]) * amount * m;
                 if bright != 0.0 {
-                    // Multiplicative exposure + local reference pull: zero additive black lift.
+                    // Multiplicative exposure + local reference pull, smoothly masked by `m` so subject edges never halo.
                     let pull = (bl[i] - lab.l[i]) * bright.abs() * 0.30 * m;
-                    lab.l[i] = apply_exposure_l(lab.l[i] + pull, bright * 0.32).clamp(0.0, 99.6);
+                    let l_exp = apply_exposure_l(lab.l[i] + pull, bright * 0.32);
+                    lab.l[i] = (lab.l[i] + (l_exp - lab.l[i]) * m).clamp(0.0, 99.6);
                 }
             }
             if uniform > 0.0 {
@@ -607,10 +665,10 @@ fn render_lab(
         let burn = num(&db, "burn", 0.0).clamp(-1.0, 1.0);
         if amount != 0.0 || dodge != 0.0 || burn != 0.0 {
             let mask = match masks.get("dodgeBurn") {
-                Some(strokes) if !strokes.is_empty() => rasterize_strokes(strokes, w, h, None),
+                Some(strokes) if !strokes.is_empty() => rasterize_crop(strokes, w, h, crop),
                 _ => lab.l.par_iter().map(|&v| { let t = ((v - 50.0) / 50.0).abs().min(1.0); (1.0 - t) * 0.6 }).collect(),
             };
-            let low = box_filter(&lab.l, w, h, 10);
+            let low = box_filter(&lab.l, w, h, scaled_r(10.0, scale, 28));
             for i in 0..w * h {
                 let m = mask[i];
                 let sculpt = (50.0 - low[i]) * 0.06 * (amount + burn - dodge);
@@ -628,9 +686,9 @@ fn render_lab(
         let hl = num_alias(&hp, &["highlight", "highlights"], 0.0).clamp(-1.0, 1.0);
         let sm = num_alias(&hp, &["smooth", "soften", "frizzControl"], 0.0).clamp(0.0, 1.0);
         if exp != 0.0 || hl != 0.0 || sm != 0.0 {
-            let hm_raw = box_filter(&sem.hair, w, h, 3);
-            let soft_l = guided_filter(guide, &lab.l, None, w, h, 4, 16.0);
-            let mean_l = box_filter(&lab.l, w, h, 5);
+            let hm_raw = box_filter(&sem.hair, w, h, scaled_r(3.0, scale, 9));
+            let soft_l = guided_filter(guide, &lab.l, None, w, h, scaled_r(4.0, scale, 12), 16.0);
+            let mean_l = box_filter(&lab.l, w, h, scaled_r(5.0, scale, 14));
             for i in 0..w * h {
                 // Tight thresholded hair mask: weak background probabilities get zero weight.
                 let m = ((hm_raw[i] - 0.30) / 0.50).clamp(0.0, 1.0) * (1.0 - maps.face_skin[i].clamp(0.0, 1.0) * 0.95);
@@ -656,9 +714,9 @@ fn render_lab(
         let sm = num_alias(&cp, &["smooth", "amount", "decreaseWrinkle"], 0.0).clamp(0.0, 1.0);
         let bright = num_alias(&cp, &["brightness", "exposure", "lightness"], 0.0).clamp(-1.0, 1.0);
         if sm > 0.0 || bright != 0.0 {
-            let cm_raw = box_filter(&sem.clothes, w, h, 3);
-            let small = box_filter(&lab.l, w, h, 3);
-            let large = box_filter(&lab.l, w, h, 18);
+            let cm_raw = box_filter(&sem.clothes, w, h, scaled_r(3.0, scale, 9));
+            let small = box_filter(&lab.l, w, h, scaled_r(3.0, scale, 9));
+            let large = box_filter(&lab.l, w, h, scaled_r(18.0, scale, 42));
             for i in 0..w * h {
                 let m = ((cm_raw[i] - 0.25) / 0.55).clamp(0.0, 1.0)
                     * (1.0 - maps.face_skin[i].max(maps.neck_skin[i]).clamp(0.0, 1.0) * 0.90);
@@ -741,14 +799,16 @@ fn render_lab(
     progress(0.94, "compositing opacity");
     let opacity = num(params, "opacity", 1.0).clamp(0.0, 1.0);
     if opacity < 1.0 {
-        for (chan, ochan) in [(&mut lab.l, &orig_lab.l), (&mut lab.a, &orig_lab.a), (&mut lab.b, &orig_lab.b)] {
-            chan.par_iter_mut().zip(ochan.par_iter()).for_each(|(v, o)| *v = o + (*v - o) * opacity);
+        if let Some(orig) = orig_lab {
+            for (chan, ochan) in [(&mut lab.l, &orig.l), (&mut lab.a, &orig.a), (&mut lab.b, &orig.b)] {
+                chan.par_iter_mut().zip(ochan.par_iter()).for_each(|(v, o)| *v = o + (*v - o) * opacity);
+            }
         }
     }
     if crate::shape::any_shape_active(params) {
         check(abort)?;
         progress(0.97, "shape liquify warp");
-        let hair_soft = box_filter(&sem.hair, w, h, 2);
+        let hair_soft = box_filter(&sem.hair, w, h, scaled_r(2.0, scale, 6));
         let (dx, dy) = crate::shape::build_displacement_field(det, params, subject, &hair_soft, w, h, crop);
         crate::shape::apply_shape_warp(lab, &dx, &dy);
     }
@@ -765,10 +825,15 @@ pub fn render_u16(
     progress: &dyn Fn(f32, &str),
     abort: &dyn Fn() -> Option<ErrorCode>,
 ) -> Result<LabImage, crate::protocol::ErrorCode> {
-    let orig = dsp::rgb16_to_lab(rgb16);
+    let opacity = num(params, "opacity", 1.0).clamp(0.0, 1.0);
     let mut lab = dsp::rgb16_to_lab(rgb16);
+    let orig = if opacity < 0.9999 {
+        Some(LabImage { w: lab.w, h: lab.h, l: lab.l.clone(), a: lab.a.clone(), b: lab.b.clone() })
+    } else {
+        None
+    };
     let guide = dsp::grey16(rgb16.as_raw());
-    render_lab(&mut lab, &guide, &orig, det, params, masks, crop, progress, abort)?;
+    render_lab(&mut lab, &guide, orig.as_ref(), det, params, masks, crop, progress, abort)?;
     Ok(lab)
 }
 
@@ -812,19 +877,7 @@ pub fn render_band_u16(
     det_strip.src_h = ext_h;
     let crop = WorkCrop { cx: 0.0, cy: ext_y0 as f32, cw: full_w as f32, ch: ext_h as f32, full_w: full_w as f32, full_h: full_h as f32 };
     let noop = |_: f32, _: &str| {};
-    let band_h_f = ext_h as f32;
-    let mut local_masks: BTreeMap<String, Vec<Stroke>> = BTreeMap::new();
-    for (k, strokes) in masks {
-        let mapped: Vec<Stroke> = strokes.iter().map(|st| {
-            let mut ns = st.clone();
-            for pt in &mut ns.points {
-                pt.y = (pt.y * full_h as f32 - ext_y0 as f32) / band_h_f.max(1.0);
-            }
-            ns
-        }).collect();
-        local_masks.insert(k.clone(), mapped);
-    }
-    let lab = render_u16(&band16, &det_strip, params, &local_masks, crop, &noop, abort)?;
+    let lab = render_u16(&band16, &det_strip, params, masks, crop, &noop, abort)?;
     let out16 = dsp::lab_to_rgb16(&lab);
     let s0 = ((core_y0 - ext_y0) as usize) * (full_w as usize) * 3;
     let e0 = ((core_y1 - ext_y0) as usize) * (full_w as usize) * 3;
@@ -852,7 +905,7 @@ pub fn overlay_masks(rgb: &mut RgbImage, det: &Detection, masks: &BTreeMap<Strin
     }
     for strokes in masks.values() {
         if strokes.is_empty() { continue; }
-        let m = rasterize_strokes(strokes, w, h, None);
+        let m = rasterize_crop(strokes, w, h, crop);
         for i in 0..w * h {
             let a = m[i].clamp(0.0, 1.0) * 0.5;
             if a > 0.01 { blend(rgb.get_pixel_mut((i % w) as u32, (i / w) as u32), [255, 60, 60], a); }

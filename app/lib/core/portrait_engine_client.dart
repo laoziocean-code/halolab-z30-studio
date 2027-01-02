@@ -8,8 +8,7 @@ import 'frame_rpc.dart';
 /// 协议常量（对齐 docs/portrait/PORTRAIT_ENGINE_PROTOCOL.md V1.0）。
 const String kPortraitProtocolVersion = '1.0.0';
 
-/// 默认模型目录（E 盘数据盘）；可由环境变量 `HALOLAB_PORTRAIT_MODELS`
-/// 或 `initialize.modelsDir` / `verifyModels.modelsDir` 覆盖。
+/// 开发环境回退模型目录；正式运行时优先使用 UI 配置 → `HALOLAB_PORTRAIT_MODELS` → `<exeDir>\models\portrait`。
 const String kDefaultPortraitModelsDir = r'E:\HaloLabModels\portrait';
 
 /// 人像引擎 RPC 异常（保留结构化错误码与是否可重试）。
@@ -295,6 +294,7 @@ class PortraitEngineClient {
   final String? preferredExecutablePath;
 
   Process? _proc;
+  Future<void>? _startingFuture;
   StreamSubscription<List<int>>? _stdoutSub;
   StreamSubscription<String>? _stderrSub;
   final FrameRpcDecoder _decoder = FrameRpcDecoder(
@@ -349,7 +349,27 @@ class PortraitEngineClient {
     return null;
   }
 
-  /// 仅在尚未启动时懒启动进程。
+  /// 解析最终生效的人像模型目录：
+  /// 优先级：UI 持久化目录 → `HALOLAB_PORTRAIT_MODELS` 环境变量 → `<exeDir>\models\portrait` → 开发目录 `E:\HaloLabModels\portrait`。
+  static String resolveModelsDir({String? configuredDir}) {
+    if (configuredDir != null && configuredDir.trim().isNotEmpty) {
+      return configuredDir.trim();
+    }
+    final envDir = Platform.environment['HALOLAB_PORTRAIT_MODELS']?.trim() ?? '';
+    if (envDir.isNotEmpty) return envDir;
+    final sep = Platform.pathSeparator;
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final bundled = '$exeDir${sep}models${sep}portrait';
+    if (File('$bundled${sep}manifest.json').existsSync() || Directory(bundled).existsSync()) {
+      return bundled;
+    }
+    if (Directory(kDefaultPortraitModelsDir).existsSync()) {
+      return kDefaultPortraitModelsDir;
+    }
+    return bundled;
+  }
+
+  /// 仅在尚未启动时懒启动进程（带单飞锁防并发拉起孤儿进程）。
   Future<void> ensureStarted({String? executablePath}) async {
     if (!Platform.isWindows) {
       throw const PortraitEngineException(
@@ -357,6 +377,22 @@ class PortraitEngineClient {
         code: 'INVALID_PARAMS',
       );
     }
+    if (_proc != null) return;
+    final inflight = _startingFuture;
+    if (inflight != null) {
+      await inflight;
+      return;
+    }
+    final fut = _startProcess(executablePath: executablePath);
+    _startingFuture = fut;
+    try {
+      await fut;
+    } finally {
+      if (identical(_startingFuture, fut)) _startingFuture = null;
+    }
+  }
+
+  Future<void> _startProcess({String? executablePath}) async {
     if (_proc != null) return;
 
     final exe = executablePath ??
@@ -743,6 +779,7 @@ class PortraitEngineClient {
     Map<String, dynamic>? region,
     bool includeMaskOverlay = false,
     bool includeRepairs = true,
+    bool flipHorizontal = false,
     String? jobId,
     String? mockFault,
     int? mockDelayMs,
@@ -756,6 +793,7 @@ class PortraitEngineClient {
         if (region != null) 'region': region,
         if (includeMaskOverlay) 'includeMaskOverlay': true,
         if (!includeRepairs) 'includeRepairs': false,
+        if (flipHorizontal) 'flipHorizontal': true,
         if (mockFault != null) 'mockFault': mockFault,
         if (mockDelayMs != null) 'mockDelayMs': mockDelayMs,
       },
@@ -787,15 +825,19 @@ class PortraitEngineClient {
 
   Future<PortraitFullResResult> renderFullResolution({
     required String sessionId,
+    int? revision,
     String? jobId,
     Map<String, dynamic>? region,
+    bool flipHorizontal = false,
     String outputFormat = 'rgbaTile',
   }) async {
     final frame = await callRaw(
       'renderFullResolution',
       {
         'sessionId': sessionId,
+        if (revision != null) 'revision': revision,
         if (region != null) 'region': region,
+        if (flipHorizontal) 'flipHorizontal': true,
         'outputFormat': outputFormat,
       },
       jobId: jobId ?? nextJobId('full'),

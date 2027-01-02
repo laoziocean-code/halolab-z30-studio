@@ -2,7 +2,7 @@
 
 - **实测日期**：2027-01-02（M4 终验实测；历史里程碑数据引用对应验收报告，均单独注明来源）
 - **工作区与分支**：`C:\Users\laoziocean\orca\workspaces\orca\halolab-z30-studio`（`laoziocean-code/orca`）
-- **Git 基线**：M3b 本地检查点 commit `cb119d4e41dc7ee166f9822342dead96ec42e3e4`；M4 改动保留在工作区未 commit，未 push、未开 PR、未碰 `main`。
+- **Git 基线**：已合并入主仓 `main`，后续公开发布预检修复（P0 崩溃/画质/并发、DSP 分辨率归一化、JPEG 4:4:4/4:2:0 与广色域→sRGB、NEF 16-bit 原生直进、桌面模式切换与全局 AI 中心、4 轻量核心模型内置打包与合规文件）均在主仓 `main` 完成。
 - **测试平台**：AMD Ryzen 7 4800H（8C/16T），物理内存 15.87 GB；NVIDIA RTX 2060 6144 MiB（驱动 610.88）；人像引擎 ORT 1.24.4 + DirectML 1.15.4，宿主相机核心 ORT 1.32.0；Flutter 3.50.4 / Dart 3.14.4 / Rust 1.100.1（MSVC 14.44）。
 - **证据目录**：`E:\HaloLabModels\test_out_m4\`（`m4_benchmark.json`、`pure_cpu_verify2.json`、`build_windows_m4.log`、`cargo_test_portrait.log`、`cargo_test_rust.log`、`flutter_analyze.log`、`flutter_test.log`）。
 
@@ -210,5 +210,5 @@
 2. **人像模型目录**：人像权重不打进 dist（许可与体积原因），默认读取 `E:\HaloLabModels\portrait`（含 `manifest.json` 与 6 个 `.onnx`）。部署到其他机器时将该模型目录放到目标盘，并在环境变量 `HALOLAB_PORTRAIT_MODELS` 或人像页初始化 `modelsDir` 中指定；引擎启动通过 SHA-256 校验后才标记 `ready`。
 3. **进入人像暗房**：桌面端选择「人像暗房」工作页（仅 Windows 显示），导入 JPEG / PNG / TIFF / BMP 照片。常规磨皮、五官、背景精修默认走 **DirectML**（状态栏显示 `DirectML`）；显存紧张或同时运行其他大型 GPU 程序时，在面板切换「主体抠图」为 **轻量快速 Selfie**（`selfie_only`），不加载 BiRefNet。
 4. **Remove 与 Patch**：在「局部修复 Remove / Patch」面板选择工具，开启画布笔刷在图上涂抹（或点「中心试涂一点」），Patch 可调源偏移 X/Y。LaMa 模型就绪状态在面板顶部显示；Remove 首次执行懒加载并默认使用 **CPU**（避开 ORT DML 1.24.4 `MatMul_5` 兼容问题，返回 `usedDevice: "cpu"`），后续笔画复用 CPU 会话（暖态约 2.5 s/ROI）。Patch 零模型、不加载 LaMa。
-5. **非破坏与导出**：所有调整、修复图层保存在照片同目录 `.portrait.json` sidecar（`repairLayers` 记录笔刷与源偏移，重开会话自动重放），**从不改写原图**；导出到与源图相同路径会被 `OUTPUT_OVERWRITES_SOURCE` 拒绝。支持 JPEG（质量 1–100）与 16-bit TIFF（`deflate`/`none`），保留 EXIF 与 ICC。也可在批量导出对话框对勾选照片连续批处理。
+5. **非破坏与导出**：所有调整、修复图层保存在用户配置缓存目录 `%APPDATA%\HaloLabZ30Studio\portrait_cache\<sha1>.portrait.json` sidecar（`repairLayers` 记录笔刷与源偏移，重开会话自动重放），**从不改写原图**；导出到与源图相同路径会被 `OUTPUT_OVERWRITES_SOURCE` 拒绝。支持 JPEG（质量 1–100，真实 `4:4:4` / `4:2:0`）与 16-bit TIFF（`deflate`/`none`），支持广色域转 `sRGB` 或保留源色彩空间，保留 EXIF 与 ICC。也可在批量导出对话框对勾选照片连续批处理。
 

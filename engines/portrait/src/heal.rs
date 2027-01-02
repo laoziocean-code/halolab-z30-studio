@@ -162,6 +162,7 @@ impl LamaEngine {
 
     pub fn remove_strokes(&self, base: &Rgb16Image, strokes: &[Stroke], prefer_device: &str) -> Result<(Rgb16Image, LamaRunStats), String> {
         let add_strokes: Vec<Stroke> = strokes.iter().filter(|s| s.mode != "erase" && !s.points.is_empty()).cloned().collect();
+        let erase_strokes: Vec<Stroke> = strokes.iter().filter(|s| s.mode == "erase" && !s.points.is_empty()).cloned().collect();
         if add_strokes.is_empty() {
             return Ok((base.clone(), LamaRunStats {
                 model_load_ms: 0, infer_ms: 0, roi_count: 0, outside_mask_max_abs_diff: 0,
@@ -192,7 +193,16 @@ impl LamaEngine {
             ry = cy.saturating_sub(side / 2).min(base.height().saturating_sub(side));
             rw = side;
             rh = side;
-            let roi_alpha = local_stroke_mask(stroke, base.width(), base.height(), rx, ry, rw, rh);
+            let mut roi_alpha = local_stroke_mask(stroke, base.width(), base.height(), rx, ry, rw, rh);
+            for es in &erase_strokes {
+                let em = local_stroke_mask(es, base.width(), base.height(), rx, ry, rw, rh);
+                for (a, &e) in roi_alpha.iter_mut().zip(em.iter()) {
+                    if e > 0.0 {
+                        *a = (*a * (1.0 - e)).max(0.0);
+                    }
+                }
+            }
+            if !roi_alpha.iter().any(|&v| v >= 0.5) { continue; }
 
             let roi16 = image::imageops::crop_imm(&out, rx, ry, rw, rh).to_image();
             let roi512 = imageio::resize16(&roi16, ROI_EDGE as u32, ROI_EDGE as u32);
@@ -305,10 +315,15 @@ pub struct PatchOutcome {
 /// Zero model, zero GPU memory. Pixels with alpha == 0 are bit-identical to base.
 pub fn patch_strokes(base: &Rgb16Image, strokes: &[Stroke], dx: i32, dy: i32) -> PatchOutcome {
     let total_px = (base.width() as usize) * (base.height() as usize);
-    let add_strokes: Vec<&Stroke> = strokes
+    let active_strokes: Vec<&Stroke> = strokes
         .iter()
         .filter(|s| !s.points.is_empty())
         .take(MAX_STROKES_PER_RUN * 4)
+        .collect();
+    let add_strokes: Vec<&Stroke> = active_strokes
+        .iter()
+        .copied()
+        .filter(|s| s.mode != "erase")
         .collect();
     if add_strokes.is_empty() {
         return PatchOutcome {
@@ -350,13 +365,21 @@ pub fn patch_strokes(base: &Rgb16Image, strokes: &[Stroke], dx: i32, dy: i32) ->
     let w = rw as usize;
     let h = rh as usize;
 
-    // Single union mask across all strokes in this layer -> zero inter-stroke seams.
+    // Single union mask across all strokes in this layer (respecting erase strokes in order).
     let mut raw_mask = vec![0f32; w * h];
-    for s in &add_strokes {
+    for s in &active_strokes {
         let m = local_stroke_mask(s, fw, fh, rx, ry, rw, rh);
-        for (dst, &v) in raw_mask.iter_mut().zip(m.iter()) {
-            if v > *dst {
-                *dst = v;
+        if s.mode == "erase" {
+            for (dst, &v) in raw_mask.iter_mut().zip(m.iter()) {
+                if v > 0.0 {
+                    *dst = (*dst * (1.0 - v)).max(0.0);
+                }
+            }
+        } else {
+            for (dst, &v) in raw_mask.iter_mut().zip(m.iter()) {
+                if v > *dst {
+                    *dst = v;
+                }
             }
         }
     }
@@ -515,32 +538,49 @@ fn sample_bilinear_3ch(buf: &[[f32; 3]], cw: usize, ch: usize, fx: f32, fy: f32)
 
 fn box_blur_3ch(src: &[[f32; 3]], w: usize, h: usize, r: usize) -> Vec<[f32; 3]> {
     let mut cur = src.to_vec();
-    if r == 0 { return cur; }
+    if r == 0 || w == 0 || h == 0 { return cur; }
+    let mut tmp = vec![[0f32; 3]; w * h];
+    let mut pref_x = vec![[0f64; 3]; w + 1];
+    let mut pref_y = vec![[0f64; 3]; h + 1];
     for _ in 0..2 {
-        let mut tmp = vec![[0f32; 3]; w * h];
         for y in 0..h {
             let row = &cur[y * w..(y + 1) * w];
+            pref_x[0] = [0.0; 3];
+            for x in 0..w {
+                for c in 0..3 {
+                    pref_x[x + 1][c] = pref_x[x][c] + row[x][c] as f64;
+                }
+            }
             for x in 0..w {
                 let x0 = x.saturating_sub(r);
                 let x1 = (x + r + 1).min(w);
-                let mut s = [0f32; 3];
-                for xx in x0..x1 { for c in 0..3 { s[c] += row[xx][c]; } }
-                let inv = 1.0 / (x1 - x0) as f32;
-                tmp[y * w + x] = [s[0] * inv, s[1] * inv, s[2] * inv];
+                let inv = 1.0 / (x1 - x0) as f64;
+                tmp[y * w + x] = [
+                    ((pref_x[x1][0] - pref_x[x0][0]) * inv) as f32,
+                    ((pref_x[x1][1] - pref_x[x0][1]) * inv) as f32,
+                    ((pref_x[x1][2] - pref_x[x0][2]) * inv) as f32,
+                ];
             }
         }
-        let mut nxt = vec![[0f32; 3]; w * h];
-        for y in 0..h {
-            let y0 = y.saturating_sub(r);
-            let y1 = (y + r + 1).min(h);
-            for x in 0..w {
-                let mut s = [0f32; 3];
-                for yy in y0..y1 { for c in 0..3 { s[c] += tmp[yy * w + x][c]; } }
-                let inv = 1.0 / (y1 - y0) as f32;
-                nxt[y * w + x] = [s[0] * inv, s[1] * inv, s[2] * inv];
+        for x in 0..w {
+            pref_y[0] = [0.0; 3];
+            for y in 0..h {
+                let p = tmp[y * w + x];
+                for c in 0..3 {
+                    pref_y[y + 1][c] = pref_y[y][c] + p[c] as f64;
+                }
+            }
+            for y in 0..h {
+                let y0 = y.saturating_sub(r);
+                let y1 = (y + r + 1).min(h);
+                let inv = 1.0 / (y1 - y0) as f64;
+                cur[y * w + x] = [
+                    ((pref_y[y1][0] - pref_y[y0][0]) * inv) as f32,
+                    ((pref_y[y1][1] - pref_y[y0][1]) * inv) as f32,
+                    ((pref_y[y1][2] - pref_y[y0][2]) * inv) as f32,
+                ];
             }
         }
-        cur = nxt;
     }
     cur
 }

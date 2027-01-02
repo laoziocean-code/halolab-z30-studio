@@ -197,7 +197,7 @@ impl OrtModel {
             let name_bytes = unsafe { std::slice::from_raw_parts(name_buf.as_ptr() as *const u8, name_buf.len()) };
             let input_name = String::from_utf8_lossy(&name_bytes[..name_bytes.iter().position(|&b| b == 0).unwrap_or(0)])
                 .into_owned();
-            let input_dims = dims[..rank.max(0) as usize].to_vec();
+            let input_dims = dims[..(rank.clamp(0, dims.len() as i32) as usize)].to_vec();
             let used_bytes = unsafe { std::slice::from_raw_parts(used.as_ptr() as *const u8, used.len()) };
             let used_device = String::from_utf8_lossy(&used_bytes[..used_bytes.iter().position(|&b| b == 0).unwrap_or(0)])
                 .into_owned();
@@ -235,7 +235,7 @@ impl OrtModel {
             if rc != 0 { return Err(last_error()); }
             let bytes = unsafe { std::slice::from_raw_parts(name_buf.as_ptr() as *const u8, name_buf.len()) };
             let name = String::from_utf8_lossy(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(0)]).into_owned();
-            let d = dims[..rank.max(0) as usize].to_vec();
+            let d = dims[..(rank.clamp(0, dims.len() as i32) as usize)].to_vec();
             Ok((name, d))
         }
     }
@@ -306,47 +306,7 @@ impl OrtModel {
             if rc != 0 {
                 return Err(last_error());
             }
-            let count = out_count as usize;
-            let mut outputs = Vec::with_capacity(count);
-            let mut flat = Vec::new();
-            let mut cursor = 0usize;
-            for i in 0..count {
-                unsafe {
-                    let name_ptr = *out_names.add(i);
-                    let name = if name_ptr.is_null() {
-                        String::new()
-                    } else {
-                        std::ffi::CStr::from_ptr(name_ptr).to_string_lossy().into_owned()
-                    };
-                    let rank = *out_ranks.add(i);
-                    let dim_slice =
-                        std::slice::from_raw_parts(out_dims.add(cursor) as *const i64, rank as usize);
-                    flat.extend_from_slice(dim_slice);
-                    cursor += rank as usize;
-                    let total: usize = dim_slice.iter().map(|&d| d.max(1) as usize).product();
-                    let data_ptr = *out_data.add(i);
-                    let buf = if data_ptr.is_null() || total == 0 {
-                        Vec::new()
-                    } else {
-                        std::slice::from_raw_parts(data_ptr, total).to_vec()
-                    };
-                    outputs.push(OrtOutputs {
-                        name,
-                        dims: dim_slice.to_vec(),
-                        data: buf,
-                    });
-                }
-            }
-            unsafe {
-                portrait_ort_free_string_array(out_names, out_count);
-                for i in 0..count {
-                    portrait_ort_free_buffer(*out_data.add(i) as *mut c_void);
-                }
-                portrait_ort_free_buffer(out_data as *mut c_void);
-                portrait_ort_free_buffer(out_dims as *mut c_void);
-                portrait_ort_free_buffer(out_ranks as *mut c_void);
-            }
-            Ok(outputs)
+            Ok(unsafe { collect_outputs(out_names, out_data, out_dims, out_ranks, out_count) })
         }
     }
 }
@@ -373,7 +333,11 @@ unsafe fn collect_outputs(
         let rank = (*out_ranks.add(i)).max(0);
         let dim_slice = std::slice::from_raw_parts(out_dims.add(cursor), rank as usize);
         cursor += rank as usize;
-        let total: usize = dim_slice.iter().map(|&d| d.max(1) as usize).product();
+        let total: usize = if dim_slice.iter().any(|&d| d <= 0) {
+            0
+        } else {
+            dim_slice.iter().fold(1usize, |acc, &d| acc.saturating_mul(d as usize))
+        };
         let data_ptr = *out_data.add(i);
         let buf = if data_ptr.is_null() || total == 0 { Vec::new() } else { std::slice::from_raw_parts(data_ptr, total).to_vec() };
         outputs.push(OrtOutputs { name, dims: dim_slice.to_vec(), data: buf });

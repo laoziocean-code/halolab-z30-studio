@@ -47,7 +47,7 @@ void main() {
         'skin': {'smooth': 0.4},
       }
     });
-    expect(legacy.subjectMatting, 'birefnet');
+    expect(legacy.subjectMatting, 'selfie_only');
     expect(legacy.eyes.amount, 0.3);
     expect(legacy.eyes.darkCircle, 0.0);
     expect(legacy.skin.texturePreserve, 0.65);

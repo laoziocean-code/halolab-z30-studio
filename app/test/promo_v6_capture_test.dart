@@ -196,7 +196,11 @@ void main() {
       await _settle(tester, ms: 700);
     }
 
-    await tester.tap(find.text('暗房筛图'));
+    if (find.text('通用摄影师模式').evaluate().isNotEmpty) {
+      await tester.tap(find.text('通用摄影师模式'));
+      await _settle(tester, ms: 400);
+    }
+    await tester.tap(find.text('暗房筛图').first);
     await _waitReal(tester, rounds: 3, waitMs: 500);
     // Click "保留" filter so we showcase high-scoring kept photos instead of a 39.9 D-grade frame!
     final keepBtn = find.textContaining('保留 29');

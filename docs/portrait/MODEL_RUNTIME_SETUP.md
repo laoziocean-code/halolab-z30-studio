@@ -93,7 +93,6 @@ Get-FileHash -Algorithm SHA256 "$dml\1.15.4\bin\x64-win\DirectML.dll", "$ortd\1.
 | 人像部位 6 类 | `senty-au/selfie_multiclass_256x256-ONNX` `onnx/model.onnx` | 15.7 MB | Apache-2.0 |
 | 主体/发丝抠图 | `onnx-community/BiRefNet_lite-ONNX` `onnx/model_fp16.onnx` | 109.2 MB（fp32 213.6 MB） | MIT |
 | 污点/物体消除 | `Carve/LaMa-ONNX` `lama_fp32.onnx` | 198.4 MB | Apache-2.0（Places2 数据 CC BY 4.0 需署名） |
-| 消除备选 | `Picsart-AI-Research/MI-GAN` | 轻量 | MIT |
 | 深度（替代 MoGe-2） | `depth-anything/Depth-Anything-V2-Small-hf` | 94.6 MB（safetensors） | Apache-2.0 |
 
-禁用（禁止下载入库）：`MoGe-2`（CC BY-NC-SA 4.0 权重）、`Depth Anything V2` Base/Large/Giant、`clarity_unet_*.bin`、`CelebAMask-HQ`/`FFHQ-Retouch` 训练的 face-parsing、`RapidOne`/`RapidRetouch` 任何代码或权重（AGPL-3.0-only）。
+禁用（禁止下载入库）：`Picsart-AI-Research/MI-GAN` 预训练权重（代码 MIT，但权重受 StyleGAN2 非商业与 Co-Mod-GAN 条款限制）、`MoGe-2`（CC BY-NC-SA 4.0 权重）、`Depth Anything V2` Base/Large/Giant、`clarity_unet_*.bin`、`CelebAMask-HQ`/`FFHQ-Retouch` 训练的 face-parsing、`RapidOne`/`RapidRetouch` 任何代码或权重（AGPL-3.0-only）。

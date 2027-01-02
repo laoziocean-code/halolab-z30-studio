@@ -40,7 +40,7 @@ std::mutex g_mutex;
 typedef const OrtApiBase* (ORT_API_CALL* OrtGetApiBaseFn)(void);
 typedef OrtStatus* (ORT_API_CALL* AppendDmlFn)(OrtSessionOptions*, int);
 
-char g_last_error[1024] = {0};
+thread_local char g_last_error[1024] = {0};
 
 void set_last_error(const char* msg) {
   if (!msg) return;
@@ -171,11 +171,15 @@ struct SessionCore {
   OrtSession* session = nullptr;
   char used_device[16] = "cpu";
   bool dml_attached = false;
+  std::mutex run_mutex;
 };
 
 size_t tensor_elem_count(const int64_t* dims, int rank) {
   size_t n = 1;
-  for (int i = 0; i < rank; ++i) n *= static_cast<size_t>(dims[i] > 0 ? dims[i] : 1);
+  for (int i = 0; i < rank; ++i) {
+    if (dims[i] <= 0) return 0;
+    n *= static_cast<size_t>(dims[i]);
+  }
   return n;
 }
 
@@ -272,6 +276,11 @@ PortraitOrtSession* portrait_ort_create_session(const wchar_t* model_path,
         }
         // auto mode: fall through to CPU.
       } else {
+        // DirectML EP requires sequential execution and disabled memory pattern.
+        OrtStatus* st_mp = g_api->DisableMemPattern(opts);
+        if (st_mp) g_api->ReleaseStatus(st_mp);
+        OrtStatus* st_em = g_api->SetSessionExecutionMode(opts, ORT_SEQUENTIAL);
+        if (st_em) g_api->ReleaseStatus(st_em);
         core->dml_attached = true;
       }
     }
@@ -396,9 +405,14 @@ int portrait_ort_run_multi(PortraitOrtSession* session,
   std::vector<const char*> in_names_c;
   std::vector<OrtValue*> input_values(input_count, nullptr);
   for (int i = 0; i < input_count; ++i) {
-    if (!input_names[i] || !datas[i] || !dims_arr[i] || ranks[i] <= 0) return 2;
+    if (!input_names[i] || !datas[i] || !dims_arr[i] || ranks[i] <= 0) {
+      for (auto* prev : input_values) if (prev) g_api->ReleaseValue(prev);
+      set_last_error("Invalid input tensor descriptor");
+      return 2;
+    }
     size_t elems = tensor_elem_count(dims_arr[i], ranks[i]);
-    if (elems * sizeof(float) != data_bytes[i]) {
+    if (elems == 0 || elems * sizeof(float) != data_bytes[i]) {
+      for (auto* prev : input_values) if (prev) g_api->ReleaseValue(prev);
       set_last_error("Input tensor byte size does not match dims");
       return 2;
     }
@@ -448,13 +462,17 @@ int portrait_ort_run_multi(PortraitOrtSession* session,
   }
 
   std::vector<OrtValue*> outputs(num_outputs, nullptr);
-  if (!check_status("Run",
-                    g_api->Run(core->session, nullptr, in_names_c.data(), input_values.data(),
-                               static_cast<size_t>(input_count), names.data(), num_outputs, outputs.data()))) {
-    for (auto* o : outputs) if (o) g_api->ReleaseValue(o);
-    for (auto* n : names) free(n);
-    for (auto* v : input_values) g_api->ReleaseValue(v);
-    return 1;
+  {
+    std::unique_lock<std::mutex> dml_lock(core->run_mutex, std::defer_lock);
+    if (core->dml_attached) dml_lock.lock();
+    if (!check_status("Run",
+                      g_api->Run(core->session, nullptr, in_names_c.data(), input_values.data(),
+                                 static_cast<size_t>(input_count), names.data(), num_outputs, outputs.data()))) {
+      for (auto* o : outputs) if (o) g_api->ReleaseValue(o);
+      for (auto* n : names) free(n);
+      for (auto* v : input_values) g_api->ReleaseValue(v);
+      return 1;
+    }
   }
   for (auto* v : input_values) g_api->ReleaseValue(v);
 
@@ -465,6 +483,14 @@ int portrait_ort_run_multi(PortraitOrtSession* session,
   for (size_t i = 0; i < num_outputs; ++i) {
     OrtTensorTypeAndShapeInfo* tsi = nullptr;
     if (!check_status("GetTensorTypeAndShape", g_api->GetTensorTypeAndShape(outputs[i], &tsi))) {
+      ok = false;
+      break;
+    }
+    ONNXTensorElementDataType out_dtype = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+    if (!check_status("GetTensorElementType", g_api->GetTensorElementType(tsi, &out_dtype)) ||
+        out_dtype != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      set_last_error("Output tensor element type is not float32");
+      g_api->ReleaseTensorTypeAndShapeInfo(tsi);
       ok = false;
       break;
     }
@@ -482,22 +508,28 @@ int portrait_ort_run_multi(PortraitOrtSession* session,
       break;
     }
     size_t total = 1;
-    for (size_t k = 0; k < n; ++k) total *= static_cast<size_t>(d[k] > 0 ? d[k] : 1);
+    for (size_t k = 0; k < n; ++k) {
+      if (d[k] <= 0) { total = 0; break; }
+      total *= static_cast<size_t>(d[k]);
+    }
 
-    float* ptr = nullptr;
-    if (!check_status("GetTensorMutableData", g_api->GetTensorMutableData(outputs[i], (void**)&ptr)) ||
-        !ptr) {
-      g_api->ReleaseTensorTypeAndShapeInfo(tsi);
-      ok = false;
-      break;
+    float* copy = nullptr;
+    if (total > 0) {
+      float* ptr = nullptr;
+      if (!check_status("GetTensorMutableData", g_api->GetTensorMutableData(outputs[i], (void**)&ptr)) ||
+          !ptr) {
+        g_api->ReleaseTensorTypeAndShapeInfo(tsi);
+        ok = false;
+        break;
+      }
+      copy = static_cast<float*>(malloc(total * sizeof(float)));
+      if (!copy) {
+        g_api->ReleaseTensorTypeAndShapeInfo(tsi);
+        ok = false;
+        break;
+      }
+      memcpy(copy, ptr, total * sizeof(float));
     }
-    float* copy = static_cast<float*>(malloc(total * sizeof(float)));
-    if (!copy) {
-      g_api->ReleaseTensorTypeAndShapeInfo(tsi);
-      ok = false;
-      break;
-    }
-    memcpy(copy, ptr, total * sizeof(float));
     g_api->ReleaseTensorTypeAndShapeInfo(tsi);
     out_ranks_vec.push_back(static_cast<int>(r));
     for (size_t k = 0; k < n; ++k) flat_dims.push_back(d[k]);

@@ -325,10 +325,19 @@ pub fn birefnet_alpha(img: &RgbImage, model: &OrtModel, max_edge: u32) -> Result
     if logits.len() < total {
         return Err("birefnet output size mismatch".to_string());
     }
+    let mut min_v = f32::INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    for &v in &logits[..total] {
+        if v.is_finite() {
+            min_v = min_v.min(v);
+            max_v = max_v.max(v);
+        }
+    }
+    let already_prob = min_v >= 0.0 && max_v <= 1.0;
     let mut mask = RgbImage::new(w, h);
     for i in 0..total {
         let v = logits[i];
-        let a = if (0.0..=1.0).contains(&v) { v } else { sigmoid(v) };
+        let a = if already_prob { v } else { sigmoid(v) };
         let a8 = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
         mask.put_pixel(i as u32 % w, i as u32 / w, image::Rgb([a8, a8, a8]));
     }
@@ -358,6 +367,7 @@ pub struct ModelBundleInner {
     pub selfie: OrtModel,
     pub ocec: Option<OrtModel>,
     pub landmarker478: Option<OrtModel>,
+    pub birefnet: std::sync::Mutex<Option<OrtModel>>,
     pub models_dir: PathBuf,
     pub device: String,
 }
@@ -399,6 +409,7 @@ impl ModelBundle {
         let landmarker478 = OrtModel::open(&models_dir.join("face_landmarks_478.onnx"), "cpu").ok();
         Ok(ModelBundle(Arc::new(ModelBundleInner {
             runtime, yunet, selfie, ocec, landmarker478,
+            birefnet: std::sync::Mutex::new(None),
             models_dir: models_dir.to_path_buf(), device: device.to_string(),
         })))
     }
@@ -524,9 +535,14 @@ pub fn run_detection_opts(
 
     let selfie = Some(selfie_parse(rgb, &bundle.selfie)?);
     let birefnet = if use_birefnet {
-        let bm = OrtModel::open(&bundle.models_dir.join("BiRefNet_lite_fp16.onnx"), &bundle.device)
-            .map_err(|e| format!("open lazy BiRefNet model: {e}"))?;
-        Some(birefnet_alpha(rgb, &bm, 1024)?)
+        let mut guard = bundle.birefnet.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let bm = OrtModel::open(&bundle.models_dir.join("BiRefNet_lite_fp16.onnx"), &bundle.device)
+                .map_err(|e| format!("open lazy BiRefNet model: {e}"))?;
+            *guard = Some(bm);
+        }
+        let bm = guard.as_ref().unwrap();
+        Some(birefnet_alpha(rgb, bm, 1024)?)
     } else { None };
 
     let mut eye_states = Vec::with_capacity(faces.len());
@@ -609,21 +625,28 @@ pub fn save_detection(path: &Path, det: &Detection) -> Result<(), String> {
     for es in &det.eye_states {
         buf.extend_from_slice(&es.to_le_bytes());
     }
-    fs::write(path, &buf).map_err(|e| format!("write detection cache: {e}"))
+    crate::imageio::atomic_write(path, &buf).map_err(|e| format!("write detection cache: {e}"))
 }
 
 pub fn load_detection(path: &Path) -> Option<Detection> {
     let buf = fs::read(path).ok()?;
-    if buf.len() < 4 + 4 + 4 + 4 || &buf[0..4] != DETECT_CACHE_MAGIC {
+    if buf.len() < 4 + 4 + 4 + 4 + 4 || &buf[0..4] != DETECT_CACHE_MAGIC {
         return None;
     }
-    let mut off = 4 + 4;
+    let version = u32::from_le_bytes(buf[4..8].try_into().ok()?);
+    if version != DETECT_CACHE_VERSION {
+        return None;
+    }
+    let mut off = 8usize;
     let src_w = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
     off += 4;
     let src_h = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
     off += 4;
     let n_faces = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?) as usize;
     off += 4;
+    if n_faces > 256 {
+        return None;
+    }
     let mut faces = Vec::with_capacity(n_faces);
     let mut landmarks478 = Vec::with_capacity(n_faces);
     for _ in 0..n_faces {
@@ -689,29 +712,33 @@ pub fn load_detection(path: &Path) -> Option<Detection> {
                 det.selfie = Some(SelfieMasks { w, h, scores });
             } else { return None; }
         }
-        if off < buf.len() && buf[off] == 1 {
+        if off < buf.len() {
+            let has_birefnet = buf[off];
             off += 1;
-            if off + 8 > buf.len() { return None; }
-            let w = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
-            off += 4;
-            let h = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
-            off += 4;
-            if w == 0 || h == 0 || w > 4096 || h > 4096 { return None; }
-            off += 4;
-            let count = (w as usize) * (h as usize) * 3;
-            if off + count <= buf.len() {
-                let mut raw = vec![0u8; count];
-                raw.copy_from_slice(&buf[off..off + count]);
-                det.birefnet = Some(RgbImage::from_raw(w, h, raw).unwrap_or_else(|| RgbImage::new(w, h)));
+            if has_birefnet == 1 {
+                if off + 8 > buf.len() { return None; }
+                let w = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
+                off += 4;
+                let h = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
+                off += 4;
+                if w == 0 || h == 0 || w > 4096 || h > 4096 { return None; }
+                let count = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+                if off + count > buf.len() { return None; }
+                let raw = buf[off..off + count].to_vec();
+                off += count;
+                det.birefnet = Some(RgbImage::from_raw(w, h, raw)?);
+            } else if has_birefnet != 0 {
+                return None;
             }
         }
         if off + 4 <= buf.len() {
             let n_eye = u32::from_le_bytes(buf[off..off + 4].try_into().ok()?) as usize;
             off += 4;
+            if n_eye > 256 { return None; }
             let mut eye_states = Vec::with_capacity(n_eye);
             for _ in 0..n_eye {
                 if off + 4 > buf.len() {
-                    break;
+                    return None;
                 }
                 eye_states.push(f32::from_le_bytes(buf[off..off + 4].try_into().ok()?));
                 off += 4;
@@ -728,4 +755,46 @@ pub fn model_manifest_path(models_dir: &Path) -> PathBuf {
 
 pub fn sha256_of_file(path: &Path) -> String {
     crate::sha256::sha256_file_hex(path).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detection_cache_roundtrips_with_and_without_birefnet() {
+        let dir = std::env::temp_dir().join(format!("hl_det_rt_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let selfie = SelfieMasks { w: 4, h: 4, scores: vec![0.25; 4 * 4 * 6] };
+        let biref = RgbImage::from_pixel(4, 4, image::Rgb([200, 200, 200]));
+        let face = FaceBox {
+            x: 10.0, y: 12.0, w: 40.0, h: 50.0, score: 0.98,
+            kps: [KeyPoint { x: 20.0, y: 24.0 }; 5],
+        };
+        let det_with = Detection {
+            src_w: 100, src_h: 80, faces: vec![face], selfie: Some(selfie.clone()),
+            birefnet: Some(biref), eye_states: vec![0.87], landmarks478: vec![Vec::new()],
+        };
+        let p1 = dir.join("with_biref.detect");
+        save_detection(&p1, &det_with).unwrap();
+        let loaded1 = load_detection(&p1).expect("load with birefnet");
+        assert_eq!(loaded1.src_w, 100);
+        assert_eq!(loaded1.faces.len(), 1);
+        assert!(loaded1.birefnet.is_some());
+        assert_eq!(loaded1.birefnet.as_ref().unwrap().get_pixel(0, 0).0, [200, 200, 200]);
+        assert_eq!(loaded1.eye_states.len(), 1);
+        assert!((loaded1.eye_states[0] - 0.87).abs() < 1e-5);
+
+        let det_without = Detection {
+            src_w: 100, src_h: 80, faces: vec![], selfie: Some(selfie),
+            birefnet: None, eye_states: vec![0.5, 0.9], landmarks478: vec![],
+        };
+        let p2 = dir.join("without_biref.detect");
+        save_detection(&p2, &det_without).unwrap();
+        let loaded2 = load_detection(&p2).expect("load without birefnet");
+        assert!(loaded2.birefnet.is_none());
+        assert_eq!(loaded2.eye_states.len(), 2);
+        assert!((loaded2.eye_states[1] - 0.9).abs() < 1e-5);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

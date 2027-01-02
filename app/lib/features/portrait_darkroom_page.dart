@@ -6,10 +6,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/native_core.dart';
 import '../core/portrait_engine_client.dart';
 import '../core/studio_state.dart';
 import '../core/theme.dart';
+import '../widgets/ai_hub_dialog.dart';
 import '../widgets/liquid_glass.dart';
+import 'portrait/portrait_ai_service.dart';
 import 'portrait/portrait_history.dart';
 import 'portrait/portrait_models.dart';
 import 'portrait/portrait_sidecar_store.dart';
@@ -68,11 +71,34 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     'h': 0.5
   };
   bool _engineReady = false;
-  bool _initializing = false;
+  Future<bool>? _initFuture;
   bool _rendering = false;
   bool _exporting = false;
   bool _crashed = false;
   bool _diagnosticsExpanded = false;
+
+  // RAW -> cached 16-bit TIFF mapping for native NEF/RAW editing
+  final Map<String, String> _rawDecodedPaths = <String, String>{};
+
+  // AI Portrait Director (4-plan full-dimension diagnosis)
+  final TextEditingController _aiIntentCtrl = TextEditingController();
+  bool _aiAnalyzing = false;
+  PortraitAiAdvice? _aiAdvice;
+  String? _aiError;
+  bool _aiIncludeShape = true;
+  String? _appliedAiPlanId;
+
+  static const Set<String> _perFaceModules = {
+    'skin',
+    'eyes',
+    'mouth',
+    'shape',
+    'relight',
+  };
+
+  String get _resolvedModelsDir => PortraitEngineClient.resolveModelsDir(
+        configuredDir: widget.state.portraitModelsDir,
+      );
 
   String _modelsStatus = '未核验';
   String _statusText = '引擎待机（打开照片时懒启动）';
@@ -152,15 +178,23 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       });
     };
     unawaited(_loadCustomPresets());
+    widget.state.addListener(_onStudioStateChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _consumeIncomingPhotos();
     });
   }
 
+  void _onStudioStateChanged() {
+    if (!mounted) return;
+    _consumeIncomingPhotos();
+  }
+
   @override
   void dispose() {
     _sessionEpoch++;
+    widget.state.removeListener(_onStudioStateChanged);
     _previewDebounce?.cancel();
+    _aiIntentCtrl.dispose();
     _focusNode.dispose();
     _previewImage?.dispose();
     _originalImage?.dispose();
@@ -211,14 +245,27 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       return false;
     }
     if (_engineReady && !_crashed && mockFault == null) return true;
-    if (_initializing) return false;
-    setState(() {
-      _initializing = true;
-      _statusText = '正在启动人像暗房引擎…';
-    });
+    final existing = _initFuture;
+    if (existing != null && mockFault == null) return existing;
+    final fut = _doInitializeEngine(mockFault: mockFault);
+    if (mockFault == null) _initFuture = fut;
+    try {
+      return await fut;
+    } finally {
+      if (identical(_initFuture, fut)) _initFuture = null;
+    }
+  }
+
+  Future<bool> _doInitializeEngine({String? mockFault}) async {
+    final modelsDir = _resolvedModelsDir;
+    if (mounted) {
+      setState(() {
+        _statusText = '正在启动人像暗房引擎…';
+      });
+    }
     try {
       final init = await _client.initialize(
-        modelsDir: kDefaultPortraitModelsDir,
+        modelsDir: modelsDir,
         cacheDir: _store.cacheDir.path,
         preferredDevice: 'auto',
         engineMode: 'real',
@@ -227,8 +274,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       final caps = await _client.getCapabilities();
       String modelStatus;
       try {
-        final verify =
-            await _client.verifyModels(modelsDir: kDefaultPortraitModelsDir);
+        final verify = await _client.verifyModels(modelsDir: modelsDir);
         final models = (verify['models'] as List? ?? const []).length;
         final verified = (verify['verifiedCount'] as num?)?.toInt() ?? models;
         final total = models > 0 ? models : verified;
@@ -267,9 +313,19 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         _statusText = '启动失败：INTERNAL_ERROR $e';
       });
       return false;
-    } finally {
-      if (mounted) setState(() => _initializing = false);
     }
+  }
+
+  Future<void> _pickModelsDirectory() async {
+    if (!Platform.isWindows) return;
+    final selected = await FilePicker.platform.getDirectoryPath(
+      dialogTitle: '选择人像模型目录（含 manifest.json 与 .onnx）',
+      initialDirectory: Directory(_resolvedModelsDir).existsSync() ? _resolvedModelsDir : null,
+    );
+    if (selected == null || selected.trim().isEmpty || !mounted) return;
+    widget.state.setPortraitModelsDir(selected.trim());
+    setState(() => _statusText = '已切换模型目录：$selected，正在重启引擎校验…');
+    await _restartAndRecover();
   }
 
   Future<void> _restartAndRecover() async {
@@ -360,10 +416,16 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       _zoom100 = false;
       _faces = const [];
       _sourceSha256 = null;
+      _aiAdvice = null;
+      _aiError = null;
+      _appliedAiPlanId = null;
       _beforeCropImage?.dispose();
       _beforeCropImage = null;
       _beforeCropRegion = const {};
     });
+
+    final enginePath = await _resolveEngineSourcePath(path, epoch);
+    if (enginePath == null || !mounted || epoch != _sessionEpoch) return;
 
     final ok = await _ensureEngineInitialized();
     if (!ok || !mounted || epoch != _sessionEpoch) return;
@@ -371,14 +433,14 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     final sessionId =
         'sess-${path.hashCode.toUnsigned(32).toRadixString(16)}-${epoch % 100000}';
     try {
-      final info = await _client.importImage(path);
+      final info = await _client.importImage(enginePath);
       if (!mounted || epoch != _sessionEpoch) return;
       _sourceSha256 = info.sha256;
       await _client.createEditSession(
         sessionId: sessionId,
-        sourcePath: path,
+        sourcePath: enginePath,
         initialState:
-            initial.toJson(sourcePath: path, sourceSha256: info.sha256),
+            initial.toJson(sourcePath: enginePath, sourceSha256: info.sha256),
       );
       // 恢复会话后将 sidecar 中的画笔蒙版以 op:'replace' 重放到引擎。
       for (final entry in initial.masks.entries) {
@@ -415,9 +477,10 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       }
       _requestPreview(immediate: true);
       if (mounted && epoch == _sessionEpoch) {
+        final rawTag = _isRawPath(path) ? ' · RAW 16-bit 原生解码' : '';
         setState(() {
           _statusText =
-              '${_fileName(path)} · ${info.width}×${info.height} · ${restored != null ? '已恢复 sidecar 参数' : '新会话'} · 人脸 ${_faces.length}';
+              '${_fileName(path)} · ${info.width}×${info.height}$rawTag · ${restored != null ? '已恢复 sidecar 参数' : '新会话'} · 人脸 ${_faces.length}';
         });
       }
     } on PortraitEngineException catch (e) {
@@ -427,6 +490,44 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       if (!mounted || epoch != _sessionEpoch) return;
       setState(() => _statusText = '打开失败：INTERNAL_ERROR $e');
     }
+  }
+
+  static bool _isRawPath(String path) {
+    final lower = path.toLowerCase();
+    return lower.endsWith('.nef') ||
+        lower.endsWith('.nrw') ||
+        lower.endsWith('.dng') ||
+        lower.endsWith('.cr2') ||
+        lower.endsWith('.arw');
+  }
+
+  /// 将 `.NEF`/RAW 通过宿主 `z30_core_api`（`rawler`）原生全尺寸 16-bit 解码为缓存 TIFF16；
+  /// 非 RAW 原样透传。
+  Future<String?> _resolveEngineSourcePath(String path, int epoch) async {
+    if (!_isRawPath(path)) return path;
+    final cached = _rawDecodedPaths[path];
+    if (cached != null && File(cached).existsSync()) return cached;
+    final stat = await File(path).stat();
+    final key = '${path.toLowerCase()}|${stat.size}|${stat.modified.millisecondsSinceEpoch}'.hashCode.toUnsigned(32).toRadixString(16);
+    final cacheDir = _store.cacheDir;
+    await cacheDir.create(recursive: true);
+    final tiffPath = '${cacheDir.path}${Platform.pathSeparator}raw16_$key.tif';
+    if (File(tiffPath).existsSync()) {
+      _rawDecodedPaths[path] = tiffPath;
+      return tiffPath;
+    }
+    if (mounted && epoch == _sessionEpoch) {
+      setState(() => _statusText = '正在通过原生 16-bit RAW 管线解码 ${_fileName(path)}…');
+    }
+    final decoded = await Z30NativeCore.decodeNefToTiff16FileAsync(path, tiffPath);
+    if (decoded == null || !File(tiffPath).existsSync()) {
+      if (mounted && epoch == _sessionEpoch) {
+        setState(() => _statusText = 'RAW 16-bit 解码失败：请确认 z30_core_api.dll 已加载且文件完好');
+      }
+      return null;
+    }
+    _rawDecodedPaths[path] = tiffPath;
+    return tiffPath;
   }
 
   Future<void> _renderOriginalFrame(String sessionId, int epoch) async {
@@ -491,7 +592,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
       Paint(),
     );
-    final img = await recorder.endRecording().toImage(outW, outH);
+    final pic = recorder.endRecording();
+    final img = await pic.toImage(outW, outH);
+    pic.dispose();
     if (!mounted) {
       img.dispose();
       return;
@@ -556,7 +659,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       if (_zoom100) {
         final tile = await _client.renderFullResolution(
           sessionId: sid,
+          revision: rev,
           region: region,
+          flipHorizontal: _edit.flipHorizontal,
           outputFormat: 'rgbaTile',
         );
         w = tile.width;
@@ -569,6 +674,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
           maxEdge: 1280,
           region: region,
           includeMaskOverlay: wantMask,
+          flipHorizontal: _edit.flipHorizontal,
           mockFault: mockFault,
         );
         w = frame.width;
@@ -625,30 +731,48 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     }
   }
 
-  void _undo() {
-    final prev = _history.undo();
-    if (prev == null) return;
-    final stamped = prev.copyWith(revision: ++_revisionSeq);
+  bool _sameRepairLayers(List<PortraitRepairLayer> a, List<PortraitRepairLayer> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].tool != b[i].tool || a[i].dx != b[i].dx || a[i].dy != b[i].dy || a[i].strokes.length != b[i].strokes.length) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _applyHistorySnapshot(PortraitEditState target) async {
+    final prevLayers = _edit.repairLayers;
+    final stamped = target.copyWith(revision: ++_revisionSeq);
     setState(() => _edit = stamped);
     if (_currentPhoto != null) {
       _editCache[_currentPhoto!] = stamped;
       unawaited(
           _store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
     }
-    _requestPreview(immediate: true);
+    final sid = _activeSessionId;
+    if (sid != null && _engineReady && !_sameRepairLayers(prevLayers, stamped.repairLayers)) {
+      try {
+        await _client.applyRepair(
+          sessionId: sid,
+          op: 'replace',
+          layers: [for (final l in stamped.repairLayers) l.toJson()],
+        );
+      } catch (_) {}
+    }
+    if (mounted) _requestPreview(immediate: true);
+  }
+
+  void _undo() {
+    final prev = _history.undo();
+    if (prev == null) return;
+    unawaited(_applyHistorySnapshot(prev));
   }
 
   void _redo() {
     final next = _history.redo();
     if (next == null) return;
-    final stamped = next.copyWith(revision: ++_revisionSeq);
-    setState(() => _edit = stamped);
-    if (_currentPhoto != null) {
-      _editCache[_currentPhoto!] = stamped;
-      unawaited(
-          _store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
-    }
-    _requestPreview(immediate: true);
+    unawaited(_applyHistorySnapshot(next));
   }
 
   Future<void> _exportCurrent() async {
@@ -893,37 +1017,36 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   }
 
   double _toneValue(String key, double fallback) {
-    final fid = _edit.selectedFaceId;
-    if (fid != null) {
-      final v = _faceOverride(fid, 'tone')?[key];
-      if (v is num) return v.toDouble();
-    }
     final json = _edit.tone.toJson();
     return (json[key] as num?)?.toDouble() ?? fallback;
   }
 
   Map<String, dynamic> _globalModuleJson(String module) {
+    return _globalModuleJsonOf(_edit, module);
+  }
+
+  Map<String, dynamic> _globalModuleJsonOf(PortraitEditState s, String module) {
     switch (module) {
       case 'tone':
-        return _edit.tone.toJson();
+        return s.tone.toJson();
       case 'skin':
-        return _edit.skin.toJson();
+        return s.skin.toJson();
       case 'eyes':
-        return _edit.eyes.toJson();
+        return s.eyes.toJson();
       case 'mouth':
-        return _edit.mouth.toJson();
+        return s.mouth.toJson();
       case 'backdrop':
-        return _edit.backdrop.toJson();
+        return s.backdrop.toJson();
       case 'dodgeBurn':
-        return _edit.dodgeBurn.toJson();
+        return s.dodgeBurn.toJson();
       case 'shape':
-        return _edit.shape.toJson();
+        return s.shape.toJson();
       case 'hair':
-        return _edit.hair.toJson();
+        return s.hair.toJson();
       case 'relight':
-        return _edit.relight.toJson();
+        return s.relight.toJson();
       case 'clothes':
-        return _edit.clothes.toJson();
+        return s.clothes.toJson();
       default:
         return const <String, dynamic>{};
     }
@@ -931,7 +1054,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
 
   double _moduleValue(String module, String key, double fallback) {
     final fid = _edit.selectedFaceId;
-    if (fid != null) {
+    if (fid != null && _perFaceModules.contains(module)) {
       final v = _faceOverride(fid, module)?[key];
       if (v is num) return v.toDouble();
     }
@@ -943,55 +1066,12 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     String key,
     double value, {
     String? globalModule,
-  }) {
-    final fid = _edit.selectedFaceId;
-    if (fid != null && fid.isNotEmpty) {
-      final nextFaces = <String, Map<String, dynamic>>{
-        for (final e in _edit.faceParams.entries)
-          e.key: Map<String, dynamic>.from(e.value),
-      };
-      final section = <String, dynamic>{
-        ..._globalModuleJson(module),
-        ...?(_faceOverride(fid, module)),
-      };
-      section[key] = value;
-      nextFaces[fid] = <String, dynamic>{
-        ...?nextFaces[fid],
-        module: section,
-      };
-      return _edit.copyWith(faceParams: nextFaces);
-    }
-
-    final merged = <String, dynamic>{..._globalModuleJson(module), key: value};
-    switch (globalModule ?? module) {
-      case 'tone':
-        return _edit.copyWith(tone: PortraitToneParams.fromJson(merged));
-      case 'skin':
-        return _edit.copyWith(skin: PortraitSkinParams.fromJson(merged));
-      case 'eyes':
-        return _edit.copyWith(eyes: PortraitEyesParams.fromJson(merged));
-      case 'mouth':
-        return _edit.copyWith(mouth: PortraitMouthParams.fromJson(merged));
-      case 'backdrop':
-        return _edit.copyWith(backdrop: PortraitBackdropParams.fromJson(merged));
-      case 'dodgeBurn':
-        return _edit.copyWith(dodgeBurn: PortraitDodgeBurnParams.fromJson(merged));
-      case 'shape':
-        return _edit.copyWith(shape: PortraitShapeParams.fromJson(merged));
-      case 'hair':
-        return _edit.copyWith(hair: PortraitHairParams.fromJson(merged));
-      case 'relight':
-        return _edit.copyWith(relight: PortraitRelightParams.fromJson(merged));
-      case 'clothes':
-        return _edit.copyWith(clothes: PortraitClothesParams.fromJson(merged));
-      default:
-        return _edit;
-    }
-  }
+  }) =>
+      _withModuleValueOn(_edit, module, key, value, globalModule: globalModule);
 
   void _resetModule(String moduleId) {
     final fid = _edit.selectedFaceId;
-    if (fid != null && fid.isNotEmpty) {
+    if (fid != null && fid.isNotEmpty && _perFaceModules.contains(moduleId)) {
       final nextFaces = <String, Map<String, dynamic>>{
         for (final e in _edit.faceParams.entries)
           e.key: Map<String, dynamic>.from(e.value),
@@ -1194,11 +1274,12 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       outputDir: outDir,
       prepareSession: (src, _) async {
         final state = await _stateForPhoto(src);
+        final resolved = await _resolveEngineSourcePath(src, _sessionEpoch) ?? src;
         final sid = 'batch-${src.hashCode.toUnsigned(32)}-${DateTime.now().microsecondsSinceEpoch}';
         await _client.createEditSession(
           sessionId: sid,
-          sourcePath: src,
-          initialState: state.toJson(sourcePath: src),
+          sourcePath: resolved,
+          initialState: state.toJson(sourcePath: resolved),
         );
         return sid;
       },
@@ -1270,17 +1351,49 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     _commitEdit(next, coalesceKey: 'relight.drag');
   }
 
-  PortraitEditState _withModuleValueOn(PortraitEditState base, String module, String key, double value) {
+  PortraitEditState _withModuleValueOn(
+    PortraitEditState base,
+    String module,
+    String key,
+    double value, {
+    String? globalModule,
+  }) {
     final fid = base.selectedFaceId;
-    if (fid != null && fid.isNotEmpty) {
+    if (fid != null && fid.isNotEmpty && _perFaceModules.contains(module)) {
       final nextFaces = <String, Map<String, dynamic>>{
         for (final e in base.faceParams.entries) e.key: Map<String, dynamic>.from(e.value),
       };
-      final section = <String, dynamic>{..._globalModuleJson(module), ...?(_faceOverride(fid, module)), key: value};
+      final existing = nextFaces[fid]?[module];
+      final existingMap = existing is Map ? Map<String, dynamic>.from(existing) : null;
+      final section = <String, dynamic>{..._globalModuleJsonOf(base, module), ...?existingMap, key: value};
       nextFaces[fid] = <String, dynamic>{...?nextFaces[fid], module: section};
       return base.copyWith(faceParams: nextFaces);
     }
-    return _withModuleValue(module, key, value);
+    final merged = <String, dynamic>{..._globalModuleJsonOf(base, module), key: value};
+    switch (globalModule ?? module) {
+      case 'tone':
+        return base.copyWith(tone: PortraitToneParams.fromJson(merged));
+      case 'skin':
+        return base.copyWith(skin: PortraitSkinParams.fromJson(merged));
+      case 'eyes':
+        return base.copyWith(eyes: PortraitEyesParams.fromJson(merged));
+      case 'mouth':
+        return base.copyWith(mouth: PortraitMouthParams.fromJson(merged));
+      case 'backdrop':
+        return base.copyWith(backdrop: PortraitBackdropParams.fromJson(merged));
+      case 'dodgeBurn':
+        return base.copyWith(dodgeBurn: PortraitDodgeBurnParams.fromJson(merged));
+      case 'shape':
+        return base.copyWith(shape: PortraitShapeParams.fromJson(merged));
+      case 'hair':
+        return base.copyWith(hair: PortraitHairParams.fromJson(merged));
+      case 'relight':
+        return base.copyWith(relight: PortraitRelightParams.fromJson(merged));
+      case 'clothes':
+        return base.copyWith(clothes: PortraitClothesParams.fromJson(merged));
+      default:
+        return base;
+    }
   }
 
   Widget _groupSlider(String module, String label, String key, double fallback,
@@ -1307,14 +1420,66 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     _commitEdit(_edit.copyWith(selectedFaceId: faceId), immediate: true);
   }
 
+  Future<void> _runAiPortraitDirector() async {
+    final photo = _currentPhoto;
+    if (photo == null || _aiAnalyzing) return;
+    final ready = await AiHubDialog.ensureAiReady(
+      context,
+      widget.state,
+      featureName: '人像暗房 AI 精修建议',
+    );
+    if (!ready || !mounted) return;
+    final epoch = _sessionEpoch;
+    final engineSrc = _rawDecodedPaths[photo] ?? photo;
+    setState(() {
+      _aiAnalyzing = true;
+      _aiError = null;
+      _statusText = 'AI 商业人像总监正在分析面相、光影、肤质、姿势与背景…';
+    });
+    try {
+      final advice = await PortraitAiService.analyzePortrait(
+        config: widget.state.aiConfig,
+        imagePath: engineSrc,
+        faceCount: _faces.length,
+        imageWidth: _originalImage?.width,
+        imageHeight: _originalImage?.height,
+        userIntent: _aiIntentCtrl.text,
+      );
+      if (!mounted || epoch != _sessionEpoch) return;
+      setState(() {
+        _aiAnalyzing = false;
+        _aiAdvice = advice;
+        _appliedAiPlanId = null;
+        _statusText = 'AI 已生成全维度诊断与 ${advice.plans.length} 套精修方案（含 1 套最佳推荐）';
+      });
+    } catch (e) {
+      if (!mounted || epoch != _sessionEpoch) return;
+      setState(() {
+        _aiAnalyzing = false;
+        _aiError = e.toString().replaceFirst('Bad state: ', '');
+        _statusText = 'AI 建议生成失败';
+      });
+    }
+  }
+
+  void _applyAiPlan(PortraitAiPlan plan) {
+    final advice = _aiAdvice;
+    if (advice == null) return;
+    final next = plan.applyTo(
+      _edit,
+      hasPortrait: advice.hasPortrait,
+      includeShape: _aiIncludeShape,
+    );
+    setState(() => _appliedAiPlanId = plan.id);
+    _commitEdit(next, immediate: true);
+    setState(() => _statusText = '已应用 AI 方案「${plan.name}」（可随时 Ctrl+Z 撤销或微调滑块）');
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!Platform.isWindows) {
       return const Center(child: Text('人像暗房仅在 Windows 桌面端可用'));
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _consumeIncomingPhotos();
-    });
 
     return Focus(
       focusNode: _focusNode,
@@ -1486,12 +1651,18 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 : HaloColors.inkMuted,
           ),
           Text(
-            'modelsDir: $kDefaultPortraitModelsDir',
+            'modelsDir: $_resolvedModelsDir',
             style: TextStyle(
               fontSize: 11,
               fontFamily: 'JetBrainsMono',
               color: HaloColors.inkSecondary,
             ),
+          ),
+          GlassButton(
+            label: '选择模型目录',
+            icon: Icons.folder_open_rounded,
+            compact: true,
+            onPressed: _pickModelsDirectory,
           ),
           if (_crashed)
             Text('引擎已崩溃',
@@ -1814,19 +1985,23 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                                     constraints.maxHeight));
                             if (hit != null) _selectFace(hit);
                           },
-                          onHorizontalDragUpdate: (d) {
-                            if (d.localPosition.dx <
-                                constraints.maxWidth * 0.35) {
-                              if (!_holdBefore)
-                                setState(() => _holdBefore = true);
-                            } else if (_holdBefore) {
-                              setState(() => _holdBefore = false);
-                            }
-                          },
-                          onHorizontalDragEnd: (_) =>
-                              setState(() => _holdBefore = false),
-                          onHorizontalDragCancel: () =>
-                              setState(() => _holdBefore = false),
+                          onHorizontalDragUpdate: (_repairBrushMode || _relightDragMode)
+                              ? null
+                              : (d) {
+                                  if (d.localPosition.dx <
+                                      constraints.maxWidth * 0.35) {
+                                    if (!_holdBefore)
+                                      setState(() => _holdBefore = true);
+                                  } else if (_holdBefore) {
+                                    setState(() => _holdBefore = false);
+                                  }
+                                },
+                          onHorizontalDragEnd: (_repairBrushMode || _relightDragMode)
+                              ? null
+                              : (_) => setState(() => _holdBefore = false),
+                          onHorizontalDragCancel: (_repairBrushMode || _relightDragMode)
+                              ? null
+                              : () => setState(() => _holdBefore = false),
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -1901,6 +2076,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       padding: const EdgeInsets.all(12),
       interactive: false,
       child: ListView(
+        key: const ValueKey('portrait_controls_list'),
         children: [
           Row(
             children: [
@@ -1990,10 +2166,12 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
               ),
             ],
           ),
+          _buildAiDirectorCard(),
           const Divider(height: 16),
           _buildModuleSection(
             moduleId: PortraitModuleIds.tone,
-            title: '色调 (Tone)',
+            title: '色调 (Tone · 全局)',
+            onReset: () => _resetModule('tone'),
             children: [
               _buildSliderRow(
                 label: '曝光 EV',
@@ -2004,7 +2182,37 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                     '${_toneValue('exposureEv', 0.0) >= 0 ? '+' : ''}${_toneValue('exposureEv', 0.0).toStringAsFixed(2)}',
                 onChanged: (v) => _commitEdit(
                     _withModuleValue('tone', 'exposureEv', v),
-                    coalesceKey: 'tone.exposureEv.${selectedFace ?? 'global'}'),
+                    coalesceKey: 'tone.exposureEv.global'),
+              ),
+              _buildSliderRow(
+                label: '对比度',
+                value: _toneValue('contrast', 0.0),
+                min: -1.0,
+                max: 1.0,
+                display: _toneValue('contrast', 0.0).toStringAsFixed(2),
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'contrast', v),
+                    coalesceKey: 'tone.contrast.global'),
+              ),
+              _buildSliderRow(
+                label: '高光',
+                value: _toneValue('highlights', 0.0),
+                min: -1.0,
+                max: 1.0,
+                display: _toneValue('highlights', 0.0).toStringAsFixed(2),
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'highlights', v),
+                    coalesceKey: 'tone.highlights.global'),
+              ),
+              _buildSliderRow(
+                label: '阴影',
+                value: _toneValue('shadows', 0.0),
+                min: -1.0,
+                max: 1.0,
+                display: _toneValue('shadows', 0.0).toStringAsFixed(2),
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'shadows', v),
+                    coalesceKey: 'tone.shadows.global'),
               ),
               _buildSliderRow(
                 label: '色温偏移',
@@ -2014,7 +2222,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 display: _toneValue('warmth', 0.0).toStringAsFixed(2),
                 onChanged: (v) => _commitEdit(
                     _withModuleValue('tone', 'warmth', v),
-                    coalesceKey: 'tone.warmth.${selectedFace ?? 'global'}'),
+                    coalesceKey: 'tone.warmth.global'),
               ),
               _buildSliderRow(
                 label: '饱和度',
@@ -2024,7 +2232,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                 display: _toneValue('saturation', 1.0).toStringAsFixed(2),
                 onChanged: (v) => _commitEdit(
                     _withModuleValue('tone', 'saturation', v),
-                    coalesceKey: 'tone.saturation.${selectedFace ?? 'global'}'),
+                    coalesceKey: 'tone.saturation.global'),
               ),
             ],
           ),
@@ -2090,17 +2298,19 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
           ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.backdrop,
-            title: '背景平滑与亮度 (Backdrop)',
+            title: '背景平滑与亮度 (Backdrop · 全局)',
             onReset: () => _resetModule('backdrop'),
             children: [
               _groupSlider('backdrop', '背景平滑', 'amount', 0.0),
               _groupSlider('backdrop', '背景亮度均匀', 'brightness', 0.0,
                   min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('backdrop', '背景均匀度', 'uniformity', 0.0),
+              _groupSlider('backdrop', '背景杂点抑制', 'spotSuppress', 0.0),
             ],
           ),
           _buildModuleSection(
             moduleId: PortraitModuleIds.dodgeBurn,
-            title: '中性灰光影 (Dodge & Burn)',
+            title: '中性灰光影 (Dodge & Burn · 全局)',
             onReset: () => _resetModule('dodgeBurn'),
             children: [
               _groupSlider('dodgeBurn', '立体光影', 'amount', 0.0),
@@ -2149,6 +2359,21 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             title: '径向补光 (Relight)',
             onReset: () => _resetModule('relight'),
             children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text('画布拖拽光心',
+                        style: TextStyle(fontSize: 11.5, color: HaloColors.inkSecondary)),
+                  ),
+                  Switch.adaptive(
+                    value: _relightDragMode,
+                    onChanged: (v) => setState(() {
+                      _relightDragMode = v;
+                      if (v) _repairBrushMode = false;
+                    }),
+                  ),
+                ],
+              ),
               _groupSlider('relight', '补光曝光 EV', 'exposureEv', 0.0, min: -2.0, max: 2.0, decimals: 2),
               _groupSlider('relight', '冷暖色温', 'warmth', 0.0, min: -1.0, max: 1.0, decimals: 2),
               _groupSlider('relight', '中心偏移 X', 'offsetX', 0.0, min: -1.0, max: 1.0, decimals: 2),
@@ -2272,7 +2497,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
 
   Widget _buildRepairPanel() {
     final models = _caps?.models ?? const <Map<String, dynamic>>[];
-    final lamaInfo = lamaModelReadiness(models);
+    final lamaInfo = lamaModelReadiness(models, modelsDir: _resolvedModelsDir);
     final lamaReady = lamaInfo['ready'] == true || _isMock;
     final removeCount =
         _edit.repairLayers.where((l) => l.tool == 'remove').length;
@@ -2361,6 +2586,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                   ? null
                   : () => setState(() {
                         _repairBrushMode = !_repairBrushMode;
+                        if (_repairBrushMode) _relightDragMode = false;
                         if (_repairBrushMode) _relightDragMode = false;
                       }),
             ),
@@ -2483,29 +2709,6 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     });
   }
 
-  Future<void> _refreshBeforeOnly(String sessionId, int epoch) async {
-    try {
-      final raw = await _client.generatePreview(
-        sessionId: sessionId,
-        revision: _revisionSeq,
-        maxEdge: 1280,
-        includeRepairs: false,
-      );
-      final img = await _decodeRgba(raw.rgba, raw.width, raw.height);
-      if (!mounted || epoch != _sessionEpoch) {
-        img.dispose();
-        return;
-      }
-      final old = _originalImage;
-      setState(() {
-        _originalImage = img;
-        _beforeCropImage = null;
-      });
-      old?.dispose();
-      await _updateBeforeCrop();
-    } catch (_) {}
-  }
-
   Future<void> _runRepair(String op) async {
     final sid = _activeSessionId;
     if (sid == null || _repairRunning) return;
@@ -2556,7 +2759,6 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         _editCache[path] = next;
         unawaited(_store.save(path, next, sourceSha256: _sourceSha256));
       }
-      await _refreshBeforeOnly(sid, epoch);
       if (mounted && epoch == _sessionEpoch) _requestPreview(immediate: true);
     } on PortraitEngineException catch (e) {
       if (!mounted) return;
@@ -2574,6 +2776,182 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         _repairStatus = '修复失败：$e';
       });
     }
+  }
+
+  Widget _buildAiDirectorCard() {
+    final aiCfg = widget.state.aiConfig;
+    final advice = _aiAdvice;
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        color: HaloColors.tealBright.withValues(alpha: 0.06),
+        border: Border.all(color: HaloColors.tealBright.withValues(alpha: 0.30)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome_rounded, size: 15, color: HaloColors.tealBright),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'AI 商业人像总监（全维度诊断 · 4 套方案）',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink),
+                ),
+              ),
+              GlassBadge(
+                label: aiCfg.isActive ? '就绪' : (aiCfg.enabled ? '未配Key' : '已关闭'),
+                color: aiCfg.isActive ? HaloColors.ok : HaloColors.inkMuted,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _aiIntentCtrl,
+            style: const TextStyle(fontSize: 11.5),
+            decoration: const InputDecoration(
+              hintText: '可选风格要求（如：日系清透 / 保留雀斑 / 高级冷调 / 仅轻修）',
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 7),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              GlassButton(
+                key: const ValueKey('portrait_ai_suggest'),
+                label: _aiAnalyzing ? 'AI 分析中…' : 'AI 诊断 · 4方案',
+                icon: Icons.auto_awesome_rounded,
+                primary: true,
+                compact: true,
+                onPressed: (_currentPhoto == null || _aiAnalyzing) ? null : _runAiPortraitDirector,
+              ),
+              Tooltip(
+                message: '勾选后应用 AI 方案时同步套用克制的五官微调液化',
+                child: FilterChip(
+                  label: const Text('含液化', style: TextStyle(fontSize: 11)),
+                  selected: _aiIncludeShape,
+                  onSelected: (v) => setState(() => _aiIncludeShape = v),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ],
+          ),
+          if (_aiError != null) ...[
+            const SizedBox(height: 6),
+            Text(_aiError!, style: TextStyle(fontSize: 11, color: HaloColors.danger)),
+          ],
+          if (advice != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(7),
+                color: HaloColors.surfaceSunken,
+                border: Border.all(color: HaloColors.hairline),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      GlassBadge(
+                        label: advice.hasPortrait ? '人像主体已识别' : '非人像 · 仅调光色',
+                        color: advice.hasPortrait ? HaloColors.tealBright : HaloColors.warn,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          advice.providerTag,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 10, color: HaloColors.inkMuted),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(advice.summary, style: TextStyle(fontSize: 11.5, height: 1.45, color: HaloColors.ink)),
+                  if (advice.subjectProfile.isNotEmpty)
+                    Text('• 人物/气质：${advice.subjectProfile}', style: TextStyle(fontSize: 10.8, color: HaloColors.inkSecondary)),
+                  if (advice.poseAndFraming.isNotEmpty)
+                    Text('• 姿势/构图：${advice.poseAndFraming}', style: TextStyle(fontSize: 10.8, color: HaloColors.inkSecondary)),
+                  if (advice.lightingAndColor.isNotEmpty)
+                    Text('• 光影/色彩：${advice.lightingAndColor}', style: TextStyle(fontSize: 10.8, color: HaloColors.inkSecondary)),
+                  if (advice.skinAndDetail.isNotEmpty)
+                    Text('• 肤质/细节：${advice.skinAndDetail}', style: TextStyle(fontSize: 10.8, color: HaloColors.inkSecondary)),
+                  if (advice.backgroundNote.isNotEmpty)
+                    Text('• 背景处理：${advice.backgroundNote}', style: TextStyle(fontSize: 10.8, color: HaloColors.inkSecondary)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            for (final plan in advice.plans)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(7),
+                  color: _appliedAiPlanId == plan.id
+                      ? HaloColors.tealBright.withValues(alpha: 0.14)
+                      : HaloColors.surfaceSunken,
+                  border: Border.all(
+                    color: plan.isBest || _appliedAiPlanId == plan.id
+                        ? HaloColors.tealBright.withValues(alpha: 0.45)
+                        : HaloColors.hairline,
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              if (plan.isBest)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 5),
+                                  child: GlassBadge(label: '★ 最佳推荐', color: HaloColors.tealBright),
+                                ),
+                              Expanded(
+                                child: Text(
+                                  plan.name,
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (plan.tagline.isNotEmpty)
+                            Text(plan.tagline, style: TextStyle(fontSize: 10.8, color: HaloColors.tealBright)),
+                          if (plan.reason.isNotEmpty)
+                            Text(plan.reason, style: TextStyle(fontSize: 10.5, height: 1.35, color: HaloColors.inkMuted)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GlassButton(
+                      label: _appliedAiPlanId == plan.id ? '已应用' : '应用',
+                      compact: true,
+                      primary: plan.isBest,
+                      onPressed: () => _applyAiPlan(plan),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
   }
 
   Widget _buildModuleSection({
@@ -2697,7 +3075,7 @@ class _RepairDraftPainter extends CustomPainter {
       for (final p in s.points) {
         final lx = ((p.x - rx) / rw) * w + left;
         final ly = ((p.y - ry) / rh) * h + top;
-        final r = s.radius * w;
+        final r = (s.radius / rw) * w;
         canvas.drawCircle(Offset(lx, ly), r, fill);
         canvas.drawCircle(Offset(lx, ly), r, paint);
       }

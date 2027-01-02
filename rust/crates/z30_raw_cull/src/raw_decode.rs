@@ -308,6 +308,135 @@ pub fn decode_nef_to_rgba(nef_bytes: &[u8], max_dim: u32) -> Result<(Vec<u8>, u3
     Ok((rgba, out_w as u32, out_h as u32))
 }
 
+#[inline]
+fn f32_to_u16(v: f32) -> u16 {
+    if !v.is_finite() {
+        return 0;
+    }
+    (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+}
+
+/// Encodes row-major RGB16 (`u16` per channel) into a clean uncompressed baseline little-endian 16-bit TIFF.
+fn encode_rgb16_uncompressed_tiff(raw16: &[u16], w: u32, h: u32) -> Vec<u8> {
+    let pixel_bytes = raw16.len() * 2;
+    // Header (8) + IFD (2 + 10*12 + 4 = 126) + BitsPerSample[3] (6) = 140 bytes before pixel data.
+    let ifd_off: u32 = 8;
+    let bps_off: u32 = 134;
+    let strip_off: u32 = 140;
+    let mut out = Vec::with_capacity(strip_off as usize + pixel_bytes);
+    out.extend_from_slice(b"II*\0");
+    out.extend_from_slice(&ifd_off.to_le_bytes());
+
+    let entries: [(u16, u16, u32, u32); 10] = [
+        (256, 4, 1, w),                    // ImageWidth
+        (257, 4, 1, h),                    // ImageLength
+        (258, 3, 3, bps_off),              // BitsPerSample -> [16, 16, 16]
+        (259, 3, 1, 1),                    // Compression = None
+        (262, 3, 1, 2),                    // PhotometricInterpretation = RGB
+        (273, 4, 1, strip_off),            // StripOffsets
+        (274, 3, 1, 1),                    // Orientation = Normal (RawDevelop already rotated)
+        (277, 3, 1, 3),                    // SamplesPerPixel = 3
+        (278, 4, 1, h),                    // RowsPerStrip = h
+        (279, 4, 1, pixel_bytes as u32),   // StripByteCounts
+    ];
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, typ, cnt, val) in entries {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&typ.to_le_bytes());
+        out.extend_from_slice(&cnt.to_le_bytes());
+        if typ == 3 && cnt == 1 {
+            out.extend_from_slice(&(val as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+        } else {
+            out.extend_from_slice(&val.to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+    debug_assert_eq!(out.len(), bps_off as usize);
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    debug_assert_eq!(out.len(), strip_off as usize);
+    for &v in raw16 {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// Decodes a raw `.NEF`/RAW image via `rawler` full Bayer demosaicing into a true 16-bit sRGB TIFF
+/// byte buffer (preserving full 16-bit dynamic range and sensor orientation for portrait darkroom).
+pub fn decode_nef_to_tiff16(nef_bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), i32> {
+    if nef_bytes.len() < 16 {
+        return Err(-1);
+    }
+    let rawsource = RawSource::new_from_slice(nef_bytes);
+    let decoder = rawler::get_decoder(&rawsource).map_err(|_| -2)?;
+    let params = RawDecodeParams::default();
+    let rawimage = decoder.raw_image(&rawsource, &params, false).map_err(|_| -2)?;
+    let develop = RawDevelop::default();
+    let inter = develop.develop_intermediate(&rawimage).map_err(|_| -3)?;
+    let dim = inter.dim();
+    let w = dim.w;
+    let h = dim.h;
+    if w < 8 || h < 8 {
+        return Err(-2);
+    }
+    let mut raw16 = vec![0u16; w * h * 3];
+    match inter {
+        Intermediate::ThreeColor(pix) => {
+            for (i, rgb) in pix.data.iter().enumerate() {
+                let d = i * 3;
+                raw16[d] = f32_to_u16(rgb[0]);
+                raw16[d + 1] = f32_to_u16(rgb[1]);
+                raw16[d + 2] = f32_to_u16(rgb[2]);
+            }
+        }
+        Intermediate::FourColor(pix) => {
+            for (i, c) in pix.data.iter().enumerate() {
+                let d = i * 3;
+                raw16[d] = f32_to_u16(c[0]);
+                raw16[d + 1] = f32_to_u16(c[1]);
+                raw16[d + 2] = f32_to_u16(c[2]);
+            }
+        }
+        Intermediate::Monochrome(pix) => {
+            for (i, &g) in pix.data.iter().enumerate() {
+                let v = f32_to_u16(g);
+                let d = i * 3;
+                raw16[d] = v;
+                raw16[d + 1] = v;
+                raw16[d + 2] = v;
+            }
+        }
+    }
+    let tiff = encode_rgb16_uncompressed_tiff(&raw16, w as u32, h as u32);
+    Ok((tiff, w as u32, h as u32))
+}
+
+/// Decodes a raw `.NEF` file on disk directly into a 16-bit TIFF file atomically.
+pub fn decode_nef_to_tiff16_file(src_path: &std::path::Path, dst_path: &std::path::Path) -> Result<(u32, u32), i32> {
+    let bytes = std::fs::read(src_path).map_err(|_| -4)?;
+    let (tiff, w, h) = decode_nef_to_tiff16(&bytes)?;
+    if let Some(parent) = dst_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        dst_path.file_name().and_then(|n| n.to_str()).unwrap_or("raw16.tif"),
+        std::process::id()
+    );
+    let tmp_path = dst_path.with_file_name(tmp_name);
+    std::fs::write(&tmp_path, &tiff).map_err(|_| -5)?;
+    if std::fs::rename(&tmp_path, dst_path).is_err() {
+        let _ = std::fs::remove_file(dst_path);
+        std::fs::rename(&tmp_path, dst_path).map_err(|_| {
+            let _ = std::fs::remove_file(&tmp_path);
+            -5
+        })?;
+    }
+    Ok((w, h))
+}
+
 /// Computes 256-bin histogram: `[R[0..256], G[0..256], B[0..256], Luma[0..256]]`.
 pub fn compute_histogram_rgba(rgba: &[u8], w: u32, h: u32) -> [u32; 1024] {
     let mut bins = [0u32; 1024];

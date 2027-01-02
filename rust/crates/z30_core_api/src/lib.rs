@@ -25,8 +25,9 @@ pub use z30_pose::{encode_pose_table, parse_pose_table, PoseError, PoseTable, Se
 pub use z30_raw_cull::{
     analyze_quality_rgba, apply_ev_temp_rgba, apply_film_burn_rgba, apply_film_grain_rgba,
     compute_dhash_rgba, compute_histogram_rgba, compute_phash_rgba, decode_nef_to_rgba,
-    extract_embedded_jpeg, hamming_distance, md5_digest, md5_hex, parse_exif_metadata,
-    region_sharpness_rgba, CullDecision, ExifMetadata, ImageQualityMetrics, PickFlag,
+    decode_nef_to_tiff16, decode_nef_to_tiff16_file, extract_embedded_jpeg, hamming_distance,
+    md5_digest, md5_hex, parse_exif_metadata, region_sharpness_rgba, CullDecision, ExifMetadata,
+    ImageQualityMetrics, PickFlag,
 };
 
 pub fn studio_core_version() -> &'static str {
@@ -667,6 +668,35 @@ pub extern "C" fn z30_decode_nef_rgba(
     let dst = unsafe { slice::from_raw_parts_mut(out_rgba, rgba.len()) };
     dst.copy_from_slice(&rgba);
     rgba.len() as i32
+}
+
+/// Decodes a raw `.NEF`/RAW file on disk via `rawler` full Bayer demosaicing directly
+/// into an uncompressed 16-bit sRGB TIFF file at `dst_path`, returning 1 on success or <0 on error.
+#[no_mangle]
+pub extern "C" fn z30_decode_nef_to_tiff16_file(
+    src_path_ptr: *const u8,
+    src_path_len: usize,
+    dst_path_ptr: *const u8,
+    dst_path_len: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    if src_path_ptr.is_null() || dst_path_ptr.is_null() || src_path_len == 0 || dst_path_len == 0 {
+        return -1;
+    }
+    let src_bytes = unsafe { slice::from_raw_parts(src_path_ptr, src_path_len) };
+    let dst_bytes = unsafe { slice::from_raw_parts(dst_path_ptr, dst_path_len) };
+    let (Ok(src_str), Ok(dst_str)) = (std::str::from_utf8(src_bytes), std::str::from_utf8(dst_bytes)) else {
+        return -1;
+    };
+    match decode_nef_to_tiff16_file(std::path::Path::new(src_str), std::path::Path::new(dst_str)) {
+        Ok((w, h)) => {
+            if !out_w.is_null() { unsafe { *out_w = w; } }
+            if !out_h.is_null() { unsafe { *out_h = h; } }
+            1
+        }
+        Err(code) => code,
+    }
 }
 
 /// Computes 256-bin RGBA histogram: `out_bins` must hold 1024 `u32`s (`R[256], G[256], B[256], Luma[256]`).

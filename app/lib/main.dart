@@ -22,6 +22,7 @@ import 'features/shutter_studio_page.dart';
 import 'features/transfer_page.dart';
 import 'widgets/frameless_chrome.dart';
 import 'widgets/imenu_editor_sheet.dart';
+import 'widgets/ai_hub_dialog.dart';
 import 'widgets/ios_liquid_glass.dart';
 import 'widgets/liquid_glass.dart';
 
@@ -150,6 +151,7 @@ class _NavSpec {
     required this.label,
     required this.group,
     required this.pageIndex,
+    this.z30Only = false,
   });
 
   final IconData icon;
@@ -157,6 +159,7 @@ class _NavSpec {
   final String label;
   final String group;
   final int pageIndex;
+  final bool z30Only;
 }
 
 class _StudioShellPage extends StatefulWidget {
@@ -169,49 +172,64 @@ class _StudioShellPage extends StatefulWidget {
 
 class _StudioShellPageState extends State<_StudioShellPage>
     with SingleTickerProviderStateMixin {
-  int _selected = 0;
+  late int _selected;
   int _lastMainTab = 0;
   bool _logDrawerOpen = false;
   late final AnimationController _indicatorCtrl;
 
-  static const _navItems = [
-    _NavSpec(icon: Icons.sensors_rounded, activeIcon: Icons.sensors_rounded, label: '设备连接', group: '工作台', pageIndex: 0),
-    _NavSpec(icon: Icons.photo_library_outlined, activeIcon: Icons.photo_library_rounded, label: '传图归档', group: '工作台', pageIndex: 1),
+  static const _allNavItems = [
+    _NavSpec(icon: Icons.sensors_rounded, activeIcon: Icons.sensors_rounded, label: '设备连接', group: '工作台', pageIndex: 0, z30Only: true),
+    _NavSpec(icon: Icons.photo_library_outlined, activeIcon: Icons.photo_library_rounded, label: '传图归档', group: '工作台', pageIndex: 1, z30Only: true),
     _NavSpec(icon: Icons.grid_view_outlined, activeIcon: Icons.grid_view_rounded, label: '暗房筛图', group: '工作台', pageIndex: 2),
     _NavSpec(icon: Icons.filter_vintage_outlined, activeIcon: Icons.filter_vintage_rounded, label: '胶片冲印', group: '工作台', pageIndex: 8),
     _NavSpec(icon: Icons.face_retouching_natural_outlined, activeIcon: Icons.face_retouching_natural_rounded, label: '人像暗房', group: '工作台', pageIndex: 9),
-    _NavSpec(icon: Icons.system_update_alt_rounded, activeIcon: Icons.system_update_alt_rounded, label: '固件更新', group: '工坊', pageIndex: 3),
-    _NavSpec(icon: Icons.camera_outlined, activeIcon: Icons.camera_rounded, label: '模拟相机', group: '工坊', pageIndex: 4),
-    _NavSpec(icon: Icons.accessibility_new_rounded, activeIcon: Icons.accessibility_new_rounded, label: '姿势框', group: '工坊', pageIndex: 5),
-    _NavSpec(icon: Icons.graphic_eq_rounded, activeIcon: Icons.graphic_eq_rounded, label: '快门音效', group: '工坊', pageIndex: 6),
+    _NavSpec(icon: Icons.system_update_alt_rounded, activeIcon: Icons.system_update_alt_rounded, label: '固件更新', group: 'Z30 工坊', pageIndex: 3, z30Only: true),
+    _NavSpec(icon: Icons.camera_outlined, activeIcon: Icons.camera_rounded, label: '模拟相机', group: 'Z30 工坊', pageIndex: 4, z30Only: true),
+    _NavSpec(icon: Icons.accessibility_new_rounded, activeIcon: Icons.accessibility_new_rounded, label: '姿势框', group: 'Z30 工坊', pageIndex: 5, z30Only: true),
+    _NavSpec(icon: Icons.graphic_eq_rounded, activeIcon: Icons.graphic_eq_rounded, label: '快门音效', group: 'Z30 工坊', pageIndex: 6, z30Only: true),
   ];
+
+  List<_NavSpec> get _visibleNavItems {
+    final z30 = widget.state.desktopZ30Mode;
+    return [
+      for (final item in _allNavItems)
+        if (z30 || !item.z30Only) item,
+    ];
+  }
 
   // Tight Linear-style sidebar row geometry
   static const double _itemH = 34.0;
   static const double _itemGap = 3.0;
   static const double _groupHeaderH = 26.0;
 
-  static int get _workshopStartIndex {
-    final idx = _navItems.indexWhere((e) => e.group == '工坊');
-    return idx < 0 ? _navItems.length : idx;
+  int _workshopStartIndexOf(List<_NavSpec> items) {
+    final idx = items.indexWhere((e) => e.group == 'Z30 工坊');
+    return idx < 0 ? items.length : idx;
   }
 
-  double _slotTop(int index) {
+  double _slotTopFor(List<_NavSpec> items, int index) {
     const step = _itemH + _itemGap;
-    return index < _workshopStartIndex
+    final ws = _workshopStartIndexOf(items);
+    return index < ws
         ? index * step
         : _groupHeaderH + index * step + 10.0;
   }
 
-  int _navPosForPage(int pageIndex) {
-    final pos = _navItems.indexWhere((e) => e.pageIndex == pageIndex);
+  int _navPosForPage(List<_NavSpec> items, int pageIndex) {
+    final pos = items.indexWhere((e) => e.pageIndex == pageIndex);
     return pos < 0 ? 0 : pos;
   }
 
   @override
   void initState() {
     super.initState();
-    _indicatorCtrl = AnimationController.unbounded(vsync: this, value: _slotTop(0));
+    final isDesktop = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+    _selected = (isDesktop && !widget.state.desktopZ30Mode) ? 2 : 0;
+    final items = _visibleNavItems;
+    _indicatorCtrl = AnimationController.unbounded(
+      vsync: this,
+      value: _slotTopFor(items, _navPosForPage(items, _selected)),
+    );
   }
 
   @override
@@ -220,21 +238,44 @@ class _StudioShellPageState extends State<_StudioShellPage>
     super.dispose();
   }
 
-  void _selectTab(int idx) {
-    if (idx == _selected) return;
-    if (_mobileTabToPage.contains(_selected)) {
-      _lastMainTab = _selected;
-    }
-    setState(() => _selected = idx);
-    final navPos = _navItems.indexWhere((e) => e.pageIndex == idx);
+  void _syncIndicatorTo(List<_NavSpec> items, int pageIdx) {
+    final navPos = items.indexWhere((e) => e.pageIndex == pageIdx);
     if (navPos >= 0) {
       final sim = SpringSimulation(
         HaloMotion.softSpring,
         _indicatorCtrl.value,
-        _slotTop(navPos),
+        _slotTopFor(items, navPos),
         0.0,
       );
       _indicatorCtrl.animateWith(sim);
+    }
+  }
+
+  void _selectTab(int idx) {
+    final targetSpec = _allNavItems.where((e) => e.pageIndex == idx).firstOrNull;
+    if (targetSpec != null && targetSpec.z30Only && !widget.state.desktopZ30Mode && !isMobileIosLayout(context)) {
+      widget.state.setDesktopZ30Mode(true);
+    }
+    if (idx == _selected) {
+      _syncIndicatorTo(_visibleNavItems, idx);
+      return;
+    }
+    if (_mobileTabToPage.contains(_selected)) {
+      _lastMainTab = _selected;
+    }
+    setState(() => _selected = idx);
+    _syncIndicatorTo(_visibleNavItems, idx);
+  }
+
+  void _toggleDesktopZ30Mode() {
+    final next = !widget.state.desktopZ30Mode;
+    widget.state.setDesktopZ30Mode(next);
+    final items = _visibleNavItems;
+    if (!next && items.every((e) => e.pageIndex != _selected)) {
+      setState(() => _selected = 2);
+      _syncIndicatorTo(items, 2);
+    } else {
+      _syncIndicatorTo(items, _selected);
     }
   }
 
@@ -352,13 +393,15 @@ class _StudioShellPageState extends State<_StudioShellPage>
   Widget _buildMobileShell(BuildContext context, StudioState s, List<Widget> pages) {
     final isLight = s.resolvedIsLight(MediaQuery.platformBrightnessOf(context));
     HaloColors.accentPref = s.accentPref;
-    final isSubPage = _selected == 3 || _selected == 6;
-    final titleText = switch (_selected) {
+    final mobileValid = _mobileTabToPage.contains(_selected) || _selected == 3 || _selected == 6;
+    final effectiveSelected = mobileValid ? _selected : 0;
+    final isSubPage = effectiveSelected == 3 || effectiveSelected == 6;
+    final titleText = switch (effectiveSelected) {
       0 => 'Z30 监看',
       7 => '更多',
-      _ => _navItems[_navPosForPage(_selected)].label,
+      _ => _allNavItems[_navPosForPage(_allNavItems, effectiveSelected)].label,
     };
-    final navIdx = _mobileTabToPage.indexOf(_selected);
+    final navIdx = _mobileTabToPage.indexOf(effectiveSelected);
     final isWifi = s.isWifiConnected;
     final topPad = MediaQuery.paddingOf(context).top;
 
@@ -384,15 +427,15 @@ class _StudioShellPageState extends State<_StudioShellPage>
                         children: [
                           for (var i = 0; i < pages.length; i++)
                             Offstage(
-                              offstage: i != _selected,
+                              offstage: i != effectiveSelected,
                               child: TickerMode(
-                                enabled: i == _selected,
+                                enabled: i == effectiveSelected,
                                 child: AnimatedOpacity(
-                                  opacity: i == _selected ? 1.0 : 0.0,
+                                  opacity: i == effectiveSelected ? 1.0 : 0.0,
                                   duration: const Duration(milliseconds: 220),
                                   curve: IosSpringPhysics.smoothOut,
                                   child: AnimatedScale(
-                                    scale: i == _selected ? 1.0 : 0.982,
+                                    scale: i == effectiveSelected ? 1.0 : 0.982,
                                     duration: const Duration(milliseconds: 260),
                                     curve: IosSpringPhysics.smoothOut,
                                     child: pages[i],
@@ -521,7 +564,9 @@ class _StudioShellPageState extends State<_StudioShellPage>
             if (mounted) _selectTab(jump);
           });
         }
-        final activeSpec = _navItems[_navPosForPage(_selected)];
+        final visibleNav = _visibleNavItems;
+        final workshopStart = _workshopStartIndexOf(visibleNav);
+        final activeSpec = visibleNav[_navPosForPage(visibleNav, _selected)];
         final pages = [
           ConnectPage(state: s),
           TransferPage(state: s),
@@ -599,11 +644,11 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                     ),
                                   ),
                                   Text(
-                                    'Z30 Studio',
+                                    s.desktopZ30Mode ? 'Z30 Studio' : 'Photo Studio',
                                     style: TextStyle(
                                       fontSize: 10.5,
                                       fontFamily: 'JetBrainsMono',
-                                      color: HaloColors.inkMuted,
+                                      color: s.desktopZ30Mode ? HaloColors.tealBright : HaloColors.inkMuted,
                                       height: 1.2,
                                     ),
                                   ),
@@ -633,7 +678,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                               ),
                             ),
                             SizedBox(
-                              height: _slotTop(_navItems.length - 1) + _itemH + 2,
+                              height: _slotTopFor(visibleNav, visibleNav.length - 1) + _itemH + 2,
                               child: Stack(
                                 children: [
                                   // Spring-driven flat charcoal selection pill + slim teal indicator tick
@@ -668,30 +713,31 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                       ),
                                     ),
                                   ),
-                                  for (var i = 0; i < _navItems.length; i++)
+                                  for (var i = 0; i < visibleNav.length; i++)
                                     Positioned(
-                                      top: _slotTop(i),
+                                      top: _slotTopFor(visibleNav, i),
                                       left: 0,
                                       right: 0,
                                       height: _itemH,
                                       child: _SidebarNavRow(
-                                        spec: _navItems[i],
-                                        selected: _navItems[i].pageIndex == _selected,
-                                        onTap: () => _selectTab(_navItems[i].pageIndex),
+                                        spec: visibleNav[i],
+                                        selected: visibleNav[i].pageIndex == _selected,
+                                        onTap: () => _selectTab(visibleNav[i].pageIndex),
                                       ),
                                     ),
-                                  Positioned(
-                                    top: _slotTop(_workshopStartIndex - 1) + _itemH + 14,
-                                    left: 10,
-                                    child: Text(
-                                      '工坊',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w500,
-                                        color: HaloColors.inkMuted,
+                                  if (workshopStart < visibleNav.length && workshopStart > 0)
+                                    Positioned(
+                                      top: _slotTopFor(visibleNav, workshopStart - 1) + _itemH + 14,
+                                      left: 10,
+                                      child: Text(
+                                        'Z30 工坊',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w500,
+                                          color: HaloColors.inkMuted,
+                                        ),
                                       ),
                                     ),
-                                  ),
                                 ],
                               ),
                             ),
@@ -705,6 +751,8 @@ class _StudioShellPageState extends State<_StudioShellPage>
                       logOpen: _logDrawerOpen,
                       onToggleLog: () => setState(() => _logDrawerOpen = !_logDrawerOpen),
                       onJumpConnect: () => _selectTab(0),
+                      onToggleZ30Mode: _toggleDesktopZ30Mode,
+                      onOpenAiHub: () => AiHubDialog.show(context, s),
                     ),
                   ],
                 ),
@@ -893,15 +941,26 @@ class _SidebarFooter extends StatelessWidget {
     required this.logOpen,
     required this.onToggleLog,
     required this.onJumpConnect,
+    required this.onToggleZ30Mode,
+    required this.onOpenAiHub,
   });
 
   final StudioState state;
   final bool logOpen;
   final VoidCallback onToggleLog;
   final VoidCallback onJumpConnect;
+  final VoidCallback onToggleZ30Mode;
+  final VoidCallback onOpenAiHub;
 
   @override
   Widget build(BuildContext context) {
+    final z30Mode = state.desktopZ30Mode;
+    final aiCfg = state.aiConfig;
+    final aiDotColor = !aiCfg.enabled
+        ? HaloColors.inkMuted
+        : aiCfg.isConfigured
+            ? HaloColors.ok
+            : HaloColors.warn;
     final connected = state.isWifiConnected;
     final hasCard = state.activeCard != null;
     final dotColor = connected
@@ -924,37 +983,157 @@ class _SidebarFooter extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       child: Column(
         children: [
+          // 1. Desktop Mode Switch: 通用摄影师 ↔ Nikon Z30 专属
           SpringPress(
-            onTap: onJumpConnect,
+            onTap: onToggleZ30Mode,
             pressedScale: 0.98,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                color: z30Mode
+                    ? HaloColors.tealBright.withValues(alpha: 0.12)
+                    : HaloColors.surfaceSunken,
+                border: Border.all(
+                  color: z30Mode
+                      ? HaloColors.tealBright.withValues(alpha: 0.45)
+                      : HaloColors.hairlineStrong,
+                ),
+              ),
               child: Row(
                 children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(shape: BoxShape.circle, color: dotColor),
+                  Icon(
+                    z30Mode ? Icons.camera_alt_rounded : Icons.auto_fix_high_rounded,
+                    size: 14.5,
+                    color: z30Mode ? HaloColors.tealBright : HaloColors.inkSecondary,
                   ),
-                  const SizedBox(width: 9),
+                  const SizedBox(width: 7),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: HaloColors.ink)),
                         Text(
-                          sub,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 10.5, color: HaloColors.inkMuted),
+                          z30Mode ? 'Z30 专属模式' : '通用摄影师模式',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: HaloColors.ink,
+                          ),
+                        ),
+                        Text(
+                          z30Mode ? '点击切回通用暗房工作站' : '点击解锁 Z30 专属工坊',
+                          style: TextStyle(fontSize: 10, color: HaloColors.inkMuted),
                         ),
                       ],
                     ),
+                  ),
+                  Icon(
+                    Icons.swap_horiz_rounded,
+                    size: 15,
+                    color: z30Mode ? HaloColors.tealBright : HaloColors.inkMuted,
                   ),
                 ],
               ),
             ),
           ),
+          const SizedBox(height: 7),
+          // 2. Global AI Hub + Master Kill-Switch
+          Container(
+            padding: const EdgeInsets.fromLTRB(9, 4, 5, 4),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: HaloColors.surfaceSunken,
+              border: Border.all(color: HaloColors.hairline),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: onOpenAiHub,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(shape: BoxShape.circle, color: aiDotColor),
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  aiCfg.statusLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: HaloColors.ink,
+                                  ),
+                                ),
+                                Text(
+                                  '点击配置 Key 与教程',
+                                  style: TextStyle(fontSize: 9.8, color: HaloColors.inkMuted),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Transform.scale(
+                  scale: 0.72,
+                  alignment: Alignment.centerRight,
+                  child: Switch(
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    value: aiCfg.enabled,
+                    onChanged: (v) => state.setAiEnabled(v),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (z30Mode) ...[
+            const SizedBox(height: 7),
+            SpringPress(
+              onTap: onJumpConnect,
+              pressedScale: 0.98,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(shape: BoxShape.circle, color: dotColor),
+                    ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: HaloColors.ink)),
+                          Text(
+                            sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 10.5, color: HaloColors.inkMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.all(2.5),

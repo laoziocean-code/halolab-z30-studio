@@ -8,13 +8,20 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(ort_bridge_unavailable)");
     println!("cargo:rerun-if-changed=native/portrait_ort_bridge.cpp");
     println!("cargo:rerun-if-changed=native/portrait_ort_bridge.h");
+    println!("cargo:rerun-if-env-changed=HALOLAB_REQUIRE_ORT_BRIDGE");
+    println!("cargo:rerun-if-env-changed=HALOLAB_ALLOW_NO_ORT_BRIDGE");
+
+    let is_release = env::var("PROFILE").ok().as_deref() == Some("release");
+    let allow_no_bridge = env::var("HALOLAB_ALLOW_NO_ORT_BRIDGE").ok().as_deref() == Some("1");
+    let require_bridge = env::var("HALOLAB_REQUIRE_ORT_BRIDGE").ok().as_deref() == Some("1")
+        || (is_release && !allow_no_bridge);
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -49,7 +56,9 @@ fn main() {
     {
         Some(dir) => dir,
         None => {
-            // No API-24 headers: build without the bridge (engine reports GPU unavailable).
+            if require_bridge {
+                panic!("ORT API-24 headers not found (set HALOLAB_ORT_INCLUDE or install ORT DML 1.24.4). Refusing to build a release binary without AI bridge.");
+            }
             println!("cargo:warning=ORT API-24 headers not found; building without the native bridge");
             println!("cargo:rustc-cfg=ort_bridge_unavailable");
             return;
@@ -83,6 +92,9 @@ fn main() {
         PathBuf::from(r"D:\devtools\VSBuildTools\VC\Auxiliary\Build\vcvarsall.bat")
     };
     if !vcvarsall.is_file() {
+        if require_bridge {
+            panic!("vcvarsall.bat not found ({}); refusing to build a release binary without AI bridge.", vcvarsall.display());
+        }
         println!("cargo:warning=vcvarsall.bat not found ({}); building without the native bridge", vcvarsall.display());
         println!("cargo:rustc-cfg=ort_bridge_unavailable");
         return;
@@ -114,6 +126,9 @@ if errorlevel 1 exit /b 1\n\
         .status();
     let compiled = matches!(status, Ok(s) if s.success()) && lib.is_file();
     if !compiled {
+        if require_bridge {
+            panic!("ORT bridge compilation failed; refusing to build a release binary without AI bridge.");
+        }
         println!("cargo:warning=ORT bridge compilation failed; building without the native bridge");
         println!("cargo:rustc-cfg=ort_bridge_unavailable");
         return;

@@ -161,6 +161,7 @@ class _FakePortraitClient extends PortraitEngineClient {
     Map<String, dynamic>? region,
     bool includeMaskOverlay = false,
     bool includeRepairs = true,
+    bool flipHorizontal = false,
     String? jobId,
     String? mockFault,
     int? mockDelayMs,
@@ -179,8 +180,10 @@ class _FakePortraitClient extends PortraitEngineClient {
   @override
   Future<PortraitFullResResult> renderFullResolution({
     required String sessionId,
+    int? revision,
     String? jobId,
     Map<String, dynamic>? region,
+    bool flipHorizontal = false,
     String outputFormat = 'rgbaTile',
   }) async {
     fullResSeen = true;
@@ -308,7 +311,12 @@ void main() {
     expect(find.text('模型 4/4 通过'), findsOneWidget);
     expect(find.textContaining(r'E:\HaloLabModels\portrait'), findsOneWidget);
     expect(fake.maskCalls.any((m) => m['op'] == 'replace'), isTrue);
-    final controlsList = find.byType(Scrollable).last;
+    final controlsList = find
+        .descendant(
+          of: find.byKey(const ValueKey('portrait_controls_list')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     await tester.scrollUntilVisible(
         find.text('局部修复 Remove / Patch'), 400,
         scrollable: controlsList);
@@ -326,15 +334,22 @@ void main() {
         scrollable: controlsList);
     await tester.pump();
 
-    // Select single face and write per-face faceParams override.
+    // Select single face and write per-face faceParams override via Skin slider.
     await tester.ensureVisible(find.text('脸 face_1'));
     await tester.pump();
     await tester.tap(find.text('脸 face_1'), warnIfMissed: false);
     await tester.pump();
     await _pumpReal(tester, 200);
     expect(find.textContaining('faceParams[face_1]'), findsOneWidget);
-    final evSlider = find.byType(Slider).at(1);
-    await tester.drag(evSlider, const Offset(40, 0), warnIfMissed: false);
+    await tester.scrollUntilVisible(find.text('面部磨皮 (Face)'), 300,
+        scrollable: controlsList);
+    await tester.pump();
+    final faceSmoothCol = find.ancestor(
+        of: find.text('面部磨皮 (Face)'), matching: find.byType(Column));
+    final faceSmoothSlider = find.descendant(
+        of: faceSmoothCol.first, matching: find.byType(Slider));
+    await tester.drag(faceSmoothSlider.first, const Offset(50, 0),
+        warnIfMissed: false);
     await _pumpReal(tester, 300);
     expect(fake.lastParams?['faceParams'], isNotNull);
     expect(
@@ -415,7 +430,12 @@ void main() {
     await _pumpReal(tester, 200);
     expect(fake.lastParams?['subjectMatting'], 'birefnet');
 
-    final controlsList = find.byType(Scrollable).last;
+    final controlsList = find
+        .descendant(
+          of: find.byKey(const ValueKey('portrait_controls_list')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     for (final label in ['油光抑制', '黑眼圈', '眼袋', '眼白提亮', '去红血丝', '牙齿美白']) {
       await tester.scrollUntilVisible(find.text(label), 300,
           scrollable: controlsList);
@@ -480,7 +500,12 @@ void main() {
     await tester.tap(copyBtn, warnIfMissed: false);
     await _pumpReal(tester, 100);
 
-    final controlsList = find.byType(Scrollable).last;
+    final controlsList = find
+        .descendant(
+          of: find.byKey(const ValueKey('portrait_controls_list')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     await tester.scrollUntilVisible(find.text('商业精修'), 300, scrollable: controlsList);
     await tester.pump();
     await tester.tap(find.text('商业精修'), warnIfMissed: false);
@@ -525,11 +550,23 @@ void main() {
     });
     await tester.pump();
 
-    final controlsList = find.byType(Scrollable).last;
+    final controlsList = find
+        .descendant(
+          of: find.byKey(const ValueKey('portrait_controls_list')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     await tester.scrollUntilVisible(find.text('局部修复 Remove / Patch'), 400, scrollable: controlsList);
     await tester.pump();
     expect(find.text('消除画笔 Remove'), findsOneWidget);
     expect(find.text('修补 Patch'), findsOneWidget);
+
+    // Guard regression: toggling canvas repair brush must not throw GestureDetector pan+scale assertion.
+    await tester.tap(find.byKey(const ValueKey('repair_brush_toggle')), warnIfMissed: false);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('repair_brush_toggle')), warnIfMissed: false);
+    await tester.pump();
 
     // Switch to Patch, add quick dot, apply.
     await tester.tap(find.byKey(const ValueKey('repair_tool_patch')), warnIfMissed: false);

@@ -75,11 +75,20 @@ void main() {
     await tester.pumpWidget(RepaintBoundary(key: key, child: const HaloLabStudioApp()));
     await _waitReal(tester, rounds: 3, waitMs: 450);
 
+    // Ensure Z30 exclusive mode is enabled for desktop Z30 workbench captures
+    if (find.text('通用摄影师模式').evaluate().isNotEmpty) {
+      await tester.tap(find.text('通用摄影师模式'));
+      await _settle(tester, ms: 400);
+    }
+    if (find.text('设备连接').evaluate().isNotEmpty) {
+      await tester.tap(find.text('设备连接').first);
+      await _settle(tester, ms: 400);
+    }
     // 1. Device Connect
     await _capture(tester, key, 'd01_connect.png');
 
     // 2. Darkroom Cull (AI dedup / eye-close detection / XMP)
-    await tester.tap(find.text('暗房筛图'));
+    await tester.tap(find.text('暗房筛图').first);
     await _settle(tester, ms: 800);
     await _capture(tester, key, 'd02_cull.png');
 

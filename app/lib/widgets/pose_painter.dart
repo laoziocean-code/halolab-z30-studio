@@ -3,6 +3,18 @@ import 'package:flutter/material.dart';
 import '../core/pose_codec.dart';
 import '../core/theme.dart';
 
+/// 专业取景器构图参考线模式。
+enum PoseGuideOverlay {
+  thirds('三分法'),
+  golden('黄金比例'),
+  diagonal('对角线'),
+  headroom('头顶安全框'),
+  none('关闭网格');
+
+  const PoseGuideOverlay(this.label);
+  final String label;
+}
+
 /// Shared Z30-matched dashed/solid pose wireframe painter used by
 /// PoseStudioPage, PoseDirectorSheet, PoseSketchEditor and ConnectPage Live View.
 class PoseOverlayPainter extends CustomPainter {
@@ -15,6 +27,7 @@ class PoseOverlayPainter extends CustomPainter {
     this.mirror = false,
     this.scale = 1.0,
     this.color = Colors.white,
+    this.guideOverlay = PoseGuideOverlay.thirds,
   });
 
   final List<PoseSegment> segs;
@@ -25,6 +38,7 @@ class PoseOverlayPainter extends CustomPainter {
   final bool mirror;
   final double scale;
   final Color color;
+  final PoseGuideOverlay guideOverlay;
 
   Offset _mapPoint(int x, int y, double ox, double oy, double side) {
     final nx = mirror ? (1000.0 - x) : x.toDouble();
@@ -38,12 +52,44 @@ class PoseOverlayPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (viewfinder) {
       final grid = Paint()
-        ..color = Colors.white.withValues(alpha: 0.12)
-        ..strokeWidth = 0.8;
-      canvas.drawLine(Offset(size.width / 3, 0), Offset(size.width / 3, size.height), grid);
-      canvas.drawLine(Offset(size.width * 2 / 3, 0), Offset(size.width * 2 / 3, size.height), grid);
-      canvas.drawLine(Offset(0, size.height / 3), Offset(size.width, size.height / 3), grid);
-      canvas.drawLine(Offset(0, size.height * 2 / 3), Offset(size.width, size.height * 2 / 3), grid);
+        ..color = Colors.white.withValues(alpha: 0.14)
+        ..strokeWidth = 0.85;
+      switch (guideOverlay) {
+        case PoseGuideOverlay.thirds:
+          canvas.drawLine(Offset(size.width / 3, 0), Offset(size.width / 3, size.height), grid);
+          canvas.drawLine(Offset(size.width * 2 / 3, 0), Offset(size.width * 2 / 3, size.height), grid);
+          canvas.drawLine(Offset(0, size.height / 3), Offset(size.width, size.height / 3), grid);
+          canvas.drawLine(Offset(0, size.height * 2 / 3), Offset(size.width, size.height * 2 / 3), grid);
+        case PoseGuideOverlay.golden:
+          const g1 = 0.382;
+          const g2 = 0.618;
+          canvas.drawLine(Offset(size.width * g1, 0), Offset(size.width * g1, size.height), grid);
+          canvas.drawLine(Offset(size.width * g2, 0), Offset(size.width * g2, size.height), grid);
+          canvas.drawLine(Offset(0, size.height * g1), Offset(size.width, size.height * g1), grid);
+          canvas.drawLine(Offset(0, size.height * g2), Offset(size.width, size.height * g2), grid);
+          final dotPaint = Paint()..color = HaloColors.tealBright.withValues(alpha: 0.45);
+          for (final gx in const [g1, g2]) {
+            for (final gy in const [g1, g2]) {
+              canvas.drawCircle(Offset(size.width * gx, size.height * gy), 2.5, dotPaint);
+            }
+          }
+        case PoseGuideOverlay.diagonal:
+          canvas.drawLine(Offset.zero, Offset(size.width, size.height), grid);
+          canvas.drawLine(Offset(size.width, 0), Offset(0, size.height), grid);
+          canvas.drawLine(Offset(size.width * 0.5, 0), Offset(size.width * 0.5, size.height), grid);
+        case PoseGuideOverlay.headroom:
+          // 人像构图：顶部 12% 头顶留白警戒线 + 上 1/3 眼平基准线 + 中轴线
+          final headPaint = Paint()
+            ..color = const Color(0x66FFD166)
+            ..strokeWidth = 1.0;
+          canvas.drawLine(Offset(0, size.height * 0.12), Offset(size.width, size.height * 0.12), headPaint);
+          canvas.drawLine(Offset(0, size.height * 0.333), Offset(size.width, size.height * 0.333), grid);
+          canvas.drawLine(Offset(size.width * 0.5, 0), Offset(size.width * 0.5, size.height), grid);
+          final safeRect = Rect.fromLTWH(size.width * 0.08, size.height * 0.08, size.width * 0.84, size.height * 0.84);
+          canvas.drawRect(safeRect, grid..style = PaintingStyle.stroke);
+        case PoseGuideOverlay.none:
+          break;
+      }
 
       final brk = Paint()
         ..color = HaloColors.tealBright.withValues(alpha: 0.72)
@@ -147,5 +193,6 @@ class PoseOverlayPainter extends CustomPainter {
       old.verticalFraming != verticalFraming ||
       old.mirror != mirror ||
       old.scale != scale ||
-      old.color != color;
+      old.color != color ||
+      old.guideOverlay != guideOverlay;
 }

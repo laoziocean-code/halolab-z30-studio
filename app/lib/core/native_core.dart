@@ -341,6 +341,23 @@ typedef _DecodeNefRgbaDart = int Function(
   ffi.Pointer<ffi.Uint32>,
 );
 
+typedef _DecodeNefToTiff16FileNative = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint32>,
+  ffi.Pointer<ffi.Uint32>,
+);
+typedef _DecodeNefToTiff16FileDart = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint32>,
+  ffi.Pointer<ffi.Uint32>,
+);
+
 typedef _ComputeHistogramNative = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Uint32,
@@ -491,6 +508,9 @@ class Z30NativeCore {
       _decodeNefRgba = lib.lookupFunction<_DecodeNefRgbaNative, _DecodeNefRgbaDart>('z30_decode_nef_rgba');
     } catch (_) {}
     try {
+      _decodeNefToTiff16File = lib.lookupFunction<_DecodeNefToTiff16FileNative, _DecodeNefToTiff16FileDart>('z30_decode_nef_to_tiff16_file');
+    } catch (_) {}
+    try {
       _computeHistogram = lib.lookupFunction<_ComputeHistogramNative, _ComputeHistogramDart>('z30_compute_histogram_rgba');
     } catch (_) {}
     try {
@@ -526,6 +546,7 @@ class Z30NativeCore {
   _RecipeToYf4Dart? _recipeToYf4;
   _RecipeToCubeDart? _recipeToCube;
   _DecodeNefRgbaDart? _decodeNefRgba;
+  _DecodeNefToTiff16FileDart? _decodeNefToTiff16File;
   _ComputeHistogramDart? _computeHistogram;
   _DevelopFilmRgbaDart? _developFilmRgba;
 
@@ -1153,6 +1174,38 @@ class Z30NativeCore {
 
   static Future<DecodedRgbaImage?> decodeNefRgbaAsync(Uint8List nefBytes, {int maxDim = 1600}) =>
       Isolate.run(() => Z30NativeCore.tryLoad()?.decodeNefRgba(nefBytes, maxDim: maxDim));
+
+  /// Decodes a `.NEF`/RAW file via `rawler` full Bayer demosaicing directly into a 16-bit sRGB TIFF file.
+  ({int width, int height})? decodeNefToTiff16File(String srcPath, String dstPath) {
+    final fn = _decodeNefToTiff16File;
+    if (fn == null || srcPath.isEmpty || dstPath.isEmpty) return null;
+    final srcBytes = Uint8List.fromList(utf8.encode(srcPath));
+    final dstBytes = Uint8List.fromList(utf8.encode(dstPath));
+    final srcPtr = calloc<ffi.Uint8>(srcBytes.length);
+    final dstPtr = calloc<ffi.Uint8>(dstBytes.length);
+    final wPtr = calloc<ffi.Uint32>(1);
+    final hPtr = calloc<ffi.Uint32>(1);
+    try {
+      srcPtr.asTypedList(srcBytes.length).setAll(0, srcBytes);
+      dstPtr.asTypedList(dstBytes.length).setAll(0, dstBytes);
+      final rc = fn(srcPtr, srcBytes.length, dstPtr, dstBytes.length, wPtr, hPtr);
+      if (rc != 1) return null;
+      return (width: wPtr.value, height: hPtr.value);
+    } finally {
+      calloc.free(srcPtr);
+      calloc.free(dstPtr);
+      calloc.free(wPtr);
+      calloc.free(hPtr);
+    }
+  }
+
+  static Future<({int width, int height})?> decodeNefToTiff16FileAsync(String srcPath, String dstPath) {
+    final libPath = libraryPath;
+    return Isolate.run(() {
+      final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
+      return core?.decodeNefToTiff16File(srcPath, dstPath);
+    });
+  }
 
   static Future<HistogramData?> computeHistogramRgbaAsync(Uint8List rgba, int width, int height) =>
       Isolate.run(() => Z30NativeCore.tryLoad()?.computeHistogramRgba(rgba, width, height));
