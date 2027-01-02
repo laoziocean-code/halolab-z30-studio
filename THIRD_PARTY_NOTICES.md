@@ -36,14 +36,23 @@ HaloLab Z30 Studio is an independent companion workbench licensed under the MIT 
 - Source: `https://github.com/YahiaAngelo/Film-Luts`
 - License: MIT License. Curated film emulation `.cube` LUTs are trilinearly resampled to `17³` in `presets_library/film/`.
 
+### shisongsong/lut-studio (MIT)
+- Source: `https://github.com/shisongsong/lut-studio` (v1.1.0 `lut-archive-64-luts.zip`)
+- Copyright (c) 2026 shisongsong
+- License: MIT License. Five healthy `33³` `.cube` LUTs (`wl33_fuji-pro400h`, `wl33_fuji-acros-100`, `wl33_kodak-trix-400`, `wl33_leica-mono`, `wl33_airy-day`) are bundled in `presets_library/film/`.
+
+### Wonder Lantern Z30 Built-in 3D LUTs (WLCL 2.0)
+- Source: `WonderLantern/wonder-lantern-z30` (`src/z30_extensions/builtin_luts.zip`)
+- License: **Wonder Lantern Community License 2.0** (`LicenseRef-Wonder-Lantern-Community-2.0`, not covered by this repository's MIT License). Twenty healthy `33³`/`32³` `.cube` LUTs (`wl33_*.cube`, excluding CC BY-SA `spektra-*` and heavy-clipping looks) are bundled in `presets_library/film/` for free companion distribution alongside the firmware.
+
 ### slaycamera / luts (CC-BY-4.0)
 - Source: `https://github.com/slaycamera/luts`
 - Credit: **slay — [slaycamera.com](https://www.slaycamera.com/)**
-- License: Creative Commons Attribution 4.0 International (`CC-BY-4.0`). Five original cinematic `.cube` LUTs are trilinearly resampled to `17³` in `presets_library/film/`.
+- License: Creative Commons Attribution 4.0 International (`CC-BY-4.0`). Three healthy original cinematic `.cube` LUTs (`slay_fade`, `slay_film`, `slay_portrait`) are trilinearly resampled to `17³` in `presets_library/film/` (`slay_amber` and `slay_neon` removed due to heavy clipping).
 
 ### darkyboys / gtg-color-grading (CC0-1.0)
 - Source: `https://github.com/darkyboys/gtg-color-grading`
-- License: CC0 1.0 Universal (Public Domain). Three `.cube` LUTs are trilinearly resampled to `17³` in `presets_library/film/`.
+- License: CC0 1.0 Universal (Public Domain). One healthy `.cube` LUT (`gtg_gtg_color_science_desaturator_5beff8.cube`) is trilinearly resampled to `17³` in `presets_library/film/` (two heavy-clipping variants removed).
 
 ### HaloLab Original LUT, Sample, Pose & Audio Assets (MIT)
 - `presets_library/film/hl_portrait_*.cube` (10 curated portrait `.cube` LUTs)

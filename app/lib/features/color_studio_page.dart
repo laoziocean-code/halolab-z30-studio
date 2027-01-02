@@ -118,6 +118,52 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
   String? _activeAiRecipeId;
   String? _activeSampleAsset = 'assets/presets/sample_preview.jpg';
   final Map<String, String> _writtenSlotByPresetId = {}; // presetId -> 'C03' / 'F12'
+  bool _autoRenameOnWrite = true;
+
+  File get _prefsFile {
+    if (Platform.isAndroid) {
+      final base = AndroidPlatformBridge.cachedAppFilesDir ?? Directory.systemTemp.path;
+      return File('$base${Platform.pathSeparator}camera_sims_prefs.json');
+    }
+    final appData = Platform.environment['APPDATA'] ?? Platform.environment['HOME'] ?? '.';
+    return File('$appData${Platform.pathSeparator}HaloLabZ30Studio${Platform.pathSeparator}camera_sims_prefs.json');
+  }
+
+  void _loadStudioPrefs() {
+    try {
+      final f = _prefsFile;
+      if (!f.existsSync()) return;
+      final decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is Map && decoded['autoRenameOnWrite'] is bool) {
+        _autoRenameOnWrite = decoded['autoRenameOnWrite'] as bool;
+      }
+    } catch (_) {}
+  }
+
+  void _setAutoRenameOnWrite(bool value) {
+    setState(() => _autoRenameOnWrite = value);
+    try {
+      final f = _prefsFile;
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(jsonEncode({'autoRenameOnWrite': value}));
+    } catch (_) {}
+  }
+
+  String? get _suggestedActivePresetName {
+    final preset = _activePreset;
+    if (preset == null) return null;
+    return CameraSimConstants.suggestPresetName(preset.title);
+  }
+
+  bool _applyAutoRenameIfEnabled(CameraSimProfile prof) {
+    if (!_autoRenameOnWrite) return false;
+    final nextName = _suggestedActivePresetName;
+    if (nextName == null || nextName.isEmpty || nextName == prof.name) return false;
+    prof.name = nextName;
+    _persistSimProfiles();
+    _camNamesCtrl.text = utf8.decode(CameraSimCodec.buildCamNamesTxt(_simProfiles));
+    return true;
+  }
 
   File get _writtenSlotsFile {
     if (Platform.isAndroid) {
@@ -227,6 +273,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
   Future<void> _renameActiveProfile() async {
     final p = _activeProfile;
     final ctrl = TextEditingController(text: p.name);
+    final suggestedName = _suggestedActivePresetName;
     final t = isMobileIosLayout(context) ? IosGlassTokens.of(context) : null;
     String? res;
 
@@ -281,6 +328,36 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                                 style: TextStyle(fontSize: 11.5, color: t.warn),
                               ),
                             ),
+                          if (suggestedName != null && suggestedName != raw.trim())
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: GestureDetector(
+                                onTap: () {
+                                  ctrl.text = suggestedName;
+                                  ctrl.selection = TextSelection.collapsed(offset: suggestedName.length);
+                                  setLocal(() {});
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(10),
+                                    color: t.accent.withValues(alpha: 0.12),
+                                    border: Border.all(color: t.accent.withValues(alpha: 0.28)),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.auto_fix_high_rounded, size: 13.5, color: t.accent),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '填入当前滤镜名：$suggestedName',
+                                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: t.accent),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           const SizedBox(height: 8),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.end,
@@ -308,27 +385,42 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
     } else {
       res = await showDialog<String>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: HaloColors.surface,
-          title: Text('重命名模拟相机 ${p.codeLabel}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('机内仅支持英文/数字/符号（ASCII，最多 16 字符）。', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
-              const SizedBox(height: 10),
-              TextField(
-                controller: ctrl,
-                autofocus: true,
-                maxLength: CameraSimConstants.customNameMaxLen,
-                style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 13),
-              ),
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx2, setLocal) => AlertDialog(
+            backgroundColor: HaloColors.surface,
+            title: Text('重命名模拟相机 ${p.codeLabel}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('机内仅支持英文/数字/符号（ASCII，最多 16 字符）。', style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  maxLength: CameraSimConstants.customNameMaxLen,
+                  onChanged: (_) => setLocal(() {}),
+                  style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 13),
+                ),
+                if (suggestedName != null && suggestedName != ctrl.text.trim()) ...[
+                  const SizedBox(height: 6),
+                  GlassCapsule(
+                    label: '填入当前滤镜名：$suggestedName',
+                    icon: Icons.auto_fix_high_rounded,
+                    onTap: () {
+                      ctrl.text = suggestedName;
+                      ctrl.selection = TextSelection.collapsed(offset: suggestedName.length);
+                      setLocal(() {});
+                    },
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              GlassButton(label: '取消', compact: true, onPressed: () => Navigator.of(ctx).pop()),
+              GlassButton(label: '确定', primary: true, compact: true, onPressed: () => Navigator.of(ctx).pop(ctrl.text)),
             ],
           ),
-          actions: [
-            GlassButton(label: '取消', compact: true, onPressed: () => Navigator.of(ctx).pop()),
-            GlassButton(label: '确定', primary: true, compact: true, onPressed: () => Navigator.of(ctx).pop(ctrl.text)),
-          ],
         ),
       );
     }
@@ -594,6 +686,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
   @override
   void initState() {
     super.initState();
+    _loadStudioPrefs();
     _loadSavedSimProfiles();
     _loadWrittenSlots();
     _reloadAiRecipes();
@@ -1436,11 +1529,14 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
         return;
       }
       await card.writeAtomic(target, bytes);
-      // Sync simulated camera names & full 364B WL-CAMS.CFG (halation/grain/watermark/frame) together.
+      // Sync simulated camera name only after color file write succeeds.
+      final prof = _activeProfile;
+      final renamed = _applyAutoRenameIfEnabled(prof);
+      // Sync simulated camera names & full WL-CAMS.CFG (halation/grain/watermark/frame) together.
       final namesBytes = CameraSimCodec.buildCamNamesTxt(_simProfiles);
       final cfgBytes = CameraSimCodec.packCamsCfg(
         _simProfiles,
-        activeId: _activeProfile.id,
+        activeId: prof.id,
         lastCloudId: _cloudSlot - 1,
         lastFilmId: CameraSimConstants.filmStart + _lutSlot - 1,
       );
@@ -1450,10 +1546,11 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
           ? '${(bytes.length / 1048576).toStringAsFixed(1)} MiB'
           : '${bytes.length} B';
       setState(() {
-        _recordWrittenPreset(_activeProfile.codeLabel);
-        _status = '已一键保存模拟相机 ${_activeProfile.codeLabel}（色彩 $sz + CAM_NAMES.TXT + WL-CAMS.CFG）。';
+        _recordWrittenPreset(prof.codeLabel);
+        final renameNote = renamed ? '，已同步改名为「${prof.name}」' : '';
+        _status = '已一键保存模拟相机 ${prof.codeLabel}（色彩 $sz + CAM_NAMES.TXT + WL-CAMS.CFG$renameNote）。';
       });
-      widget.state.log('写卡成功：$target（$sz）+ CAM_NAMES.TXT + WL-CAMS.CFG');
+      widget.state.log('写卡成功：$target（$sz）+ CAM_NAMES.TXT (${prof.name}) + WL-CAMS.CFG');
       widget.state.refreshCards();
     } catch (e) {
       setState(() => _status = '写卡失败：$e');
@@ -1602,6 +1699,7 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
         },
       );
       _recordWrittenPreset(prof.codeLabel);
+      _applyAutoRenameIfEnabled(prof);
 
       // 2/3: Push updated ASCII camera name list (Z30/CAM_NAMES.TXT, kind=3)
       widget.state.showToast('正在同步相机名称 CAM_NAMES.TXT…', progress: 0.82);
@@ -2341,6 +2439,8 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                     ],
                   ],
                 ),
+                const SizedBox(height: 8),
+                _buildAutoRenameToggle(mobile: false),
                 if (_busy) ...[
                   const SizedBox(height: 10),
                   ClipRRect(
@@ -2744,7 +2844,9 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
                     IosStatusPill(label: CameraSimConstants.frameLabels[prof.frameMode], color: t.ok, dot: false),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
+              _buildAutoRenameToggle(mobile: true),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
@@ -3425,6 +3527,94 @@ class _ColorStudioPageState extends State<ColorStudioPage> {
               ],
             ),
           ),
+      ],
+    );
+  }
+
+  Widget _buildAutoRenameToggle({required bool mobile}) {
+    final preset = _activePreset;
+    final suggested = _suggestedActivePresetName;
+    final prof = _activeProfile;
+    final String previewText;
+    final Color previewColor;
+    if (preset == null) {
+      previewText = '未选滤镜';
+      previewColor = mobile ? IosGlassTokens.of(context).inkMuted : HaloColors.inkMuted;
+    } else if (suggested == null) {
+      previewText = '非ASCII名，保留原名「${prof.name}」';
+      previewColor = mobile ? IosGlassTokens.of(context).warn : HaloColors.warn;
+    } else if (suggested == prof.name) {
+      previewText = '与当前同名：$suggested';
+      previewColor = mobile ? IosGlassTokens.of(context).inkMuted : HaloColors.inkMuted;
+    } else {
+      previewText = '→ $suggested';
+      previewColor = mobile ? IosGlassTokens.of(context).accent : HaloColors.tealBright;
+    }
+
+    if (mobile) {
+      final t = IosGlassTokens.of(context);
+      return GestureDetector(
+        onTap: () => _setAutoRenameOnWrite(!_autoRenameOnWrite),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            color: _autoRenameOnWrite ? t.accent.withValues(alpha: 0.1) : t.glassFillSunken,
+            border: Border.all(
+              color: _autoRenameOnWrite ? t.accent.withValues(alpha: 0.35) : t.borderBottom,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                _autoRenameOnWrite ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                size: 18,
+                color: _autoRenameOnWrite ? t.accent : t.inkMuted,
+              ),
+              const SizedBox(width: 7),
+              Text(
+                '替换时同步为滤镜名',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.ink),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _autoRenameOnWrite ? previewText : '已关闭（保留原名）',
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'JetBrainsMono',
+                    fontSize: 11,
+                    color: _autoRenameOnWrite ? previewColor : t.inkMuted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        GlassCapsule(
+          label: '写入/推送时同步为滤镜名',
+          icon: _autoRenameOnWrite ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+          selected: _autoRenameOnWrite,
+          onTap: () => _setAutoRenameOnWrite(!_autoRenameOnWrite),
+        ),
+        Text(
+          _autoRenameOnWrite ? previewText : '已关闭（保留「${prof.name}」）',
+          style: TextStyle(
+            fontFamily: 'JetBrainsMono',
+            fontSize: 11.5,
+            color: _autoRenameOnWrite ? previewColor : HaloColors.inkMuted,
+          ),
+        ),
       ],
     );
   }

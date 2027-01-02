@@ -1921,16 +1921,6 @@
       "rel_path": "film/hl_portrait_night_flash.cube"
     },
     {
-      "id": "slay_slay_m01_mamber_f99bf2",
-      "title": "Slay Amber",
-      "subtitle": "slay — slaycamera.com",
-      "category": "cinema",
-      "source": "slay — slaycamera.com",
-      "license": "CC-BY-4.0",
-      "kind": "cube",
-      "rel_path": "film/slay_slay_m01_mamber_f99bf2.cube"
-    },
-    {
       "id": "slay_slay_m02_mfade_022a1a",
       "title": "Slay Fade",
       "subtitle": "slay — slaycamera.com",
@@ -1939,16 +1929,6 @@
       "license": "CC-BY-4.0",
       "kind": "cube",
       "rel_path": "film/slay_slay_m02_mfade_022a1a.cube"
-    },
-    {
-      "id": "slay_slay_m03_mneon_f56c33",
-      "title": "Slay Neon",
-      "subtitle": "slay — slaycamera.com",
-      "category": "cinema",
-      "source": "slay — slaycamera.com",
-      "license": "CC-BY-4.0",
-      "kind": "cube",
-      "rel_path": "film/slay_slay_m03_mneon_f56c33.cube"
     },
     {
       "id": "slay_slay_m04_mfilm_43d600",
@@ -1979,26 +1959,6 @@
       "license": "CC0-1.0",
       "kind": "cube",
       "rel_path": "film/gtg_gtg_color_science_desaturator_5beff8.cube"
-    },
-    {
-      "id": "gtg_gtg_color_science_v2_aec781",
-      "title": "GTG Color Science v2",
-      "subtitle": "darkyboys/gtg-color-grading",
-      "category": "cinema",
-      "source": "darkyboys/gtg-color-grading",
-      "license": "CC0-1.0",
-      "kind": "cube",
-      "rel_path": "film/gtg_gtg_color_science_v2_aec781.cube"
-    },
-    {
-      "id": "gtg_gtg_color_science_805e1a",
-      "title": "GTG Color Science",
-      "subtitle": "darkyboys/gtg-color-grading",
-      "category": "cinema",
-      "source": "darkyboys/gtg-color-grading",
-      "license": "CC0-1.0",
-      "kind": "cube",
-      "rel_path": "film/gtg_gtg_color_science_805e1a.cube"
     },
     {
       "id": "fl_bw_agfa_apx_100_f69774",
@@ -2531,16 +2491,6 @@
       "rel_path": "film/fl_fujixtransiii_fuji_xtrans_iii_velvia_96909c.cube"
     },
     {
-      "id": "fl_instant_consumer_polaroid_px_m100uv_p_warm__p_p_p_4a7e01",
-      "title": "Polaroid PX 100uv+ Warm +++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_px_m100uv_p_warm__p_p_p_4a7e01.cube"
-    },
-    {
       "id": "fl_instant_consumer_polaroid_px_m680_5d6ff7",
       "title": "Polaroid PX 680",
       "subtitle": "YahiaAngelo/Film-Luts",
@@ -2549,26 +2499,6 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_instant_consumer_polaroid_px_m680_5d6ff7.cube"
-    },
-    {
-      "id": "fl_instant_consumer_polaroid_px_m680_cold_a7ef03",
-      "title": "Polaroid PX 680 Cold",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_px_m680_cold_a7ef03.cube"
-    },
-    {
-      "id": "fl_instant_consumer_polaroid_px_m680_cold__p_p_alt_9935fc",
-      "title": "Polaroid PX 680 Cold ++ Alt",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_px_m680_cold__p_p_alt_9935fc.cube"
     },
     {
       "id": "fl_instant_consumer_polaroid_px_m680_cold__m_m_7e30ee",
@@ -2581,16 +2511,6 @@
       "rel_path": "film/fl_instant_consumer_polaroid_px_m680_cold__m_m_7e30ee.cube"
     },
     {
-      "id": "fl_instant_consumer_polaroid_px_m680_warm__p_p_93f703",
-      "title": "Polaroid PX 680 Warm ++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_px_m680_warm__p_p_93f703.cube"
-    },
-    {
       "id": "fl_instant_consumer_polaroid_px_m680_warm__m_m_645917",
       "title": "Polaroid PX 680 Warm --",
       "subtitle": "YahiaAngelo/Film-Luts",
@@ -2599,16 +2519,6 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_instant_consumer_polaroid_px_m680_warm__m_m_645917.cube"
-    },
-    {
-      "id": "fl_instant_consumer_polaroid_px_m70__p_p_p_11faa0",
-      "title": "Polaroid PX 70 +++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_px_m70__p_p_p_11faa0.cube"
     },
     {
       "id": "fl_instant_consumer_polaroid_px_m70_cold_ee8c5c",
@@ -2621,16 +2531,6 @@
       "rel_path": "film/fl_instant_consumer_polaroid_px_m70_cold_ee8c5c.cube"
     },
     {
-      "id": "fl_instant_consumer_polaroid_px_m70_cold__p_p_20fcdf",
-      "title": "Polaroid PX 70 Cold ++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_px_m70_cold__p_p_20fcdf.cube"
-    },
-    {
       "id": "fl_instant_consumer_polaroid_px_m70_cold__m_m_2dcefe",
       "title": "Polaroid PX 70 Cold --",
       "subtitle": "YahiaAngelo/Film-Luts",
@@ -2639,16 +2539,6 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_instant_consumer_polaroid_px_m70_cold__m_m_2dcefe.cube"
-    },
-    {
-      "id": "fl_instant_consumer_polaroid_px_m70_warm__p_p_9865da",
-      "title": "Polaroid PX 70 Warm ++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_px_m70_warm__p_p_9865da.cube"
     },
     {
       "id": "fl_instant_consumer_polaroid_px_m70_warm__m_m_41a3a5",
@@ -2661,26 +2551,6 @@
       "rel_path": "film/fl_instant_consumer_polaroid_px_m70_warm__m_m_41a3a5.cube"
     },
     {
-      "id": "fl_instant_consumer_polaroid_time_zero_expired__p_p_d9b0d1",
-      "title": "Polaroid Time Zero Expired ++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_time_zero_expired__p_p_d9b0d1.cube"
-    },
-    {
-      "id": "fl_instant_consumer_polaroid_time_zero_expired__p_556a76",
-      "title": "Polaroid Time Zero Expired +",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_time_zero_expired__p_556a76.cube"
-    },
-    {
       "id": "fl_instant_consumer_polaroid_time_zero_expired__m_m_ed5ef8",
       "title": "Polaroid Time Zero Expired --",
       "subtitle": "YahiaAngelo/Film-Luts",
@@ -2689,26 +2559,6 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_instant_consumer_polaroid_time_zero_expired__m_m_ed5ef8.cube"
-    },
-    {
-      "id": "fl_instant_consumer_polaroid_time_zero_expired__m_31129e",
-      "title": "Polaroid Time Zero Expired -",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_time_zero_expired__m_31129e.cube"
-    },
-    {
-      "id": "fl_instant_consumer_polaroid_time_zero_expired_cold_64bd4a",
-      "title": "Polaroid Time Zero Expired Cold",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_consumer_polaroid_time_zero_expired_cold_64bd4a.cube"
     },
     {
       "id": "fl_instant_consumer_polaroid_time_zero_expired_cold__m_m_m_bb6a3c",
@@ -2729,16 +2579,6 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_instant_pro_fuji_fp_m100c_6b9a65.cube"
-    },
-    {
-      "id": "fl_instant_pro_fuji_fp_m100c__p_p_p_4b104e",
-      "title": "Fuji FP 100c +++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_pro_fuji_fp_m100c__p_p_p_4b104e.cube"
     },
     {
       "id": "fl_instant_pro_fuji_fp_m100c_negative_0e336e",
@@ -2771,26 +2611,6 @@
       "rel_path": "film/fl_instant_pro_fuji_fp_m3000b_hc_efc35f.cube"
     },
     {
-      "id": "fl_instant_pro_fuji_fp_m3000b_negative__p_p_p_f025dc",
-      "title": "Fuji FP 3000b Negative +++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_pro_fuji_fp_m3000b_negative__p_p_p_f025dc.cube"
-    },
-    {
-      "id": "fl_instant_pro_fuji_fp_m3000b_negative_early_1a94fa",
-      "title": "Fuji FP 3000b Negative Early",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_pro_fuji_fp_m3000b_negative_early_1a94fa.cube"
-    },
-    {
       "id": "fl_instant_pro_polaroid_665_db71f7",
       "title": "Polaroid 665",
       "subtitle": "YahiaAngelo/Film-Luts",
@@ -2809,16 +2629,6 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_instant_pro_polaroid_665_negative_hc_e99480.cube"
-    },
-    {
-      "id": "fl_instant_pro_polaroid_669__p_p_p_e0d5ba",
-      "title": "Polaroid 669 +++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_pro_polaroid_669__p_p_p_e0d5ba.cube"
     },
     {
       "id": "fl_instant_pro_polaroid_669__m_537787",
@@ -2849,26 +2659,6 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_instant_pro_polaroid_690_cold_e69e24.cube"
-    },
-    {
-      "id": "fl_instant_pro_polaroid_690_cold__p_p_307f58",
-      "title": "Polaroid 690 Cold ++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_pro_polaroid_690_cold__p_p_307f58.cube"
-    },
-    {
-      "id": "fl_instant_pro_polaroid_690_warm__p_p_f20157",
-      "title": "Polaroid 690 Warm ++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "instant",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_instant_pro_polaroid_690_warm__p_p_f20157.cube"
     },
     {
       "id": "fl_instant_pro_polaroid_690_warm__m_m_c8ec80",
@@ -3309,26 +3099,6 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_negative_new_kodak_tmax_3200_85c44c.cube"
-    },
-    {
-      "id": "fl_negative_new_kodak_tmax_3200__p_p_f24a92",
-      "title": "Kodak Tmax 3200 ++",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "negative",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_negative_new_kodak_tmax_3200__p_p_f24a92.cube"
-    },
-    {
-      "id": "fl_negative_new_kodak_tmax_3200__p_67f259",
-      "title": "Kodak Tmax 3200 +",
-      "subtitle": "YahiaAngelo/Film-Luts",
-      "category": "negative",
-      "source": "YahiaAngelo/Film-Luts",
-      "license": "MIT",
-      "kind": "cube",
-      "rel_path": "film/fl_negative_new_kodak_tmax_3200__p_67f259.cube"
     },
     {
       "id": "fl_negative_new_kodak_tmax_3200__m_4aa984",
@@ -3839,6 +3609,256 @@
       "license": "MIT",
       "kind": "cube",
       "rel_path": "film/fl_print_kodak_2393_cuspclip_d44cbf.cube"
+    },
+    {
+      "id": "wl33_fuji-nc",
+      "title": "Fuji Classic Neg",
+      "subtitle": "Wonder Lantern · 33³ 经典负片",
+      "category": "negative",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_fuji-nc.cube"
+    },
+    {
+      "id": "wl33_fuji-cc",
+      "title": "Fuji Classic Chrome",
+      "subtitle": "Wonder Lantern · 33³ 经典正片",
+      "category": "slide",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_fuji-cc.cube"
+    },
+    {
+      "id": "wl33_fuji-nn",
+      "title": "Fuji Nostalgic Neg",
+      "subtitle": "Wonder Lantern · 33³ 怀旧负片",
+      "category": "negative",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_fuji-nn.cube"
+    },
+    {
+      "id": "wl33_fuji-ra",
+      "title": "Fuji REALA ACE",
+      "subtitle": "Wonder Lantern · 33³ 高精度负片",
+      "category": "negative",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_fuji-ra.cube"
+    },
+    {
+      "id": "wl33_kodak-portra-400",
+      "title": "Kodak Portra 400",
+      "subtitle": "Wonder Lantern · 33³ 经典人像胶片",
+      "category": "portrait",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_kodak-portra-400.cube"
+    },
+    {
+      "id": "wl33_kodak-5207e",
+      "title": "Kodak 5207E",
+      "subtitle": "Wonder Lantern · 33³ 电影 Daylight 250D",
+      "category": "cinema",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_kodak-5207e.cube"
+    },
+    {
+      "id": "wl33_kodak-5219t",
+      "title": "Kodak 5219T",
+      "subtitle": "Wonder Lantern · 33³ 电影 Tungsten 500T",
+      "category": "cinema",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_kodak-5219t.cube"
+    },
+    {
+      "id": "wl33_kodak-colorplus-200",
+      "title": "Kodak ColorPlus 200",
+      "subtitle": "Wonder Lantern · 33³ 复古暖阳负片",
+      "category": "vintage",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_kodak-colorplus-200.cube"
+    },
+    {
+      "id": "wl33_kodak-gold-200",
+      "title": "Kodak Gold 200",
+      "subtitle": "Wonder Lantern · 33³ 暖金日常胶片",
+      "category": "vintage",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_kodak-gold-200.cube"
+    },
+    {
+      "id": "wl33_leica-mtone",
+      "title": "Leica M Tone",
+      "subtitle": "Wonder Lantern · 33³ 德味人文色彩",
+      "category": "vintage",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_leica-mtone.cube"
+    },
+    {
+      "id": "wl33_leica-qclassic",
+      "title": "Leica Q Classic",
+      "subtitle": "Wonder Lantern · 33³ 经典清透街拍",
+      "category": "vintage",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_leica-qclassic.cube"
+    },
+    {
+      "id": "wl33_ricoh-gr3-n",
+      "title": "Ricoh GR3 Negative",
+      "subtitle": "Wonder Lantern · 33³ 理光负片街拍",
+      "category": "negative",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_ricoh-gr3-n.cube"
+    },
+    {
+      "id": "wl33_ricoh-gr3-hibw",
+      "title": "Ricoh GR3 Hi-BW",
+      "subtitle": "Wonder Lantern · 33³ 高反差街头黑白",
+      "category": "bw",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_ricoh-gr3-hibw.cube"
+    },
+    {
+      "id": "wl33_cold-white-portrait",
+      "title": "Cold Portrait",
+      "subtitle": "Wonder Lantern · 33³ 干净冷白皮人像",
+      "category": "portrait",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_cold-white-portrait.cube"
+    },
+    {
+      "id": "wl33_sony-fl-film",
+      "title": "Sony FL Film",
+      "subtitle": "Wonder Lantern · 32³ 胶片直出风格",
+      "category": "negative",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_sony-fl-film.cube"
+    },
+    {
+      "id": "wl33_fuji-pro400h",
+      "title": "Fuji Pro 400H",
+      "subtitle": "lut-studio MIT · 33³ 清透日系人像",
+      "category": "portrait",
+      "source": "shisongsong/lut-studio",
+      "license": "MIT",
+      "kind": "cube",
+      "rel_path": "film/wl33_fuji-pro400h.cube"
+    },
+    {
+      "id": "wl33_fuji-acros-100",
+      "title": "Fuji Acros 100",
+      "subtitle": "lut-studio MIT · 33³ 细腻银盐黑白",
+      "category": "bw",
+      "source": "shisongsong/lut-studio",
+      "license": "MIT",
+      "kind": "cube",
+      "rel_path": "film/wl33_fuji-acros-100.cube"
+    },
+    {
+      "id": "wl33_kodak-trix-400",
+      "title": "Kodak Tri-X 400",
+      "subtitle": "lut-studio MIT · 33³ 经典纪实黑白",
+      "category": "bw",
+      "source": "shisongsong/lut-studio",
+      "license": "MIT",
+      "kind": "cube",
+      "rel_path": "film/wl33_kodak-trix-400.cube"
+    },
+    {
+      "id": "wl33_leica-mono",
+      "title": "Leica Mono",
+      "subtitle": "lut-studio MIT · 33³ 徕卡黑白",
+      "category": "bw",
+      "source": "shisongsong/lut-studio",
+      "license": "MIT",
+      "kind": "cube",
+      "rel_path": "film/wl33_leica-mono.cube"
+    },
+    {
+      "id": "wl33_airy-day",
+      "title": "Airy Day",
+      "subtitle": "lut-studio MIT · 33³ 日系空气感",
+      "category": "portrait",
+      "source": "shisongsong/lut-studio",
+      "license": "MIT",
+      "kind": "cube",
+      "rel_path": "film/wl33_airy-day.cube"
+    },
+    {
+      "id": "wl33_night-scenery",
+      "title": "Night Scenery",
+      "subtitle": "Wonder Lantern · 33³ 夜景通透调色",
+      "category": "cinema",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_night-scenery.cube"
+    },
+    {
+      "id": "wl33_natural-landscape",
+      "title": "Natural Landscape",
+      "subtitle": "Wonder Lantern · 33³ 自然风光正片",
+      "category": "slide",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_natural-landscape.cube"
+    },
+    {
+      "id": "wl33_vintage-portrait",
+      "title": "Vintage Portrait",
+      "subtitle": "Wonder Lantern · 33³ 复古氛围人像",
+      "category": "portrait",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_vintage-portrait.cube"
+    },
+    {
+      "id": "wl33_soft-matte",
+      "title": "Soft Matte",
+      "subtitle": "Wonder Lantern · 33³ 柔和哑光色调",
+      "category": "vintage",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_soft-matte.cube"
+    },
+    {
+      "id": "wl33_moonlight",
+      "title": "Moonlight",
+      "subtitle": "Wonder Lantern · 33³ 月光冷调电影",
+      "category": "cinema",
+      "source": "Wonder Lantern Built-in",
+      "license": "WLCL-2.0",
+      "kind": "cube",
+      "rel_path": "film/wl33_moonlight.cube"
     }
   ]
 }

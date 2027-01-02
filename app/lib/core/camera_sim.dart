@@ -208,6 +208,40 @@ class CameraSimConstants {
     }
     return false;
   }
+
+  /// Derives a safe <=16-char ASCII camera slot name from a preset title.
+  /// Returns null when no usable ASCII characters remain (e.g. pure CJK imports)
+  /// so callers can keep the existing simulated camera name instead of clearing it.
+  static String? suggestPresetName(String raw) {
+    final buf = StringBuffer();
+    for (final cu in raw.codeUnits) {
+      if (cu >= 0x20 && cu <= 0x7E && cu != 0x3D /* '=' */) {
+        buf.writeCharCode(cu);
+      }
+    }
+    final cleaned = buf.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (cleaned.isEmpty) return null;
+    if (cleaned.length <= customNameMaxLen) return cleaned;
+
+    if (cleaned.contains('_')) {
+      final parts = cleaned
+          .split('_')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      for (var k = parts.length - 1; k >= 1; k--) {
+        final candidate = parts.take(k).join('_').trim();
+        if (candidate.length >= 4 && candidate.length <= customNameMaxLen) {
+          return candidate;
+        }
+      }
+    }
+
+    return cleaned
+        .substring(0, customNameMaxLen)
+        .replaceAll(RegExp(r'[\s_\-]+$'), '')
+        .trim();
+  }
 }
 
 class CameraSimProfile {
