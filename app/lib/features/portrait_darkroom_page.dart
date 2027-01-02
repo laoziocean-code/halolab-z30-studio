@@ -683,9 +683,10 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     if (rotChanged && _activeSessionId != null && _engineReady && !_crashed) {
       final sid = _activeSessionId!;
       final epoch = _sessionEpoch;
+      final rotRev = stamped.revision;
       unawaited(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 120));
-        if (!mounted || epoch != _sessionEpoch) return;
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+        if (!mounted || epoch != _sessionEpoch || _edit.revision != rotRev) return;
         try {
           final faces = await _client.detectFaces(sessionId: sid);
           if (mounted && epoch == _sessionEpoch) {

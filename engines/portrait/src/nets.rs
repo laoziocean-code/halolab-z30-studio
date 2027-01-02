@@ -479,6 +479,120 @@ pub fn landmarks_plausible(f: &FaceBox, pts: &[KeyPoint]) -> bool {
     direct.min(swapped) < dim * 0.18 && km < dim * 0.24
 }
 
+/// Rotate 6-channel SelfieMasks clockwise by `delta_quarter` (1=90°, 2=180°, 3=270°).
+pub fn rotate_selfie_masks(sm: &SelfieMasks, delta_quarter: u8) -> SelfieMasks {
+    let q = delta_quarter % 4;
+    if q == 0 { return sm.clone(); }
+    let w = sm.w as usize;
+    let h = sm.h as usize;
+    let (nw, nh) = if q % 2 == 1 { (h, w) } else { (w, h) };
+    let mut out = vec![0f32; 6 * nw * nh];
+    for c in 0..6 {
+        let src_off = c * w * h;
+        let dst_off = c * nw * nh;
+        for y in 0..h {
+            for x in 0..w {
+                let (nx, ny) = match q {
+                    1 => (h - 1 - y, x),
+                    2 => (w - 1 - x, h - 1 - y),
+                    3 => (y, w - 1 - x),
+                    _ => (x, y),
+                };
+                out[dst_off + ny * nw + nx] = sm.scores[src_off + y * w + x];
+            }
+        }
+    }
+    SelfieMasks { w: nw as u32, h: nh as u32, scores: out }
+}
+
+/// Rotate an 8-bit RgbImage clockwise by `delta_quarter` (1=90°, 2=180°, 3=270°).
+pub fn rotate_rgb8(img: &RgbImage, delta_quarter: u8) -> RgbImage {
+    match delta_quarter % 4 {
+        1 => image::imageops::rotate90(img),
+        2 => image::imageops::rotate180(img),
+        3 => image::imageops::rotate270(img),
+        _ => img.clone(),
+    }
+}
+
+/// Fast rotation re-detection: reuses rotated Selfie & BiRefNet segmentation masks in < 5ms
+/// and only re-runs lightweight YuNet + 478-landmark + OCEC face detection (~25ms).
+pub fn run_faces_with_reused_masks(
+    bundle: &ModelBundle,
+    rgb: &RgbImage,
+    score_thresh: f32,
+    use_eye_state: bool,
+    selfie: Option<SelfieMasks>,
+    birefnet: Option<RgbImage>,
+) -> Result<Detection, String> {
+    let src_w = rgb.width();
+    let src_h = rgb.height();
+    let mut faces = yunet_decode(rgb, &bundle.yunet, score_thresh)?;
+    faces.sort_by(|a, b| (b.w * b.h).partial_cmp(&(a.w * a.h)).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut landmarks478 = Vec::with_capacity(faces.len());
+    let mut keep_flags = Vec::with_capacity(faces.len());
+    if let Some(lm_model) = &bundle.landmarker478 {
+        for f in &faces {
+            match landmarks_478(rgb, f, lm_model) {
+                Some((_pts, presence)) if presence < -3.0 => {
+                    landmarks478.push(Vec::new());
+                    keep_flags.push(false);
+                }
+                Some((pts, _presence)) if landmarks_plausible(f, &pts) => {
+                    landmarks478.push(pts);
+                    keep_flags.push(true);
+                }
+                _ => {
+                    landmarks478.push(Vec::new());
+                    keep_flags.push(true);
+                }
+            }
+        }
+    } else {
+        landmarks478.resize_with(faces.len(), Vec::new);
+        keep_flags.resize(faces.len(), true);
+    }
+    if keep_flags.iter().any(|k| !*k) {
+        let mut fi = 0usize;
+        faces.retain(|_| { let k = keep_flags[fi]; fi += 1; k });
+        let mut li = 0usize;
+        landmarks478.retain(|_| { let k = keep_flags[li]; li += 1; k });
+    }
+
+    let selfie = match selfie {
+        Some(s) => Some(s),
+        None => Some(selfie_parse(rgb, &bundle.selfie)?),
+    };
+
+    let mut eye_states = Vec::with_capacity(faces.len());
+    if use_eye_state {
+        if let Some(ocec) = &bundle.ocec {
+            for f in faces.iter() {
+                let mut probs = Vec::new();
+                for eye in [f.kps[0], f.kps[1]] {
+                    let ew = f.w * 0.25;
+                    let eh = f.h * 0.14;
+                    let cx = (eye.x - ew / 2.0).max(0.0) as u32;
+                    let cy = (eye.y - eh / 2.0).max(0.0) as u32;
+                    let ex2 = ((eye.x + ew / 2.0) as u32).min(src_w - 1);
+                    let ey2 = ((eye.y + eh / 2.0) as u32).min(src_h - 1);
+                    if ex2 <= cx || ey2 <= cy { probs.push(0.5); continue; }
+                    let crop = RgbImage::from_fn(ex2 - cx, ey2 - cy, |x, y| *rgb.get_pixel(cx + x, cy + y));
+                    match ocec_eye_state(&crop, ocec) { Ok(p) => probs.push(p), Err(_) => probs.push(0.5) }
+                }
+                eye_states.push(probs.iter().sum::<f32>() / probs.len().max(1) as f32);
+            }
+        } else {
+            eye_states = vec![0.5; faces.len()];
+        }
+    } else {
+        eye_states = vec![-1.0; faces.len()];
+    }
+
+    Ok(Detection { src_w, src_h, faces, selfie, birefnet, eye_states, landmarks478 })
+}
+
 pub fn run_detection(
     bundle: &ModelBundle,
     rgb: &RgbImage,

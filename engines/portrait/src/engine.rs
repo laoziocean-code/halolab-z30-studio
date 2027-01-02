@@ -80,11 +80,18 @@ struct RealSession {
     repair_footprint: Option<Vec<u8>>,
     preview_base: Option<Arc<RgbImage>>,
     preview_base16: Option<Arc<Rgb16Image>>,
+    unrotated_preview16: Option<Arc<Rgb16Image>>,
     det: Option<Detection>,
     det_matting: String,
+    prev_det: Option<(u8, Detection, String)>,
 }
 
 impl RealSession {
+    fn effective_dims(&self) -> (u32, u32) {
+        let (w, h) = self.rgb16.dimensions();
+        if self.rotation_quarter % 2 == 1 { (h, w) } else { (w, h) }
+    }
+
     fn effective_rgb16(&mut self) -> Arc<Rgb16Image> {
         let q = self.rotation_quarter % 4;
         if q == 0 {
@@ -652,8 +659,10 @@ impl RealPortraitEngine {
                 repair_footprint: None,
                 preview_base: None,
                 preview_base16: None,
+                unrotated_preview16: None,
                 det: None,
                 det_matting: String::new(),
+                prev_det: None,
             });
             st.sessions.len()
         };
@@ -683,17 +692,22 @@ impl RealPortraitEngine {
         merge_json(&mut session.params, &patch);
         let next_rot = rotation_quarter_of(&session.params);
         if next_rot != prev_rot {
+            // Preserve previous detection masks (BiRefNet/Selfie) so rotation can
+            // rotate them in <3ms instead of re-running 2.5s BiRefNet ONNX inference!
+            if let Some(d) = session.det.take() {
+                session.prev_det = Some((prev_rot, d, std::mem::take(&mut session.det_matting)));
+            }
             session.rotation_quarter = next_rot;
             session.rotated_rgb16 = None;
             session.repaired_rgb16 = None;
             session.repair_footprint = None;
             session.preview_base = None;
             session.preview_base16 = None;
-            session.det = None;
             session.det_matting.clear();
         } else if retouch::matting_mode(&session.params) != prev_matting {
             session.det = None;
             session.det_matting.clear();
+            session.prev_det = None;
         }
         session.revision = revision;
         let mut res = Value::object();
@@ -917,18 +931,60 @@ impl RealPortraitEngine {
         Err(EngineError::new(ErrorCode::InvalidParams, format!("Session closed: {session_id}")))
     }
 
+    /// Fast rotated preview base: downscales original 16-bit image ONCE into
+    /// `unrotated_preview16` (<=2048px) and rotates that small buffer in <5ms
+    /// instead of rotating the full 144MB 16-bit source image on every turn.
+    fn fast_preview_base16(&self, session_id: &str) -> Result<Arc<Rgb16Image>, EngineError> {
+        let (cached, has_repairs, orig_unrot, rot_q) = {
+            let st = self.state.lock().unwrap();
+            let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
+            if let Some(b) = &s.preview_base16 {
+                return Ok(b.clone());
+            }
+            (s.unrotated_preview16.clone(), !s.repair_layers.is_empty(), s.rgb16.clone(), s.rotation_quarter % 4)
+        };
+        if has_repairs {
+            let snap = self.snapshot_session(session_id)?;
+            return self.preview_base16(session_id, &snap.rgb16);
+        }
+        let unrot_small = if let Some(u) = cached {
+            u
+        } else {
+            let (w, h) = work_dims(orig_unrot.width(), orig_unrot.height(), PREVIEW_BASE_EDGE);
+            let u = Arc::new(imageio::resize16(&orig_unrot, w, h));
+            let mut st = self.state.lock().unwrap();
+            if let Some(s) = st.sessions.get_mut(session_id) {
+                s.unrotated_preview16 = Some(u.clone());
+            }
+            u
+        };
+        let rotated = if rot_q == 0 {
+            unrot_small
+        } else {
+            Arc::new(rotate_quarter_rgb16(unrot_small.as_ref(), rot_q))
+        };
+        let base8 = Arc::new(imageio::rgb16_to_rgb8(&rotated));
+        let mut st = self.state.lock().unwrap();
+        if let Some(s) = st.sessions.get_mut(session_id) {
+            s.preview_base16 = Some(rotated.clone());
+            s.preview_base = Some(base8);
+            return Ok(rotated);
+        }
+        Err(EngineError::new(ErrorCode::InvalidParams, format!("Session closed: {session_id}")))
+    }
+
     fn ensure_detection(&self, session_id: &str, job_id: Option<&str>, flag: &Arc<AtomicBool>) -> Result<Detection, EngineError> {
         let _detect_guard = self.detect_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (rgb16, sha, cache_dir, models_dir, bundle, active_device, params) = {
-            let mut st = self.state.lock().unwrap();
+        let (full_w, full_h, cur_rot, sha, cache_dir, models_dir, bundle, active_device, params, prev_det) = {
+            let st = self.state.lock().unwrap();
             let cache_dir = st.cache_dir.clone();
             let models_dir = st.models_dir.clone();
             let bundle = st.bundle.clone();
             let active_device = st.active_device.clone();
-            let s = st.sessions.get_mut(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
-            let rgb16 = s.effective_rgb16();
+            let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
+            let (fw, fh) = s.effective_dims();
             let sha = s.effective_sha();
-            (rgb16, sha, cache_dir, models_dir, bundle, active_device, s.params.clone())
+            (fw, fh, s.rotation_quarter % 4, sha, cache_dir, models_dir, bundle, active_device, s.params.clone(), s.prev_det.clone())
         };
         let requested_matting = retouch::matting_mode(&params).to_string();
         let requested_biref = requested_matting != "selfie_only";
@@ -956,7 +1012,7 @@ impl RealPortraitEngine {
                 let cache_path = nets::detection_cache_path(&cache_dir, &sha, candidate_matting);
                 let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nets::load_detection(&cache_path))).ok().flatten();
                 if let Some(det) = loaded {
-                    if det.src_w == rgb16.width() && det.src_h == rgb16.height() && det.selfie.is_some() && (!need_biref || det.birefnet.is_some()) {
+                    if det.src_w == full_w && det.src_h == full_h && det.selfie.is_some() && (!need_biref || det.birefnet.is_some()) {
                         let mut st = self.state.lock().unwrap();
                         if let Some(s) = st.sessions.get_mut(session_id) { s.det = Some(det.clone()); s.det_matting = candidate_matting.to_string(); }
                         return Ok(det);
@@ -966,13 +1022,34 @@ impl RealPortraitEngine {
         }
         let use_biref = requested_biref && biref_available;
         let matting = if use_biref { "birefnet".to_string() } else { "selfie_only".to_string() };
-        let (dw, dh) = work_dims(rgb16.width(), rgb16.height(), 1600);
-        let det_small16 = imageio::resize16(&rgb16, dw, dh);
+        // Build detection input from fast preview_base16 (avoids touching 144MB full-res rotated image).
+        let fast_base = self.fast_preview_base16(session_id)?;
+        let (dw, dh) = work_dims(fast_base.width(), fast_base.height(), 1600);
+        let det_small16 = if fast_base.width() == dw && fast_base.height() == dh {
+            fast_base.as_ref().clone()
+        } else {
+            imageio::resize16(&fast_base, dw, dh)
+        };
         let det_small8 = imageio::rgb16_to_rgb8(&det_small16);
         let mut bundle = bundle.ok_or_else(|| EngineError::new(ErrorCode::ModelMissing, "Model bundle not loaded; initialize with valid models"))?;
         let force_oom = std::env::var("HALOLAB_PORTRAIT_FORCE_OOM").map(|v| v == "1").unwrap_or(false);
+
+        // Fast path on rotation: reuse rotated Selfie + BiRefNet masks from previous angle!
+        let reusable_masks = prev_det.and_then(|(prev_q, pdet, pmat)| {
+            let satisfies = pmat == matting || (matting == "selfie_only" && pdet.selfie.is_some());
+            if !satisfies || (use_biref && pdet.birefnet.is_none()) || pdet.selfie.is_none() {
+                return None;
+            }
+            let dq = (cur_rot + 4 - (prev_q % 4)) % 4;
+            let r_selfie = pdet.selfie.as_ref().map(|sm| nets::rotate_selfie_masks(sm, dq));
+            let r_biref = if use_biref { pdet.birefnet.as_ref().map(|b| nets::rotate_rgb8(b, dq)) } else { None };
+            Some((r_selfie, r_biref))
+        });
+
         let mut det_result = if force_oom && active_device == "directml" {
             Err("injected DirectML OOM fault (HALOLAB_PORTRAIT_FORCE_OOM=1)".to_string())
+        } else if let Some((r_selfie, r_biref)) = reusable_masks {
+            nets::run_faces_with_reused_masks(&bundle, &det_small8, 0.5, true, r_selfie, r_biref)
         } else {
             nets::run_detection_opts(&bundle, &det_small8, 0.5, true, use_biref)
         };
@@ -983,11 +1060,11 @@ impl RealPortraitEngine {
             }
         }
         let small_det = det_result.map_err(|e| EngineError::new(ErrorCode::ReadError, format!("detection failed: {e}")))?;
-        let sx = rgb16.width() as f32 / dw.max(1) as f32;
-        let sy = rgb16.height() as f32 / dh.max(1) as f32;
+        let sx = full_w as f32 / dw.max(1) as f32;
+        let sy = full_h as f32 / dh.max(1) as f32;
         let mut det = retouch::map_detection(&small_det, sx, sy, 0.0, 0.0);
-        det.src_w = rgb16.width();
-        det.src_h = rgb16.height();
+        det.src_w = full_w;
+        det.src_h = full_h;
         if det.selfie.is_some() && (!use_biref || det.birefnet.is_some()) {
             let cache_path = nets::detection_cache_path(&cache_dir, &sha, &matting);
             let _ = nets::save_detection(&cache_path, &det);
@@ -1044,33 +1121,40 @@ impl RealPortraitEngine {
         let flip_h = params.get("flipHorizontal").and_then(Value::as_bool).unwrap_or(false);
 
         let guard = self.register_job(request_id, job_id);
-        let rev_hint = params.get("revision").and_then(Value::as_i64).unwrap_or_else(|| self.snapshot_session(session_id).map(|s| s.revision).unwrap_or(0));
+        let (sess_rev, full_w, full_h, sess_params, sess_masks) = {
+            let st = self.state.lock().unwrap();
+            let s = st.sessions.get(session_id).ok_or_else(|| EngineError::new(ErrorCode::InvalidParams, format!("Unknown sessionId: {session_id}")))?;
+            let (fw, fh) = s.effective_dims();
+            (s.revision, fw, fh, s.params.clone(), s.masks.clone())
+        };
+        let rev_hint = params.get("revision").and_then(Value::as_i64).unwrap_or(sess_rev);
         let (_tracker, _gen, check_abort) = self.preview_abort_checker(session_id, rev_hint, guard.flag.clone());
         if let Some(code) = check_abort() { return Err(EngineError::new(code, "Preview superseded or cancelled before start")); }
 
-        let snap = self.snapshot_session(session_id)?;
-        let revision = params.get("revision").and_then(Value::as_i64).unwrap_or(snap.revision);
-        let base16 = if include_repairs { &snap.rgb16 } else { &snap.original_rgb16 };
-        let full_w = base16.width();
-        let full_h = base16.height();
+        let revision = params.get("revision").and_then(Value::as_i64).unwrap_or(sess_rev);
         let crop = pixel_crop(full_w, full_h, region);
         self.emit_progress(job_id, "prepare", 0.05, "preparing 16-bit preview base");
-        let work16: Rgb16Image = if region.is_some() {
-            if include_repairs { let _ = self.preview_base16(session_id, &snap.rgb16); }
-            let cropped16 = image::imageops::crop_imm(base16.as_ref(), crop.cx, crop.cy, crop.cw, crop.ch).to_image();
-            let (w, h) = work_dims(cropped16.width(), cropped16.height(), max_edge);
-            imageio::resize16(&cropped16, w, h)
-        } else if include_repairs {
-            let base2048 = self.preview_base16(session_id, &snap.rgb16)?;
+        let work16: Rgb16Image = if region.is_some() || !include_repairs {
+            let snap = self.snapshot_session(session_id)?;
+            let base16 = if include_repairs { &snap.rgb16 } else { &snap.original_rgb16 };
+            if region.is_some() {
+                if include_repairs { let _ = self.fast_preview_base16(session_id); }
+                let cropped16 = image::imageops::crop_imm(base16.as_ref(), crop.cx, crop.cy, crop.cw, crop.ch).to_image();
+                let (w, h) = work_dims(cropped16.width(), cropped16.height(), max_edge);
+                imageio::resize16(&cropped16, w, h)
+            } else {
+                let (w, h) = work_dims(full_w, full_h, max_edge);
+                imageio::resize16(base16, w, h)
+            }
+        } else {
+            // Fast path: rotates cached <=2048px preview16 in <5ms, never touches 144MB full-res rotated image!
+            let base2048 = self.fast_preview_base16(session_id)?;
             let (w, h) = work_dims(full_w, full_h, max_edge);
             if base2048.width() == w && base2048.height() == h {
                 base2048.as_ref().clone()
             } else {
                 imageio::resize16(&base2048, w, h)
             }
-        } else {
-            let (w, h) = work_dims(full_w, full_h, max_edge);
-            imageio::resize16(base16, w, h)
         };
         let (w, h) = work16.dimensions();
         if let Some(code) = check_abort() { return Err(EngineError::new(code, "Preview aborted before detection")); }
@@ -1080,11 +1164,11 @@ impl RealPortraitEngine {
         self.emit_progress(job_id, "render", 0.2, "running f32 Lab retouch pipeline");
         let progress = |frac: f32, msg: &str| self.emit_progress(job_id, "render", 0.2 + frac as f64 * 0.7, msg);
         let wcrop = work_crop(&crop, w, h);
-        let lab = retouch::render_u16(&work16, &det_work, &snap.params, &snap.masks, wcrop, &progress, &check_abort)
+        let lab = retouch::render_u16(&work16, &det_work, &sess_params, &sess_masks, wcrop, &progress, &check_abort)
             .map_err(|c| EngineError::new(c, "Preview render aborted"))?;
         if let Some(code) = check_abort() { return Err(EngineError::new(code, "Preview cancelled after render")); }
         let mut rgb = dsp::lab_to_rgb(&lab);
-        if include_overlay { retouch::overlay_masks(&mut rgb, &det_work, &snap.masks, wcrop); }
+        if include_overlay { retouch::overlay_masks(&mut rgb, &det_work, &sess_masks, wcrop); }
         if flip_h { rgb = image::imageops::flip_horizontal(&rgb); }
         let payload = rgb_to_rgba(&rgb);
 
@@ -1635,7 +1719,7 @@ mod tests {
             st.initialized = true;
             st.sessions.insert("s1".into(), RealSession {
                 source_path: src_str, sha256: "testsha".into(), revision: 3,
-                params: Value::object(), masks: BTreeMap::new(), rgb16: Arc::new(image::DynamicImage::ImageRgb8(rgb).into_rgb16()), rotation_quarter: 0, rotated_rgb16: None, repair_layers: Vec::new(), repaired_rgb16: None, repair_footprint: None, preview_base: None, preview_base16: None, det: Some(fake_det()), det_matting: "birefnet".into(),
+                params: Value::object(), masks: BTreeMap::new(), rgb16: Arc::new(image::DynamicImage::ImageRgb8(rgb).into_rgb16()), rotation_quarter: 0, rotated_rgb16: None, repair_layers: Vec::new(), repaired_rgb16: None, repair_footprint: None, preview_base: None, preview_base16: None, unrotated_preview16: None, det: Some(fake_det()), det_matting: "birefnet".into(), prev_det: None,
             });
         }
         (engine, dir, src)

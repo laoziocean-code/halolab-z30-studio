@@ -547,6 +547,7 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
   bool _loadingPhoto = false;
   bool _rendering = false;
   bool _exporting = false;
+  bool _sendingToPortrait = false;
   String? _statusMsg;
 
   int _renderEpoch = 0;
@@ -1033,6 +1034,96 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
     }
   }
 
+  /// 将当前在色彩管理已调好色（含预设/调色/胶片/LR质感/裁剪/拉直/旋转）的成品
+  /// 无损渲染落盘后送入人像暗房，确保人像暗房直接基于已调好的色彩继续精修。
+  Future<void> _sendCurrentPhotoToPortrait() async {
+    final path = _currentPath;
+    if (path == null || _sendingToPortrait) return;
+    final g = _grade;
+    if (g.isIdentity) {
+      widget.onSendToPortrait([path]);
+      return;
+    }
+    setState(() {
+      _sendingToPortrait = true;
+      _statusMsg = '正在将已调好色的成片无损交接至人像暗房…';
+    });
+    try {
+      final full = await _decodePhoto(path, maxEdge: 0);
+      if (full == null) throw StateError('原图解码失败');
+      final cubeText = await _loadCubeText(g.filmLutAsset);
+      final applyRecipe = g.isBasicModified ||
+          g.isHslModified ||
+          g.isGradingModified ||
+          g.customRecipeOverride != null;
+      final res = await _runGradeInIsolate(
+        libPath: Z30NativeCore.libraryPath,
+        srcRgba: full.rgba,
+        srcW: full.width,
+        srcH: full.height,
+        rotationQuarter: g.rotationQuarter,
+        straightenDeg: g.straightenDeg,
+        flipH: g.flipH,
+        flipV: g.flipV,
+        cropLeft: g.cropLeft,
+        cropTop: g.cropTop,
+        cropRight: g.cropRight,
+        cropBottom: g.cropBottom,
+        applyCrop: true,
+        recipeFloats: g.toAiColorRecipe().toFloatList(),
+        applyRecipe: applyRecipe,
+        cubeText: cubeText,
+        filmStrength: g.filmStrength,
+        grainLevel: g.grainLevel,
+        burnMode: g.burnMode,
+        clarity: g.clarity,
+        dehaze: g.dehaze,
+        sharpen: g.sharpen,
+        vignette: g.vignette,
+        seed: path.hashCode & 0xFFFF,
+      );
+      if (res == null) throw StateError('色彩渲染管线返回为空');
+      final img = await _rgbaToUiImage(res.rgba, res.width, res.height);
+      final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+      img.dispose();
+      if (bd == null) throw StateError('无损交接 PNG 编码失败');
+
+      final handoffDir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}halolab_color_handoff');
+      if (!await handoffDir.exists()) {
+        await handoffDir.create(recursive: true);
+      }
+      // Clean oldest handoff files if > 10 so temp dir stays tidy
+      try {
+        final existing = handoffDir.listSync().whereType<File>().toList()
+          ..sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+        for (final old in existing.skip(10)) {
+          old.deleteSync();
+        }
+      } catch (_) {}
+      final baseName = _fileName(path)
+          .replaceAll(RegExp(r'\.[^.]+$'), '')
+          .replaceAll(RegExp(r'[^\w\u4e00-\u9fa5-]'), '_');
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final outPath = '${handoffDir.path}${Platform.pathSeparator}${baseName}_graded_$ts.png';
+      await File(outPath).writeAsBytes(bd.buffer.asUint8List(), flush: true);
+
+      if (!mounted) return;
+      setState(() {
+        _sendingToPortrait = false;
+        _statusMsg = '已将调好色的 ${res.width}×${res.height} 成片送入人像暗房';
+      });
+      widget.state.showToast('已携带色彩管理调色结果送入人像暗房');
+      widget.onSendToPortrait([outPath]);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sendingToPortrait = false;
+        _statusMsg = '色彩交接失败：$e';
+      });
+      widget.state.showToast('色彩交接失败：$e', isError: true);
+    }
+  }
+
   String _fileName(String p) => p.split(RegExp(r'[/\\]')).last;
 
   @override
@@ -1109,10 +1200,11 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
                   style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
               const Spacer(),
               Tooltip(
-                message: '将当前照片送往人像暗房继续精修',
+                message: '将当前已调好色的照片送往人像暗房继续精修',
                 child: InkWell(
-                  onTap: _currentPath == null ? null : () => widget.onSendToPortrait([_currentPath!]),
-                  child: Text('去修人像 →', style: TextStyle(fontSize: 10.5, color: HaloColors.tealBright)),
+                  onTap: (_currentPath == null || _sendingToPortrait) ? null : _sendCurrentPhotoToPortrait,
+                  child: Text(_sendingToPortrait ? '交接中…' : '去修人像 →',
+                      style: TextStyle(fontSize: 10.5, color: HaloColors.tealBright)),
                 ),
               ),
             ],
@@ -1287,10 +1379,10 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
                 onPressed: _exporting ? null : _exportCurrentPhoto,
               ),
               GlassButton(
-                label: '人像暗房',
+                label: _sendingToPortrait ? '交接中…' : '人像暗房',
                 icon: Icons.face_retouching_natural_rounded,
                 compact: true,
-                onPressed: _currentPath == null ? null : () => widget.onSendToPortrait([_currentPath!]),
+                onPressed: (_currentPath == null || _sendingToPortrait) ? null : _sendCurrentPhotoToPortrait,
               ),
             ],
           ),

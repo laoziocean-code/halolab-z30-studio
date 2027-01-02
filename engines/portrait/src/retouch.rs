@@ -664,16 +664,33 @@ fn render_lab(
         let dodge = num(&db, "dodge", 0.0).clamp(-1.0, 1.0);
         let burn = num(&db, "burn", 0.0).clamp(-1.0, 1.0);
         if amount != 0.0 || dodge != 0.0 || burn != 0.0 {
-            let mask = match masks.get("dodgeBurn") {
-                Some(strokes) if !strokes.is_empty() => rasterize_crop(strokes, w, h, crop),
-                _ => lab.l.par_iter().map(|&v| { let t = ((v - 50.0) / 50.0).abs().min(1.0); (1.0 - t) * 0.6 }).collect(),
-            };
-            let low = box_filter(&lab.l, w, h, scaled_r(10.0, scale, 28));
-            for i in 0..w * h {
-                let m = mask[i];
-                let sculpt = (50.0 - low[i]) * 0.06 * (amount + burn - dodge);
-                let lift = amount * 9.0 * m + dodge * 12.0 * m - burn * 12.0 * m;
-                lab.l[i] = (lab.l[i] + lift + sculpt * m).clamp(0.0, 100.0);
+            let manual_mask = masks.get("dodgeBurn").filter(|s| !s.is_empty());
+            let low = box_filter(&lab.l, w, h, scaled_r(12.0, scale, 32));
+            let wide = box_filter(&low, w, h, scaled_r(22.0, scale, 56));
+            if let Some(strokes) = manual_mask {
+                let mask = rasterize_crop(strokes, w, h, crop);
+                for i in 0..w * h {
+                    let m = mask[i];
+                    if m <= 1e-4 { continue; }
+                    let lift = amount * 6.0 * m + dodge * 9.0 * m - burn * 9.0 * m;
+                    lab.l[i] = (lab.l[i] + lift).clamp(0.0, 100.0);
+                }
+            } else {
+                // Automatic portrait Dodge & Burn: strictly restricted to facial skin mask
+                // (`maps.face_skin`) with zero-mean local 3D sculpting so background, walls,
+                // table, and clothes stay 100% untouched in brightness and tone!
+                let face_soft = box_filter(&maps.face_skin, w, h, scaled_r(3.0, scale, 10));
+                for i in 0..w * h {
+                    let m = face_soft[i].clamp(0.0, 1.0);
+                    if m <= 0.005 { continue; }
+                    // Local bone-structure relief: positive = highlights (nose bridge/cheekbone),
+                    // negative = contours (jaw/nose sides). Preserves mean face luminance & tone.
+                    let relief = (low[i] - wide[i]).clamp(-12.0, 12.0);
+                    let sculpt = relief * (0.42 * amount);
+                    let d_hi = if relief > 0.0 { relief * 0.45 * dodge } else { 0.0 };
+                    let d_lo = if relief < 0.0 { relief * 0.45 * burn } else { 0.0 };
+                    lab.l[i] = (lab.l[i] + (sculpt + d_hi + d_lo) * m).clamp(0.0, 100.0);
+                }
             }
         }
     }

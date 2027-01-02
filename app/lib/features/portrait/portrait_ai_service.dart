@@ -90,66 +90,61 @@ class PortraitAiPlan {
       lipSaturation: _numIn(mo, 'lipSaturation', 0.0, 0.0, 0.35),
     );
 
-    // 仅允许背景平滑去杂，禁止改背景亮度
-    final bd = _sec('backdrop');
-    final backdrop = PortraitBackdropParams(
-      amount: _numIn(bd, 'amount', 0.0, 0.0, 0.55),
-      brightness: 0.0,
-      uniformity: _numIn(bd, 'uniformity', 0.0, 0.0, 0.55),
-      spotSuppress: _numIn(bd, 'spotSuppress', 0.0, 0.0, 0.55),
-    );
+    // 严禁 AI 改动背景亮度与平滑，保持背景墙壁/桌椅与原图 100% 一致
+    const backdrop = PortraitBackdropParams();
 
     final db = _sec('dodgeBurn');
     final dodgeBurn = PortraitDodgeBurnParams(
-      amount: _numIn(db, 'amount', 0.0, 0.0, 0.45),
-      dodge: _numIn(db, 'dodge', 0.0, 0.0, 0.42),
-      burn: _numIn(db, 'burn', 0.0, 0.0, 0.42),
+      amount: _numIn(db, 'amount', 0.0, 0.0, 0.35),
+      dodge: _numIn(db, 'dodge', 0.0, 0.0, 0.30),
+      burn: _numIn(db, 'burn', 0.0, 0.0, 0.30),
     );
 
     final hr = _sec('hair');
     final hair = PortraitHairParams(
-      exposure: _numIn(hr, 'exposure', 0.0, -0.15, 0.20),
-      highlight: _numIn(hr, 'highlight', 0.0, 0.0, 0.35),
-      smooth: _numIn(hr, 'smooth', 0.0, 0.0, 0.50),
+      exposure: 0.0,
+      highlight: _numIn(hr, 'highlight', 0.0, 0.0, 0.20),
+      smooth: _numIn(hr, 'smooth', 0.0, 0.0, 0.45),
     );
 
     final cl = _sec('clothes');
     final clothes = PortraitClothesParams(
-      smooth: _numIn(cl, 'smooth', 0.0, 0.0, 0.50),
+      smooth: _numIn(cl, 'smooth', 0.0, 0.0, 0.40),
       brightness: 0.0,
     );
 
-    // 仅允许轻度纯亮度面部补光，彻底锁死 warmth = 0.0 不改色温
+    // 仅允许极轻柔纯亮度面部补光（<= 0.14 EV），彻底锁死 warmth = 0.0 不改色温
     final rl = _sec('relight');
     final relight = PortraitRelightParams(
-      exposureEv: _numIn(rl, 'exposureEv', 0.0, 0.0, 0.38),
+      exposureEv: _numIn(rl, 'exposureEv', 0.0, 0.0, 0.14),
       warmth: 0.0,
-      offsetX: _numIn(rl, 'offsetX', 0.0, -0.35, 0.35),
-      offsetY: _numIn(rl, 'offsetY', -0.05, -0.35, 0.25),
-      radius: _numIn(rl, 'radius', 1.10, 0.70, 1.55),
+      offsetX: _numIn(rl, 'offsetX', 0.0, -0.30, 0.30),
+      offsetY: _numIn(rl, 'offsetY', -0.05, -0.30, 0.20),
+      radius: _numIn(rl, 'radius', 1.05, 0.70, 1.35),
       feather: _numIn(rl, 'feather', 0.75, 0.45, 1.0),
     );
 
-    // 塑形硬护栏：收缩类/大眼/微笑项全部强制 >= 0，绝对不会把人脸变大、眼睛变小
+    // 塑形硬护栏：收缩类/大眼/微笑项全部强制 >= 0，绝对不会把人脸变大、眼睛变小；
+    // 配合新版双颊峰值算法，20~42 区间效果清晰立体且自然不扭曲。
     final sh = _sec('shape');
     final shape = includeShape
         ? PortraitShapeParams(
-            slimFace: _numIn(sh, 'slimFace', 0.0, 0.0, 32.0),
-            jawline: _numIn(sh, 'jawline', 0.0, 0.0, 28.0),
-            headSize: _numIn(sh, 'headSize', 0.0, 0.0, 18.0),
-            faceSymmetry: _numIn(sh, 'faceSymmetry', 0.0, 0.0, 35.0),
-            eyeEnlarge: _numIn(sh, 'eyeEnlarge', 0.0, 0.0, 22.0),
-            eyeHeight: _numIn(sh, 'eyeHeight', 0.0, 0.0, 16.0),
-            eyeTilt: _numIn(sh, 'eyeTilt', 0.0, -6.0, 12.0),
-            noseSlim: _numIn(sh, 'noseSlim', 0.0, 0.0, 20.0),
-            noseBridge: _numIn(sh, 'noseBridge', 0.0, 0.0, 18.0),
-            noseLength: _numIn(sh, 'noseLength', 0.0, -8.0, 10.0),
-            mouthSmile: _numIn(sh, 'mouthSmile', 0.0, 0.0, 18.0),
-            mouthWidth: _numIn(sh, 'mouthWidth', 0.0, -6.0, 14.0),
-            mouthThickness: _numIn(sh, 'mouthThickness', 0.0, -6.0, 12.0),
-            waistSlim: _numIn(sh, 'waistSlim', 0.0, 0.0, 25.0),
-            shoulderSlim: _numIn(sh, 'shoulderSlim', 0.0, 0.0, 20.0),
-            legLength: _numIn(sh, 'legLength', 0.0, 0.0, 20.0),
+            slimFace: _numIn(sh, 'slimFace', 0.0, 0.0, 48.0),
+            jawline: _numIn(sh, 'jawline', 0.0, 0.0, 42.0),
+            headSize: _numIn(sh, 'headSize', 0.0, 0.0, 24.0),
+            faceSymmetry: _numIn(sh, 'faceSymmetry', 0.0, 0.0, 38.0),
+            eyeEnlarge: _numIn(sh, 'eyeEnlarge', 0.0, 0.0, 32.0),
+            eyeHeight: _numIn(sh, 'eyeHeight', 0.0, 0.0, 22.0),
+            eyeTilt: _numIn(sh, 'eyeTilt', 0.0, -6.0, 14.0),
+            noseSlim: _numIn(sh, 'noseSlim', 0.0, 0.0, 26.0),
+            noseBridge: _numIn(sh, 'noseBridge', 0.0, 0.0, 22.0),
+            noseLength: _numIn(sh, 'noseLength', 0.0, -8.0, 12.0),
+            mouthSmile: _numIn(sh, 'mouthSmile', 0.0, 0.0, 22.0),
+            mouthWidth: _numIn(sh, 'mouthWidth', 0.0, -6.0, 16.0),
+            mouthThickness: _numIn(sh, 'mouthThickness', 0.0, -6.0, 14.0),
+            waistSlim: _numIn(sh, 'waistSlim', 0.0, 0.0, 30.0),
+            shoulderSlim: _numIn(sh, 'shoulderSlim', 0.0, 0.0, 24.0),
+            legLength: _numIn(sh, 'legLength', 0.0, 0.0, 22.0),
           )
         : const PortraitShapeParams();
 
@@ -266,12 +261,12 @@ class PortraitAiService {
    - skin: smooth/faceSmooth/neckSmooth/bodySmooth [0.0, 0.65], evenTone [0.0, 0.60], blemish/oilControl [0.0, 0.72], texturePreserve [0.60, 0.95], protectMoles (bool)
    - eyes: amount/darkCircle/eyeBag [0.0, 0.70], eyeWhite [0.0, 0.45], redness [0.0, 0.60]
    - mouth: amount/teethWhiten [0.0, 0.60], lipColor [0.0, 0.40], lipSaturation [0.0, 0.30]
-   - dodgeBurn: amount [0.0, 0.42], dodge/burn [0.0, 0.38]
-   - relight: exposureEv [0.0, 0.35], warmth 必须为 0.0, radius [0.85, 1.40], feather [0.60, 0.90]
-   - backdrop: amount/uniformity/spotSuppress [0.0, 0.50], brightness 必须为 0.0
-   - hair: highlight [0.0, 0.30], smooth [0.0, 0.45]
-   - clothes: smooth [0.0, 0.45]
-   - shape（全部非负 0..32，自然克制）: slimFace, jawline, headSize, faceSymmetry, eyeEnlarge, eyeHeight, noseSlim, noseBridge, mouthSmile
+   - dodgeBurn: amount [0.0, 0.30], dodge/burn [0.0, 0.25]（仅人脸微立体，绝不改变整图明暗）
+   - relight: exposureEv [0.0, 0.12], warmth 必须为 0.0（仅极轻柔面部补光，不要把背景或整图拉亮）
+   - backdrop: 不要输出或全部为 0（保持背景原样不动）
+   - hair: highlight [0.0, 0.18], smooth [0.0, 0.40]
+   - clothes: smooth [0.0, 0.35]
+   - shape（全部非负 0..45，日常建议 18..28、商业上镜建议 30..42 保证拉线对比明显看见变瘦变精致）: slimFace, jawline, headSize, faceSymmetry, eyeEnlarge, eyeHeight, noseSlim, noseBridge, mouthSmile
 
 【输出 JSON 结构】
 {
@@ -296,11 +291,10 @@ class PortraitAiService {
         "eyes": {"amount": 0.20, "darkCircle": 0.32, "eyeBag": 0.22, "eyeWhite": 0.14, "redness": 0.12},
         "mouth": {"amount": 0.12, "teethWhiten": 0.15, "lipColor": 0.12, "lipSaturation": 0.08},
         "dodgeBurn": {"amount": 0.14, "dodge": 0.10, "burn": 0.10},
-        "relight": {"exposureEv": 0.14, "warmth": 0.0, "radius": 1.15, "feather": 0.78},
-        "backdrop": {"amount": 0.15, "brightness": 0.0, "uniformity": 0.15, "spotSuppress": 0.12},
-        "hair": {"highlight": 0.10, "smooth": 0.12},
+        "relight": {"exposureEv": 0.08, "warmth": 0.0, "radius": 1.05, "feather": 0.78},
+        "hair": {"highlight": 0.08, "smooth": 0.12},
         "clothes": {"smooth": 0.12},
-        "shape": {"slimFace": 10, "jawline": 8, "faceSymmetry": 12, "eyeEnlarge": 6, "mouthSmile": 4}
+        "shape": {"slimFace": 22, "jawline": 18, "faceSymmetry": 16, "eyeEnlarge": 14, "mouthSmile": 6}
       }
     },
     {"id": "natural_light", "name": "原生轻修", "tagline": "保留真实肌理 · 0 液化", "reason": "只去瑕疵油光与轻淡黑眼圈", "isBest": false, "params": {"skin": {}, "eyes": {}, "mouth": {}, "shape": {}}},
@@ -502,13 +496,13 @@ class PortraitAiService {
           final scaled = v > 0 ? v * shapeMul : 0.0;
           return (scaled > floorVal ? scaled : floorVal).clamp(0.0, maxVal);
         }
-        sh['slimFace'] = shPos('slimFace', slimFloor, 30.0);
-        sh['jawline'] = shPos('jawline', jawFloor, 26.0);
-        sh['faceSymmetry'] = shPos('faceSymmetry', symFloor, 30.0);
-        sh['eyeEnlarge'] = shPos('eyeEnlarge', eyeFloor, 20.0);
-        sh['eyeHeight'] = shPos('eyeHeight', eyeFloor * 0.5, 14.0);
-        sh['noseSlim'] = shPos('noseSlim', slimFloor * 0.45, 16.0);
-        sh['mouthSmile'] = shPos('mouthSmile', smileFloor, 15.0);
+        sh['slimFace'] = shPos('slimFace', slimFloor, 45.0);
+        sh['jawline'] = shPos('jawline', jawFloor, 38.0);
+        sh['faceSymmetry'] = shPos('faceSymmetry', symFloor, 35.0);
+        sh['eyeEnlarge'] = shPos('eyeEnlarge', eyeFloor, 30.0);
+        sh['eyeHeight'] = shPos('eyeHeight', eyeFloor * 0.5, 18.0);
+        sh['noseSlim'] = shPos('noseSlim', slimFloor * 0.40, 22.0);
+        sh['mouthSmile'] = shPos('mouthSmile', smileFloor, 18.0);
       }
 
       return {
@@ -540,7 +534,7 @@ class PortraitAiService {
                 eyeAdd: 0.02,
                 mouthMul: 0.5,
                 dbVal: 0.0,
-                relightEv: 0.06,
+                relightEv: 0.0,
                 backdropAmt: 0.0,
                 zeroShape: true,
                 shapeMul: 0.0,
@@ -554,8 +548,8 @@ class PortraitAiService {
             PortraitAiPlan(
               id: 'daily_refined',
               name: '日常精致',
-              tagline: '匀肤明眸 · 自然微瘦脸大眼',
-              reason: '清爽均匀肤色并减轻黑眼圈眼袋，叠加轻微面补光与克制自然的脸型微调。',
+              tagline: '匀肤明眸 · 自然瘦脸大眼',
+              reason: '清爽均匀肤色并减轻黑眼圈眼袋，叠加自然可见的瘦脸、下颌紧致与亮眼，不动色调。',
               isBest: false,
               params: buildTier(
                 skinMul: 1.0,
@@ -565,22 +559,22 @@ class PortraitAiService {
                 eyeAdd: 0.08,
                 mouthMul: 1.0,
                 dbVal: 0.14,
-                relightEv: 0.15,
-                backdropAmt: 0.14,
+                relightEv: 0.06,
+                backdropAmt: 0.0,
                 zeroShape: false,
-                shapeMul: 1.0,
-                slimFloor: 12,
-                jawFloor: 10,
-                eyeFloor: 8,
-                symFloor: 12,
-                smileFloor: 5,
+                shapeMul: 1.15,
+                slimFloor: 24,
+                jawFloor: 18,
+                eyeFloor: 15,
+                symFloor: 16,
+                smileFloor: 6,
               ),
             ),
             PortraitAiPlan(
               id: 'commercial_glam',
               name: '商业上镜',
-              tagline: '高净度精修 · 立体光影 · 上镜轮廓',
-              reason: '更细腻净肤与立体中性灰修容，辅以清晰但自然的瘦脸、下颌紧致与明眸提神。',
+              tagline: '高净度精修 · 清晰小V脸 · 明眸立体',
+              reason: '更细腻净肤与面部立体修容，辅以一眼可见的自然瘦脸、下颌紧致与明眸提神，不动色调。',
               isBest: false,
               params: buildTier(
                 skinMul: 1.30,
@@ -589,16 +583,16 @@ class PortraitAiService {
                 eyeMul: 1.30,
                 eyeAdd: 0.15,
                 mouthMul: 1.25,
-                dbVal: 0.26,
-                relightEv: 0.24,
-                backdropAmt: 0.26,
+                dbVal: 0.24,
+                relightEv: 0.11,
+                backdropAmt: 0.0,
                 zeroShape: false,
-                shapeMul: 1.45,
-                slimFloor: 20,
-                jawFloor: 16,
-                eyeFloor: 14,
-                symFloor: 20,
-                smileFloor: 10,
+                shapeMul: 1.65,
+                slimFloor: 38,
+                jawFloor: 30,
+                eyeFloor: 24,
+                symFloor: 24,
+                smileFloor: 12,
               ),
             ),
           ]
