@@ -6,18 +6,47 @@ import 'package:halolab_z30_studio/features/portrait/portrait_ai_service.dart';
 import 'package:halolab_z30_studio/features/portrait/portrait_models.dart';
 
 void main() {
-  test('PortraitAiService.ensureFourDistinctPlans always produces 4 distinct plans', () {
+  test('PortraitAiService locks tone, forbids negative face enlargement, and outputs 4 portrait tiers', () {
     const singlePlan = PortraitAiPlan(
       id: 'best',
-      name: '自然原生',
+      name: 'AI 最佳专属',
       tagline: '保留真实肌理',
-      reason: '贴合居家自然光',
+      reason: '贴合当前人像特征',
       isBest: true,
       params: {
-        'tone': {'exposureEv': 0.1, 'contrast': 0.05, 'warmth': 0.0, 'saturation': 1.0},
-        'skin': {'smooth': 0.25, 'texturePreserve': 0.8},
+        'tone': {'exposureEv': 0.8, 'contrast': 0.3, 'warmth': 0.4, 'saturation': 1.3},
+        'skin': {'smooth': 0.28, 'blemish': 0.30, 'texturePreserve': 0.8},
+        'eyes': {'darkCircle': 0.35},
+        'relight': {'exposureEv': 0.20, 'warmth': 0.35},
+        'backdrop': {'amount': 0.20, 'brightness': -0.4},
+        'shape': {
+          'slimFace': -25,
+          'jawline': -15,
+          'headSize': -12,
+          'faceSymmetry': -10,
+          'eyeEnlarge': -8,
+          'waistSlim': -20,
+        },
       },
     );
+
+    const userBase = PortraitEditState(
+      tone: PortraitToneParams(exposureEv: 0.15, warmth: -0.05, saturation: 1.05),
+    );
+    final applied = singlePlan.applyTo(userBase, hasPortrait: true, includeShape: true);
+    // Tone must stay 100% untouched; relight warmth & backdrop brightness locked to 0.
+    expect(applied.tone.exposureEv, closeTo(0.15, 1e-6));
+    expect(applied.tone.warmth, closeTo(-0.05, 1e-6));
+    expect(applied.tone.saturation, closeTo(1.05, 1e-6));
+    expect(applied.relight.warmth, 0.0);
+    expect(applied.backdrop.brightness, 0.0);
+    // Negative enlargement values must be hard-clamped to >= 0.
+    expect(applied.shape.slimFace, 0.0);
+    expect(applied.shape.jawline, 0.0);
+    expect(applied.shape.headSize, 0.0);
+    expect(applied.shape.faceSymmetry, 0.0);
+    expect(applied.shape.eyeEnlarge, 0.0);
+    expect(applied.shape.waistSlim, 0.0);
 
     final portraitPlans = PortraitAiService.ensureFourDistinctPlans(
       const [singlePlan],
@@ -25,14 +54,23 @@ void main() {
     );
     expect(portraitPlans.length, 4);
     expect(portraitPlans.map((p) => p.name).toSet().length, 4);
-    expect(portraitPlans.first.id, 'best');
+    for (final p in portraitPlans) {
+      expect(p.params.containsKey('tone'), isFalse);
+      final badges = p.parameterBadges(includeShape: true, hasPortrait: true);
+      expect(badges.first, '不动色调');
+    }
+    // Tier 2 (原生轻修) keeps 0 liquify, while tier 4 (商业上镜) has positive slimFace & eyeEnlarge.
+    final tier2 = portraitPlans[1].applyTo(userBase, hasPortrait: true, includeShape: true);
+    final tier4 = portraitPlans[3].applyTo(userBase, hasPortrait: true, includeShape: true);
+    expect(tier2.shape.slimFace, 0.0);
+    expect(tier4.shape.slimFace, greaterThan(15.0));
+    expect(tier4.shape.eyeEnlarge, greaterThan(10.0));
 
     final nonPortraitPlans = PortraitAiService.ensureFourDistinctPlans(
       const [singlePlan],
       hasPortrait: false,
     );
     expect(nonPortraitPlans.length, 4);
-    expect(nonPortraitPlans.map((p) => p.name).toSet().length, 4);
     expect(nonPortraitPlans.last.params.containsKey('skin'), isFalse);
   });
 

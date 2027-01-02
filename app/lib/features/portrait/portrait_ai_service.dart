@@ -4,7 +4,8 @@ import 'dart:typed_data';
 import '../../core/ai_color_service.dart';
 import 'portrait_models.dart';
 
-/// 单套 AI 人像修图方案（对应完整 `PortraitEditState` 参数子集）。
+/// 单套 AI 人像精修方案（严格专注人像主体：肤质/眼唇/立体光影/发衣/塑形，
+/// 彻底锁死全局色调 `tone`、补光色温与背景亮度不动）。
 class PortraitAiPlan {
   const PortraitAiPlan({
     required this.id,
@@ -22,36 +23,29 @@ class PortraitAiPlan {
   final bool isBest;
   final Map<String, dynamic> params;
 
-  /// 将 AI 方案安全钳制后套用到当前编辑状态（保留 repairLayers / masks / subjectMatting）。
+  Map<String, dynamic> _sec(String key) {
+    final raw = params[key];
+    return raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
+  }
+
+  static double _numIn(Map<String, dynamic> m, String key, double def, double lo, double hi) {
+    final v = m[key];
+    if (v is num && v.isFinite) return v.toDouble().clamp(lo, hi);
+    return def;
+  }
+
+  /// 将 AI 方案安全钳制后套用到当前编辑状态：
+  /// 1. 严格保留用户当前的全局色调 `base.tone`（曝光/对比/高光/阴影/色温/饱和度完全不动）；
+  /// 2. 补光色温 `relight.warmth` 与背景亮度 `backdrop.brightness` 强锁为 0；
+  /// 3. 所有瘦脸/下颌/小头/对称/大眼/瘦鼻/微笑/美体参数强制非负（绝不把人脸变大、眼睛变小）。
   PortraitEditState applyTo(
     PortraitEditState base, {
     required bool hasPortrait,
     required bool includeShape,
   }) {
-    Map<String, dynamic> sec(String key) {
-      final raw = params[key];
-      return raw is Map ? Map<String, dynamic>.from(raw) : const <String, dynamic>{};
-    }
-
-    double numIn(Map<String, dynamic> m, String key, double def, double lo, double hi) {
-      final v = m[key];
-      if (v is num && v.isFinite) return v.toDouble().clamp(lo, hi);
-      return def;
-    }
-
-    final t = sec('tone');
-    final tone = PortraitToneParams(
-      exposureEv: numIn(t, 'exposureEv', 0.0, -1.2, 1.2),
-      contrast: numIn(t, 'contrast', 0.0, -0.5, 0.5),
-      highlights: numIn(t, 'highlights', 0.0, -0.6, 0.6),
-      shadows: numIn(t, 'shadows', 0.0, -0.6, 0.6),
-      warmth: numIn(t, 'warmth', 0.0, -0.55, 0.55),
-      saturation: numIn(t, 'saturation', 1.0, 0.55, 1.45),
-    );
-
     if (!hasPortrait) {
       return base.copyWith(
-        tone: tone,
+        tone: base.tone,
         skin: const PortraitSkinParams(),
         eyes: const PortraitEyesParams(),
         mouth: const PortraitMouthParams(),
@@ -64,100 +58,103 @@ class PortraitAiPlan {
       );
     }
 
-    final sk = sec('skin');
+    final sk = _sec('skin');
     final skin = PortraitSkinParams(
-      smooth: numIn(sk, 'smooth', 0.0, 0.0, 0.78),
-      faceSmooth: numIn(sk, 'faceSmooth', 0.0, 0.0, 0.78),
-      neckSmooth: numIn(sk, 'neckSmooth', 0.0, 0.0, 0.65),
-      bodySmooth: numIn(sk, 'bodySmooth', 0.0, 0.0, 0.55),
-      evenTone: numIn(sk, 'evenTone', 0.0, 0.0, 0.75),
-      blemish: numIn(sk, 'blemish', 0.0, 0.0, 0.80),
-      oilControl: numIn(sk, 'oilControl', 0.0, 0.0, 0.75),
-      texturePreserve: numIn(sk, 'texturePreserve', 0.72, 0.45, 1.0),
+      smooth: _numIn(sk, 'smooth', 0.0, 0.0, 0.72),
+      faceSmooth: _numIn(sk, 'faceSmooth', 0.0, 0.0, 0.72),
+      neckSmooth: _numIn(sk, 'neckSmooth', 0.0, 0.0, 0.60),
+      bodySmooth: _numIn(sk, 'bodySmooth', 0.0, 0.0, 0.50),
+      evenTone: _numIn(sk, 'evenTone', 0.0, 0.0, 0.68),
+      blemish: _numIn(sk, 'blemish', 0.0, 0.0, 0.78),
+      oilControl: _numIn(sk, 'oilControl', 0.0, 0.0, 0.75),
+      texturePreserve: _numIn(sk, 'texturePreserve', 0.76, 0.55, 1.0),
       protectMoles: sk['protectMoles'] != false,
-      moleThreshold: numIn(sk, 'moleThreshold', 12.0, 4.0, 30.0),
+      moleThreshold: _numIn(sk, 'moleThreshold', 12.0, 4.0, 30.0),
     );
 
-    final ey = sec('eyes');
+    final ey = _sec('eyes');
     final eyes = PortraitEyesParams(
-      amount: numIn(ey, 'amount', 0.0, 0.0, 0.65),
-      darkCircle: numIn(ey, 'darkCircle', 0.0, 0.0, 0.75),
-      eyeBag: numIn(ey, 'eyeBag', 0.0, 0.0, 0.65),
-      eyeWhite: numIn(ey, 'eyeWhite', 0.0, 0.0, 0.55),
-      redness: numIn(ey, 'redness', 0.0, 0.0, 0.65),
+      amount: _numIn(ey, 'amount', 0.0, 0.0, 0.65),
+      darkCircle: _numIn(ey, 'darkCircle', 0.0, 0.0, 0.75),
+      eyeBag: _numIn(ey, 'eyeBag', 0.0, 0.0, 0.65),
+      eyeWhite: _numIn(ey, 'eyeWhite', 0.0, 0.0, 0.50),
+      redness: _numIn(ey, 'redness', 0.0, 0.0, 0.65),
     );
 
-    final mo = sec('mouth');
+    final mo = _sec('mouth');
     final mouth = PortraitMouthParams(
-      amount: numIn(mo, 'amount', 0.0, 0.0, 0.65),
-      teethWhiten: numIn(mo, 'teethWhiten', 0.0, 0.0, 0.70),
-      lipColor: numIn(mo, 'lipColor', 0.0, -0.35, 0.55),
-      lipHue: numIn(mo, 'lipHue', 0.0, -0.30, 0.30),
-      lipSaturation: numIn(mo, 'lipSaturation', 0.0, -0.30, 0.45),
+      amount: _numIn(mo, 'amount', 0.0, 0.0, 0.60),
+      teethWhiten: _numIn(mo, 'teethWhiten', 0.0, 0.0, 0.65),
+      lipColor: _numIn(mo, 'lipColor', 0.0, 0.0, 0.45),
+      lipHue: _numIn(mo, 'lipHue', 0.0, -0.15, 0.15),
+      lipSaturation: _numIn(mo, 'lipSaturation', 0.0, 0.0, 0.35),
     );
 
-    final bd = sec('backdrop');
+    // 仅允许背景平滑去杂，禁止改背景亮度
+    final bd = _sec('backdrop');
     final backdrop = PortraitBackdropParams(
-      amount: numIn(bd, 'amount', 0.0, 0.0, 0.75),
-      brightness: numIn(bd, 'brightness', 0.0, -0.55, 0.55),
-      uniformity: numIn(bd, 'uniformity', 0.0, 0.0, 0.70),
-      spotSuppress: numIn(bd, 'spotSuppress', 0.0, 0.0, 0.70),
+      amount: _numIn(bd, 'amount', 0.0, 0.0, 0.55),
+      brightness: 0.0,
+      uniformity: _numIn(bd, 'uniformity', 0.0, 0.0, 0.55),
+      spotSuppress: _numIn(bd, 'spotSuppress', 0.0, 0.0, 0.55),
     );
 
-    final db = sec('dodgeBurn');
+    final db = _sec('dodgeBurn');
     final dodgeBurn = PortraitDodgeBurnParams(
-      amount: numIn(db, 'amount', 0.0, -0.45, 0.55),
-      dodge: numIn(db, 'dodge', 0.0, 0.0, 0.50),
-      burn: numIn(db, 'burn', 0.0, 0.0, 0.50),
+      amount: _numIn(db, 'amount', 0.0, 0.0, 0.45),
+      dodge: _numIn(db, 'dodge', 0.0, 0.0, 0.42),
+      burn: _numIn(db, 'burn', 0.0, 0.0, 0.42),
     );
 
-    final hr = sec('hair');
+    final hr = _sec('hair');
     final hair = PortraitHairParams(
-      exposure: numIn(hr, 'exposure', 0.0, -0.45, 0.45),
-      highlight: numIn(hr, 'highlight', 0.0, -0.40, 0.50),
-      smooth: numIn(hr, 'smooth', 0.0, 0.0, 0.65),
+      exposure: _numIn(hr, 'exposure', 0.0, -0.15, 0.20),
+      highlight: _numIn(hr, 'highlight', 0.0, 0.0, 0.35),
+      smooth: _numIn(hr, 'smooth', 0.0, 0.0, 0.50),
     );
 
-    final cl = sec('clothes');
+    final cl = _sec('clothes');
     final clothes = PortraitClothesParams(
-      smooth: numIn(cl, 'smooth', 0.0, 0.0, 0.65),
-      brightness: numIn(cl, 'brightness', 0.0, -0.45, 0.45),
+      smooth: _numIn(cl, 'smooth', 0.0, 0.0, 0.50),
+      brightness: 0.0,
     );
 
-    final rl = sec('relight');
+    // 仅允许轻度纯亮度面部补光，彻底锁死 warmth = 0.0 不改色温
+    final rl = _sec('relight');
     final relight = PortraitRelightParams(
-      exposureEv: numIn(rl, 'exposureEv', 0.0, -0.80, 1.00),
-      warmth: numIn(rl, 'warmth', 0.0, -0.45, 0.45),
-      offsetX: numIn(rl, 'offsetX', 0.0, -0.60, 0.60),
-      offsetY: numIn(rl, 'offsetY', 0.0, -0.60, 0.60),
-      radius: numIn(rl, 'radius', 1.0, 0.55, 1.80),
-      feather: numIn(rl, 'feather', 0.70, 0.25, 1.0),
+      exposureEv: _numIn(rl, 'exposureEv', 0.0, 0.0, 0.38),
+      warmth: 0.0,
+      offsetX: _numIn(rl, 'offsetX', 0.0, -0.35, 0.35),
+      offsetY: _numIn(rl, 'offsetY', -0.05, -0.35, 0.25),
+      radius: _numIn(rl, 'radius', 1.10, 0.70, 1.55),
+      feather: _numIn(rl, 'feather', 0.75, 0.45, 1.0),
     );
 
-    final sh = sec('shape');
+    // 塑形硬护栏：收缩类/大眼/微笑项全部强制 >= 0，绝对不会把人脸变大、眼睛变小
+    final sh = _sec('shape');
     final shape = includeShape
         ? PortraitShapeParams(
-            slimFace: numIn(sh, 'slimFace', 0.0, -25.0, 35.0),
-            jawline: numIn(sh, 'jawline', 0.0, -20.0, 35.0),
-            headSize: numIn(sh, 'headSize', 0.0, -15.0, 25.0),
-            faceSymmetry: numIn(sh, 'faceSymmetry', 0.0, 0.0, 55.0),
-            eyeEnlarge: numIn(sh, 'eyeEnlarge', 0.0, -15.0, 25.0),
-            eyeHeight: numIn(sh, 'eyeHeight', 0.0, -15.0, 20.0),
-            eyeTilt: numIn(sh, 'eyeTilt', 0.0, -15.0, 15.0),
-            noseSlim: numIn(sh, 'noseSlim', 0.0, -20.0, 25.0),
-            noseBridge: numIn(sh, 'noseBridge', 0.0, -15.0, 25.0),
-            noseLength: numIn(sh, 'noseLength', 0.0, -15.0, 15.0),
-            mouthSmile: numIn(sh, 'mouthSmile', 0.0, -15.0, 20.0),
-            mouthWidth: numIn(sh, 'mouthWidth', 0.0, -15.0, 15.0),
-            mouthThickness: numIn(sh, 'mouthThickness', 0.0, -15.0, 15.0),
-            waistSlim: numIn(sh, 'waistSlim', 0.0, -15.0, 30.0),
-            shoulderSlim: numIn(sh, 'shoulderSlim', 0.0, -15.0, 25.0),
-            legLength: numIn(sh, 'legLength', 0.0, 0.0, 25.0),
+            slimFace: _numIn(sh, 'slimFace', 0.0, 0.0, 32.0),
+            jawline: _numIn(sh, 'jawline', 0.0, 0.0, 28.0),
+            headSize: _numIn(sh, 'headSize', 0.0, 0.0, 18.0),
+            faceSymmetry: _numIn(sh, 'faceSymmetry', 0.0, 0.0, 35.0),
+            eyeEnlarge: _numIn(sh, 'eyeEnlarge', 0.0, 0.0, 22.0),
+            eyeHeight: _numIn(sh, 'eyeHeight', 0.0, 0.0, 16.0),
+            eyeTilt: _numIn(sh, 'eyeTilt', 0.0, -6.0, 12.0),
+            noseSlim: _numIn(sh, 'noseSlim', 0.0, 0.0, 20.0),
+            noseBridge: _numIn(sh, 'noseBridge', 0.0, 0.0, 18.0),
+            noseLength: _numIn(sh, 'noseLength', 0.0, -8.0, 10.0),
+            mouthSmile: _numIn(sh, 'mouthSmile', 0.0, 0.0, 18.0),
+            mouthWidth: _numIn(sh, 'mouthWidth', 0.0, -6.0, 14.0),
+            mouthThickness: _numIn(sh, 'mouthThickness', 0.0, -6.0, 12.0),
+            waistSlim: _numIn(sh, 'waistSlim', 0.0, 0.0, 25.0),
+            shoulderSlim: _numIn(sh, 'shoulderSlim', 0.0, 0.0, 20.0),
+            legLength: _numIn(sh, 'legLength', 0.0, 0.0, 20.0),
           )
         : const PortraitShapeParams();
 
     return base.copyWith(
-      tone: tone,
+      tone: base.tone,
       skin: skin,
       eyes: eyes,
       mouth: mouth,
@@ -170,9 +167,62 @@ class PortraitAiPlan {
       disabled: const <String>{},
     );
   }
+
+  /// 生成卡片直接展示的精修参数摘要胶囊，让用户一眼核对 AI 改了哪几项且未动色调。
+  List<String> parameterBadges({
+    required bool includeShape,
+    required bool hasPortrait,
+  }) {
+    if (!hasPortrait) return const ['未检出人像 · 保持原图'];
+    final preview = applyTo(
+      const PortraitEditState(),
+      hasPortrait: true,
+      includeShape: includeShape,
+    );
+    final tags = <String>['不动色调'];
+    final sk = preview.skin;
+    final smoothPct = (sk.smooth * 100).round();
+    if (smoothPct > 0) tags.add('净肤 $smoothPct%');
+    final blemishPct = (sk.blemish * 100).round();
+    if (blemishPct >= 10) tags.add('祛瑕疵 $blemishPct%');
+    final dcPct = (preview.eyes.darkCircle * 100).round();
+    if (dcPct >= 10) tags.add('黑眼圈 $dcPct%');
+    if (preview.relight.exposureEv >= 0.05) {
+      tags.add('面补光 +${preview.relight.exposureEv.toStringAsFixed(2)}');
+    }
+    if (preview.dodgeBurn.amount >= 0.08) {
+      tags.add('立体光影 ${(preview.dodgeBurn.amount * 100).round()}%');
+    }
+    final sh = preview.shape;
+    var hasShapeTag = false;
+    if (sh.slimFace >= 2) {
+      tags.add('瘦脸 +${sh.slimFace.round()}');
+      hasShapeTag = true;
+    }
+    if (sh.jawline >= 2) {
+      tags.add('下颌线 +${sh.jawline.round()}');
+      hasShapeTag = true;
+    }
+    if (sh.eyeEnlarge >= 2) {
+      tags.add('大眼 +${sh.eyeEnlarge.round()}');
+      hasShapeTag = true;
+    }
+    if (sh.faceSymmetry >= 5) {
+      tags.add('对称 +${sh.faceSymmetry.round()}');
+      hasShapeTag = true;
+    }
+    if (sh.mouthSmile >= 2) {
+      tags.add('微笑 +${sh.mouthSmile.round()}');
+      hasShapeTag = true;
+    }
+    if (!hasShapeTag) {
+      tags.add('0 液化');
+    }
+    return tags.take(7).toList();
+  }
 }
 
-/// 完整的人像暗房 AI 深度诊断与 4 套修图方案结果。
+/// 完整的人像暗房 AI 深度诊断与 4 档纯人像精修方案结果。
 class PortraitAiAdvice {
   const PortraitAiAdvice({
     required this.hasPortrait,
@@ -199,64 +249,66 @@ class PortraitAiAdvice {
 
 class PortraitAiService {
   static const String _systemPrompt = '''
-你是顶级商业人像摄影精修总监与色彩管理专家。你将拿到一张照片及本地引擎检测摘要，请从专业审美与物理光学视角完成全维度分析，并输出 4 套可直接驱动 HaloLab 人像暗房引擎的精修方案 JSON。
+你是顶级商业人像修图总监。你将拿到一张照片及本地引擎检测摘要，请专注「人像主体精修」完成诊断，并输出 4 档不同精修强度的方案 JSON。
 
-【必须遵守的硬规则】
+【必须遵守的铁律】
 1. 只输出一个合法 JSON 对象，禁止 markdown 代码块与任何多余文字。
-2. 先诚实判断 `hasPortrait`（画面中是否存在明确人物主体）。若无人物，将 `hasPortrait` 设为 `false`，所有方案只调整 `tone`（光影/色温/饱和度），不要盲目开启磨皮和五官液化！
-3. 若有人物，分析必须综合考虑：人物性别气质、年龄感（如儿童/青年/熟龄/长者需要截然不同的纹理保留策略，男性与长者严禁过度磨皮与大眼瘦脸！）、面相骨相特点、姿势仪态与构图、服装材质与发型、光线方向与反差、背景杂乱度与环境氛围。
-4. 必须输出正好 4 套方案（`plans` 数组长度=4）：
-   - 第 1 套：`isBest: true`，为最贴合当前照片人物气质与场景的「AI 最佳专属方案」；
-   - 第 2~4 套：`isBest: false`，为 3 套风格拉开区分度、日常极高频常用的方案（例如：自然原生质感 / 杂志高级精修 / 电影胶片氛围 / 日系清透空气感 等，结合人物气质动态命名）。
-5. 所有数值严格遵守以下范围，追求“高级耐看、保留真实皮肤微纹理、绝不蜡像假脸、绝不鬼畜液化”：
-   - tone: exposureEv [-1.0, 1.0], contrast [-0.35, 0.40], highlights [-0.45, 0.45], shadows [-0.45, 0.45], warmth [-0.40, 0.40], saturation [0.70, 1.35]
-   - skin: smooth/faceSmooth/neckSmooth/bodySmooth/evenTone/blemish/oilControl [0.0, 0.70], texturePreserve [0.55, 0.95], protectMoles (bool)
-   - eyes: amount/darkCircle/eyeBag/eyeWhite/redness [0.0, 0.65]
-   - mouth: amount/teethWhiten [0.0, 0.60], lipColor/lipHue/lipSaturation [-0.25, 0.45]
-   - backdrop: amount/uniformity/spotSuppress [0.0, 0.65], brightness [-0.45, 0.45]
-   - dodgeBurn: amount [-0.35, 0.45], dodge/burn [0.0, 0.40]
-   - hair: exposure [-0.35, 0.35], highlight [-0.30, 0.40], smooth [0.0, 0.55]
-   - clothes: smooth [0.0, 0.55], brightness [-0.35, 0.35]
-   - relight: exposureEv [-0.60, 0.85], warmth [-0.35, 0.35], offsetX/offsetY [-0.40, 0.40], radius [0.70, 1.60], feather [0.45, 0.95]
-   - shape（范围 -100..100，自然克制建议 -15..30；男性/儿童/长者请保持 0 或极微调）: slimFace, eyeEnlarge, eyeHeight, eyeTilt, noseSlim, noseBridge, noseLength, mouthSmile, mouthWidth, mouthThickness
+2. 【绝对禁止改动整体色调】：不要输出 `tone`（曝光/对比度/高光/阴影/色温/饱和度）！整体调色由色彩管理页负责。你只负责精修人物的皮肤、眼部、唇齿、立体中性灰、发衣柔化、背景平滑、纯亮度面部补光（`relight.warmth` 必须为 0）、以及自然面部/美体液化。
+3. 先诚实判断 `hasPortrait`（画面中是否存在明确人物主体）。若无人物，设 `hasPortrait: false`，所有方案 `params` 置空 `{}`。
+4. 若有人物，必须按人物性别、年龄感（儿童/青年/熟龄/长者需要截然不同的纹理保留策略，男性/长者严禁过度磨皮与过度大眼瘦脸）、脸型骨相与皮肤瑕疵做精准精修，绝不蜡像假脸。
+5. 【液化防变大铁律】：`slimFace`、`jawline`、`headSize`、`faceSymmetry`、`eyeEnlarge`、`eyeHeight`、`noseSlim`、`noseBridge`、`mouthSmile`、`waistSlim`、`shoulderSlim`、`legLength` 全部只能填 >= 0 的非负数（0 = 不动，正数 = 变瘦/紧致/大眼/挺鼻/微笑），**严禁填负数导致把人脸变大或眼睛变小**！
+6. 必须严格输出正好 4 套按「精修强度梯度」区分的方案（`plans` 数组长度 = 4）：
+   - 第 1 套（`isBest: true`）：`AI 最佳专属` —— 最贴合当前人物年龄/性别/场景的黄金精修方案；
+   - 第 2 套（`isBest: false`）：`原生轻修` —— 0 液化（shape 全部为 0），仅温和祛瑕疵、去油光与轻微淡化黑眼圈，最大限度保留皮肤原生肌理；
+   - 第 3 套（`isBest: false`）：`日常精致` —— 均匀肤色 + 明显淡化黑眼圈眼袋 + 轻度纯亮度面部补光 + 克制自然的瘦脸/大眼；
+   - 第 4 套（`isBest: false`）：`商业上镜` —— 高净度精修 + 立体中性灰修容 + 背景平滑 + 清晰但自然的瘦脸/下颌线/微对称/亮眼微笑。
+7. 数值范围（追求“高级耐看、真实微纹理、绝不变形”）：
+   - skin: smooth/faceSmooth/neckSmooth/bodySmooth [0.0, 0.65], evenTone [0.0, 0.60], blemish/oilControl [0.0, 0.72], texturePreserve [0.60, 0.95], protectMoles (bool)
+   - eyes: amount/darkCircle/eyeBag [0.0, 0.70], eyeWhite [0.0, 0.45], redness [0.0, 0.60]
+   - mouth: amount/teethWhiten [0.0, 0.60], lipColor [0.0, 0.40], lipSaturation [0.0, 0.30]
+   - dodgeBurn: amount [0.0, 0.42], dodge/burn [0.0, 0.38]
+   - relight: exposureEv [0.0, 0.35], warmth 必须为 0.0, radius [0.85, 1.40], feather [0.60, 0.90]
+   - backdrop: amount/uniformity/spotSuppress [0.0, 0.50], brightness 必须为 0.0
+   - hair: highlight [0.0, 0.30], smooth [0.0, 0.45]
+   - clothes: smooth [0.0, 0.45]
+   - shape（全部非负 0..32，自然克制）: slimFace, jawline, headSize, faceSymmetry, eyeEnlarge, eyeHeight, noseSlim, noseBridge, mouthSmile
 
 【输出 JSON 结构】
 {
   "hasPortrait": true,
   "analysis": {
-    "summary": "2-3句专业精修总评",
-    "subjectProfile": "人物风格/性别气质/年龄感/面相特征",
-    "poseAndFraming": "姿势仪态与构图评价",
-    "lightingAndColor": "光线方向/影调反差/色温问题",
-    "skinAndDetail": "肤质/瑕疵/黑眼圈/唇齿/发衣细节",
-    "backgroundNote": "背景环境与干扰处理思路"
+    "summary": "2-3句专业人像精修总评（聚焦肤质、眼唇、轮廓与光影，不改全局色调）",
+    "subjectProfile": "人物年龄感/气质/脸型特征",
+    "poseAndFraming": "姿势仪态与角度评估（是否微侧脸）",
+    "lightingAndColor": "面部受光情况与是否需要纯亮度补光",
+    "skinAndDetail": "肤质/细纹/油光/黑眼圈/眼袋/唇齿诊断",
+    "backgroundNote": "背景平滑去杂建议"
   },
   "plans": [
     {
       "id": "best",
-      "name": "最佳方案名",
-      "tagline": "一句话风格定位",
-      "reason": "为什么最适合当前照片",
+      "name": "AI 最佳专属",
+      "tagline": "贴合人物气质的黄金平衡",
+      "reason": "为什么最适合当前人物",
       "isBest": true,
       "params": {
-        "tone": {"exposureEv": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0, "warmth": 0.0, "saturation": 1.0},
-        "skin": {"smooth": 0.28, "evenTone": 0.20, "blemish": 0.22, "oilControl": 0.15, "texturePreserve": 0.78, "protectMoles": true},
-        "eyes": {"amount": 0.18, "darkCircle": 0.25, "eyeBag": 0.15, "eyeWhite": 0.12, "redness": 0.10},
-        "mouth": {"amount": 0.10, "teethWhiten": 0.15, "lipColor": 0.12, "lipHue": 0.0, "lipSaturation": 0.10},
-        "backdrop": {"amount": 0.15, "brightness": 0.0, "uniformity": 0.15, "spotSuppress": 0.10},
-        "dodgeBurn": {"amount": 0.12, "dodge": 0.08, "burn": 0.08},
-        "hair": {"exposure": 0.0, "highlight": 0.10, "smooth": 0.15},
-        "clothes": {"smooth": 0.15, "brightness": 0.0},
-        "relight": {"exposureEv": 0.18, "warmth": 0.08, "offsetX": 0.0, "offsetY": -0.05, "radius": 1.1, "feather": 0.75},
-        "shape": {"slimFace": 8, "jawline": 6, "faceSymmetry": 18, "eyeEnlarge": 5, "mouthSmile": 4}
+        "skin": {"smooth": 0.28, "evenTone": 0.22, "blemish": 0.30, "oilControl": 0.20, "texturePreserve": 0.80, "protectMoles": true},
+        "eyes": {"amount": 0.20, "darkCircle": 0.32, "eyeBag": 0.22, "eyeWhite": 0.14, "redness": 0.12},
+        "mouth": {"amount": 0.12, "teethWhiten": 0.15, "lipColor": 0.12, "lipSaturation": 0.08},
+        "dodgeBurn": {"amount": 0.14, "dodge": 0.10, "burn": 0.10},
+        "relight": {"exposureEv": 0.14, "warmth": 0.0, "radius": 1.15, "feather": 0.78},
+        "backdrop": {"amount": 0.15, "brightness": 0.0, "uniformity": 0.15, "spotSuppress": 0.12},
+        "hair": {"highlight": 0.10, "smooth": 0.12},
+        "clothes": {"smooth": 0.12},
+        "shape": {"slimFace": 10, "jawline": 8, "faceSymmetry": 12, "eyeEnlarge": 6, "mouthSmile": 4}
       }
     },
-    {"id": "variant_1", "name": "清透空气", "tagline": "微冷白通透光感", "reason": "轻盈通透", "isBest": false, "params": {"tone": {}, "skin": {}, "eyes": {}, "mouth": {}, "relight": {}, "shape": {}}},
-    {"id": "variant_2", "name": "杂志精修", "tagline": "高级立体光影", "reason": "商业质感", "isBest": false, "params": {"tone": {}, "skin": {}, "eyes": {}, "mouth": {}, "dodgeBurn": {}, "relight": {}, "shape": {}}},
-    {"id": "variant_3", "name": "暖调电影", "tagline": "柔暖氛围质感", "reason": "温润胶片感", "isBest": false, "params": {"tone": {}, "skin": {}, "eyes": {}, "mouth": {}, "backdrop": {}, "relight": {}, "shape": {}}}
+    {"id": "natural_light", "name": "原生轻修", "tagline": "保留真实肌理 · 0 液化", "reason": "只去瑕疵油光与轻淡黑眼圈", "isBest": false, "params": {"skin": {}, "eyes": {}, "mouth": {}, "shape": {}}},
+    {"id": "daily_refined", "name": "日常精致", "tagline": "匀肤明眸 · 自然微塑形", "reason": "清爽耐看日常出片", "isBest": false, "params": {"skin": {}, "eyes": {}, "mouth": {}, "dodgeBurn": {}, "relight": {}, "shape": {}}},
+    {"id": "commercial_glam", "name": "商业上镜", "tagline": "高净度精修 · 立体轮廓", "reason": "更上镜的商业人像质感", "isBest": false, "params": {"skin": {}, "eyes": {}, "mouth": {}, "dodgeBurn": {}, "relight": {}, "backdrop": {}, "shape": {}}}
   ]
 }
-⚠️ 务必在 plans 数组中严格输出 4 个完整的方案对象（每套都有真实完整的 params 数值），禁止只输出 1 套！
+⚠️ 务必在 plans 数组中严格输出 4 个完整的方案对象，绝不要输出 `tone`，绝不要输出负的 `slimFace`/`jawline`/`headSize`/`eyeEnlarge`！
 ''';
 
   static Future<PortraitAiAdvice> analyzePortrait({
@@ -282,8 +334,8 @@ class PortraitAiService {
 
     final buf = StringBuffer()
       ..writeln('照片信息：${imageWidth ?? 0}×${imageHeight ?? 0}，本地 YuNet 检出人脸数：$faceCount')
-      ..writeln(toneSummary.toPromptLine('原图客观影调'))
-      ..writeln('请结合图像画面视觉内容（判断性别气质/年龄感/面相/姿势/穿搭/光影/背景）给出深度诊断与 4 套高审美精修方案（第 1 套 isBest=true，其余 3 套常用进阶变体）。');
+      ..writeln(toneSummary.toPromptLine('原图亮度参考（仅供判断面部是否需要纯亮度补光，严禁调 tone 色调）'))
+      ..writeln('请专注人像主体精修（皮肤、眼唇、中性灰、纯亮度面补光、自然非负瘦脸/大眼/下颌线），严禁改动全局色调 tone，严格输出 4 档精修梯度方案（AI 最佳专属 / 原生轻修 0 液化 / 日常精致 / 商业上镜）。');
     if (userIntent.trim().isNotEmpty) {
       buf.writeln('摄影师特别要求：${userIntent.trim()}');
     }
@@ -295,7 +347,7 @@ class PortraitAiService {
       imageBytesList: [bytes],
       maxImageEdge: 512,
       maxTokens: 4096,
-      temperature: 0.30,
+      temperature: 0.25,
       readTimeout: const Duration(seconds: 95),
     );
 
@@ -311,7 +363,9 @@ class PortraitAiService {
       final item = plansRaw[i];
       if (item is! Map) continue;
       final m = Map<String, dynamic>.from(item);
-      final p = m['params'] is Map ? Map<String, dynamic>.from(m['params'] as Map) : const <String, dynamic>{};
+      final p = m['params'] is Map ? Map<String, dynamic>.from(m['params'] as Map) : <String, dynamic>{};
+      // 硬剥离全局 tone 字段，确保任何模型返回都不会误触整体色调
+      p.remove('tone');
       plans.add(PortraitAiPlan(
         id: (m['id'] ?? 'plan_$i').toString(),
         name: (m['name'] ?? (i == 0 ? 'AI 最佳专属' : '进阶方案 $i')).toString(),
@@ -324,7 +378,6 @@ class PortraitAiService {
     if (plans.isEmpty) {
       throw StateError('AI 未返回有效修图方案，请重试或更换视觉模型');
     }
-    // 强制保障永远输出严格 4 套差异化方案（防止部分视觉模型只输出 1~2 套）
     final completedPlans = ensureFourDistinctPlans(plans, hasPortrait: hasPortrait);
     final normalizedPlans = [
       for (var i = 0; i < completedPlans.length; i++)
@@ -340,8 +393,8 @@ class PortraitAiService {
 
     return PortraitAiAdvice(
       hasPortrait: hasPortrait,
-      summary: (an['summary'] ?? '已完成画面综合光影与人物细节诊断。').toString(),
-      subjectProfile: (an['subjectProfile'] ?? (hasPortrait ? '人像主体' : '非人像画面')).toString(),
+      summary: (an['summary'] ?? '已完成人物肤质、五官与局部光影诊断（保持原图整体色调不变）。').toString(),
+      subjectProfile: (an['subjectProfile'] ?? (hasPortrait ? '人像主体' : '未检出人像')).toString(),
       poseAndFraming: (an['poseAndFraming'] ?? '').toString(),
       lightingAndColor: (an['lightingAndColor'] ?? '').toString(),
       skinAndDetail: (an['skinAndDetail'] ?? '').toString(),
@@ -351,139 +404,239 @@ class PortraitAiService {
     );
   }
 
-  /// 当视觉模型偷懒只返回 1~3 套方案时，基于第 1 套最佳诊断参数进行专业光学衍生，
-  /// 严格保障界面始终呈现 4 套有清晰区分度且真实可用的精修方案。
+  /// 严格保障界面始终呈现 4 档纯人像精修梯度方案（AI 最佳专属 / 原生轻修 0 液化 / 日常精致 / 商业上镜），
+  /// 全程绝不写入 `tone`，且所有塑形参数严格非负。
   static List<PortraitAiPlan> ensureFourDistinctPlans(
     List<PortraitAiPlan> raw, {
     required bool hasPortrait,
   }) {
-    final out = List<PortraitAiPlan>.from(raw);
-    if (out.length >= 4) return out.sublist(0, 4);
-    final base = out.first.params;
+    final cleaned = <PortraitAiPlan>[
+      for (final p in raw)
+        PortraitAiPlan(
+          id: p.id,
+          name: p.name,
+          tagline: p.tagline,
+          reason: p.reason,
+          isBest: p.isBest,
+          params: Map<String, dynamic>.from(p.params)..remove('tone'),
+        ),
+    ];
+    if (cleaned.length >= 4) return cleaned.sublist(0, 4);
+    final base = cleaned.first.params;
 
     Map<String, dynamic> cloneSec(String key) {
       final v = base[key];
       return v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
     }
 
-    double addVal(Map<String, dynamic> m, String key, double def, double delta, double lo, double hi) {
+    double scaleVal(Map<String, dynamic> m, String key, double def, double mul, double add, double lo, double hi) {
       final cur = (m[key] is num) ? (m[key] as num).toDouble() : def;
-      return (cur + delta).clamp(lo, hi);
+      return (cur * mul + add).clamp(lo, hi);
     }
 
-    Map<String, dynamic> derive({
-      double evDelta = 0,
-      double contrastDelta = 0,
-      double warmthDelta = 0,
-      double satDelta = 0,
-      double shadowDelta = 0,
-      double highlightDelta = 0,
-      double smoothDelta = 0,
-      double dbDelta = 0,
-      double relightEvDelta = 0,
-      double backdropDelta = 0,
-      double symDelta = 0,
+    Map<String, dynamic> buildTier({
+      required double skinMul,
+      required double skinAdd,
+      required double texMin,
+      required double eyeMul,
+      required double eyeAdd,
+      required double mouthMul,
+      required double dbVal,
+      required double relightEv,
+      required double backdropAmt,
+      required bool zeroShape,
+      required double shapeMul,
+      required double slimFloor,
+      required double jawFloor,
+      required double eyeFloor,
+      required double symFloor,
+      required double smileFloor,
     }) {
-      final tone = cloneSec('tone');
-      tone['exposureEv'] = addVal(tone, 'exposureEv', 0.0, evDelta, -0.9, 0.9);
-      tone['contrast'] = addVal(tone, 'contrast', 0.0, contrastDelta, -0.35, 0.40);
-      tone['warmth'] = addVal(tone, 'warmth', 0.0, warmthDelta, -0.38, 0.38);
-      tone['saturation'] = addVal(tone, 'saturation', 1.0, satDelta, 0.72, 1.32);
-      tone['shadows'] = addVal(tone, 'shadows', 0.0, shadowDelta, -0.40, 0.45);
-      tone['highlights'] = addVal(tone, 'highlights', 0.0, highlightDelta, -0.45, 0.40);
-      if (!hasPortrait) return {'tone': tone};
+      if (!hasPortrait) return const <String, dynamic>{};
+      final sk = cloneSec('skin');
+      sk['smooth'] = scaleVal(sk, 'smooth', 0.24, skinMul, skinAdd, 0.0, 0.65);
+      sk['evenTone'] = scaleVal(sk, 'evenTone', 0.18, skinMul, skinAdd * 0.7, 0.0, 0.60);
+      sk['blemish'] = scaleVal(sk, 'blemish', 0.26, skinMul, skinAdd * 0.8, 0.0, 0.72);
+      sk['oilControl'] = scaleVal(sk, 'oilControl', 0.18, skinMul, skinAdd * 0.5, 0.0, 0.70);
+      sk['texturePreserve'] = scaleVal(sk, 'texturePreserve', 0.80, 1.0, 0.0, texMin, 0.95);
+      sk['protectMoles'] = true;
 
-      final skin = cloneSec('skin');
-      skin['smooth'] = addVal(skin, 'smooth', 0.22, smoothDelta, 0.0, 0.65);
-      skin['texturePreserve'] = addVal(skin, 'texturePreserve', 0.78, -smoothDelta * 0.25, 0.55, 0.95);
-      final eyes = cloneSec('eyes');
-      final mouth = cloneSec('mouth');
-      final db = cloneSec('dodgeBurn');
-      db['amount'] = addVal(db, 'amount', 0.10, dbDelta, -0.25, 0.42);
-      final relight = cloneSec('relight');
-      relight['exposureEv'] = addVal(relight, 'exposureEv', 0.12, relightEvDelta, -0.4, 0.75);
-      final backdrop = cloneSec('backdrop');
-      backdrop['amount'] = addVal(backdrop, 'amount', 0.12, backdropDelta, 0.0, 0.60);
-      final shape = cloneSec('shape');
-      if (symDelta > 0) {
-        shape['faceSymmetry'] = addVal(shape, 'faceSymmetry', 0.0, symDelta, 0.0, 40.0);
+      final ey = cloneSec('eyes');
+      ey['amount'] = scaleVal(ey, 'amount', 0.16, eyeMul, eyeAdd * 0.5, 0.0, 0.60);
+      ey['darkCircle'] = scaleVal(ey, 'darkCircle', 0.28, eyeMul, eyeAdd, 0.0, 0.70);
+      ey['eyeBag'] = scaleVal(ey, 'eyeBag', 0.18, eyeMul, eyeAdd * 0.8, 0.0, 0.62);
+      ey['eyeWhite'] = scaleVal(ey, 'eyeWhite', 0.12, eyeMul, eyeAdd * 0.4, 0.0, 0.45);
+      ey['redness'] = scaleVal(ey, 'redness', 0.12, eyeMul, eyeAdd * 0.4, 0.0, 0.55);
+
+      final mo = cloneSec('mouth');
+      mo['amount'] = scaleVal(mo, 'amount', 0.10, mouthMul, 0.0, 0.0, 0.50);
+      mo['teethWhiten'] = scaleVal(mo, 'teethWhiten', 0.14, mouthMul, 0.0, 0.0, 0.55);
+      mo['lipColor'] = scaleVal(mo, 'lipColor', 0.10, mouthMul, 0.0, 0.0, 0.38);
+      mo['lipSaturation'] = scaleVal(mo, 'lipSaturation', 0.08, mouthMul, 0.0, 0.0, 0.28);
+
+      final db = <String, dynamic>{
+        'amount': dbVal,
+        'dodge': (dbVal * 0.75).clamp(0.0, 0.35),
+        'burn': (dbVal * 0.75).clamp(0.0, 0.35),
+      };
+      final rl = <String, dynamic>{
+        'exposureEv': relightEv,
+        'warmth': 0.0,
+        'offsetX': 0.0,
+        'offsetY': -0.05,
+        'radius': 1.15,
+        'feather': 0.78,
+      };
+      final bd = <String, dynamic>{
+        'amount': backdropAmt,
+        'brightness': 0.0,
+        'uniformity': backdropAmt,
+        'spotSuppress': (backdropAmt * 0.8).clamp(0.0, 0.45),
+      };
+
+      final sh = <String, dynamic>{};
+      if (!zeroShape) {
+        final baseSh = cloneSec('shape');
+        double shPos(String key, double floorVal, double maxVal) {
+          final v = (baseSh[key] is num) ? (baseSh[key] as num).toDouble() : 0.0;
+          final scaled = v > 0 ? v * shapeMul : 0.0;
+          return (scaled > floorVal ? scaled : floorVal).clamp(0.0, maxVal);
+        }
+        sh['slimFace'] = shPos('slimFace', slimFloor, 30.0);
+        sh['jawline'] = shPos('jawline', jawFloor, 26.0);
+        sh['faceSymmetry'] = shPos('faceSymmetry', symFloor, 30.0);
+        sh['eyeEnlarge'] = shPos('eyeEnlarge', eyeFloor, 20.0);
+        sh['eyeHeight'] = shPos('eyeHeight', eyeFloor * 0.5, 14.0);
+        sh['noseSlim'] = shPos('noseSlim', slimFloor * 0.45, 16.0);
+        sh['mouthSmile'] = shPos('mouthSmile', smileFloor, 15.0);
       }
+
       return {
-        'tone': tone,
-        'skin': skin,
-        'eyes': eyes,
-        'mouth': mouth,
+        'skin': sk,
+        'eyes': ey,
+        'mouth': mo,
         'dodgeBurn': db,
-        'relight': relight,
-        'backdrop': backdrop,
+        'relight': rl,
+        'backdrop': bd,
         'hair': cloneSec('hair'),
         'clothes': cloneSec('clothes'),
-        'shape': shape,
+        'shape': sh,
       };
     }
 
     final fallbacks = hasPortrait
         ? <PortraitAiPlan>[
             PortraitAiPlan(
-              id: 'derived_airy',
-              name: '清透空气感',
-              tagline: '微提亮·淡冷调·保留通透肤质',
-              reason: '柔和提亮暗部与面部补光，微降温去黄气，适合日常清爽人像。',
+              id: 'natural_light',
+              name: '原生轻修',
+              tagline: '保留真实肌理 · 0 液化 · 不动色调',
+              reason: '仅轻柔淡化瑕疵、油光与黑眼圈，完全不动骨骼脸型与整体色调。',
               isBest: false,
-              params: derive(evDelta: 0.22, contrastDelta: -0.10, warmthDelta: -0.12, satDelta: -0.06, shadowDelta: 0.20, relightEvDelta: 0.18),
+              params: buildTier(
+                skinMul: 0.55,
+                skinAdd: 0.02,
+                texMin: 0.86,
+                eyeMul: 0.65,
+                eyeAdd: 0.02,
+                mouthMul: 0.5,
+                dbVal: 0.0,
+                relightEv: 0.06,
+                backdropAmt: 0.0,
+                zeroShape: true,
+                shapeMul: 0.0,
+                slimFloor: 0,
+                jawFloor: 0,
+                eyeFloor: 0,
+                symFloor: 0,
+                smileFloor: 0,
+              ),
             ),
             PortraitAiPlan(
-              id: 'derived_editorial',
-              name: '杂志高级精修',
-              tagline: '立体光影·净肤去杂·轮廓微整',
-              reason: '强化中性灰立体塑形与背景净化，兼顾皮肤细腻与商业通透感。',
+              id: 'daily_refined',
+              name: '日常精致',
+              tagline: '匀肤明眸 · 自然微瘦脸大眼',
+              reason: '清爽均匀肤色并减轻黑眼圈眼袋，叠加轻微面补光与克制自然的脸型微调。',
               isBest: false,
-              params: derive(evDelta: 0.08, contrastDelta: 0.14, satDelta: -0.04, smoothDelta: 0.14, dbDelta: 0.16, backdropDelta: 0.22, symDelta: 15),
+              params: buildTier(
+                skinMul: 1.0,
+                skinAdd: 0.08,
+                texMin: 0.76,
+                eyeMul: 1.05,
+                eyeAdd: 0.08,
+                mouthMul: 1.0,
+                dbVal: 0.14,
+                relightEv: 0.15,
+                backdropAmt: 0.14,
+                zeroShape: false,
+                shapeMul: 1.0,
+                slimFloor: 12,
+                jawFloor: 10,
+                eyeFloor: 8,
+                symFloor: 12,
+                smileFloor: 5,
+              ),
             ),
             PortraitAiPlan(
-              id: 'derived_warm_film',
-              name: '温润电影感',
-              tagline: '暖调氛围·柔和高光·克制耐看',
-              reason: '轻压高光并注入微暖胶片色调，突出居家/环境人文故事氛围。',
+              id: 'commercial_glam',
+              name: '商业上镜',
+              tagline: '高净度精修 · 立体光影 · 上镜轮廓',
+              reason: '更细腻净肤与立体中性灰修容，辅以清晰但自然的瘦脸、下颌紧致与明眸提神。',
               isBest: false,
-              params: derive(evDelta: -0.05, contrastDelta: 0.08, warmthDelta: 0.16, satDelta: 0.06, highlightDelta: -0.22, shadowDelta: 0.10),
+              params: buildTier(
+                skinMul: 1.30,
+                skinAdd: 0.16,
+                texMin: 0.66,
+                eyeMul: 1.30,
+                eyeAdd: 0.15,
+                mouthMul: 1.25,
+                dbVal: 0.26,
+                relightEv: 0.24,
+                backdropAmt: 0.26,
+                zeroShape: false,
+                shapeMul: 1.45,
+                slimFloor: 20,
+                jawFloor: 16,
+                eyeFloor: 14,
+                symFloor: 20,
+                smileFloor: 10,
+              ),
             ),
           ]
         : <PortraitAiPlan>[
-            PortraitAiPlan(
-              id: 'derived_bright',
-              name: '通透明亮',
-              tagline: '提亮暗部·清爽层次',
-              reason: '拉开暗部细节并增强整体通透感。',
+            const PortraitAiPlan(
+              id: 'no_portrait_1',
+              name: '保持原图',
+              tagline: '未检出明确人物 · 不改色调',
+              reason: '当前画面无明确人像主体，人像暗房保持原图不动。',
               isBest: false,
-              params: derive(evDelta: 0.25, shadowDelta: 0.22, highlightDelta: -0.12),
+              params: {},
             ),
-            PortraitAiPlan(
-              id: 'derived_contrast',
-              name: '高级电影反差',
-              tagline: '深沉影调·克制饱和',
-              reason: '强化明暗反差与冷峻色调。',
+            const PortraitAiPlan(
+              id: 'no_portrait_2',
+              name: '静物原片',
+              tagline: '建议前往色彩管理页调色',
+              reason: '非人像题材请切换至「色彩管理」使用专业 LR 预设与调色工具。',
               isBest: false,
-              params: derive(contrastDelta: 0.20, warmthDelta: -0.10, satDelta: -0.08),
+              params: {},
             ),
-            PortraitAiPlan(
-              id: 'derived_warm',
-              name: '暖阳胶片',
-              tagline: '温暖柔和·怀旧氛围',
-              reason: '增添温润暖调与柔和过渡。',
+            const PortraitAiPlan(
+              id: 'no_portrait_3',
+              name: '零介入保护',
+              tagline: '避免误触发皮肤磨皮与液化',
+              reason: '保护风景/静物纹理清晰度不被误平滑。',
               isBest: false,
-              params: derive(warmthDelta: 0.18, satDelta: 0.08, highlightDelta: -0.18),
+              params: {},
             ),
           ];
 
-    final existingNames = out.map((e) => e.name).toSet();
+    final existingNames = cleaned.map((e) => e.name).toSet();
     for (final fb in fallbacks) {
-      if (out.length >= 4) break;
+      if (cleaned.length >= 4) break;
       if (!existingNames.contains(fb.name)) {
-        out.add(fb);
+        cleaned.add(fb);
         existingNames.add(fb.name);
       }
     }
-    return out;
+    return cleaned;
   }
 }

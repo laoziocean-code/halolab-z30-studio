@@ -2943,9 +2943,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
               _groupSlider('shape', '外眼角微提 eyeTilt', 'eyeTilt', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '鼻翼收窄 noseSlim', 'noseSlim', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '鼻梁收挺 noseBridge', 'noseBridge', 0.0, min: -100, max: 100, decimals: 0),
-              _groupSlider('shape', '鼻尖长度 noseLength', 'noseLength', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '缩鼻长 noseLength', 'noseLength', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '嘴角微笑 mouthSmile', 'mouthSmile', 0.0, min: -100, max: 100, decimals: 0),
-              _groupSlider('shape', '嘴唇宽度 mouthWidth', 'mouthWidth', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '樱桃小口 mouthWidth', 'mouthWidth', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '嘴唇厚薄 mouthThickness', 'mouthThickness', 0.0, min: -100, max: 100, decimals: 0),
               const Divider(height: 12),
               Text('智能美体瘦身（主体保护防背景变形）',
@@ -3497,7 +3497,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'AI 商业人像总监（全维度诊断 · 4 套方案）',
+                  'AI 商业人像总监（只修人像 · 不动色调 · 4 档）',
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink),
                 ),
               ),
@@ -3512,7 +3512,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             controller: _aiIntentCtrl,
             style: const TextStyle(fontSize: 11.5),
             decoration: const InputDecoration(
-              hintText: '可选风格要求（如：日系清透 / 保留雀斑 / 高级冷调 / 仅轻修）',
+              hintText: '可选精修要求（如：保留雀斑 / 重点去黑眼圈 / 轻度瘦脸大眼 / 0液化）',
               isDense: true,
               contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 7),
               border: OutlineInputBorder(),
@@ -3563,7 +3563,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                   Row(
                     children: [
                       GlassBadge(
-                        label: advice.hasPortrait ? '人像主体已识别' : '非人像 · 仅调光色',
+                        label: advice.hasPortrait ? '人像主体已识别 · 不动色调' : '未检出人像 · 保持原图',
                         color: advice.hasPortrait ? HaloColors.tealBright : HaloColors.warn,
                       ),
                       const SizedBox(width: 6),
@@ -3634,6 +3634,40 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                             Text(plan.tagline, style: TextStyle(fontSize: 10.8, color: HaloColors.tealBright)),
                           if (plan.reason.isNotEmpty)
                             Text(plan.reason, style: TextStyle(fontSize: 10.5, height: 1.35, color: HaloColors.inkMuted)),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 4,
+                            runSpacing: 4,
+                            children: [
+                              for (final badge in plan.parameterBadges(
+                                includeShape: _aiIncludeShape,
+                                hasPortrait: advice.hasPortrait,
+                              ))
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(4),
+                                    color: badge == '不动色调'
+                                        ? HaloColors.tealSoftBg
+                                        : HaloColors.surface,
+                                    border: Border.all(
+                                      color: badge == '不动色调'
+                                          ? HaloColors.teal.withValues(alpha: 0.40)
+                                          : HaloColors.hairline,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    badge,
+                                    style: TextStyle(
+                                      fontSize: 9.8,
+                                      color: badge == '不动色调'
+                                          ? HaloColors.tealBright
+                                          : HaloColors.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
