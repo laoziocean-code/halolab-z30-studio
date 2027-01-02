@@ -58,6 +58,7 @@ void main() {
     expect(find.text('传图归档'), findsOneWidget);
     expect(find.text('暗房筛图'), findsOneWidget);
     expect(find.text('胶片冲印'), findsOneWidget);
+    expect(find.text('人像暗房'), findsOneWidget);
     expect(find.text('固件更新'), findsOneWidget);
     expect(find.text('模拟相机'), findsOneWidget);
     expect(find.text('姿势框'), findsOneWidget);

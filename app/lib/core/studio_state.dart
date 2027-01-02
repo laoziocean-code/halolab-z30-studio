@@ -236,6 +236,24 @@ class StudioState extends ChangeNotifier {
     requestTabJump(8);
   }
 
+  /// Transient photo queue passed from Transfer / Darkroom Culling to Portrait Darkroom (page index 9).
+  List<String> _pendingPortraitDarkroomPaths = const [];
+  List<String> consumePendingPortraitDarkroomPaths() {
+    if (_pendingPortraitDarkroomPaths.isEmpty) return const [];
+    final out = _pendingPortraitDarkroomPaths;
+    _pendingPortraitDarkroomPaths = const [];
+    return out;
+  }
+
+  void sendPhotosToPortraitDarkroom(List<String> paths) {
+    if (!Platform.isWindows) return;
+    final clean = paths.where((p) => p.trim().isNotEmpty).toList();
+    if (clean.isEmpty) return;
+    _pendingPortraitDarkroomPaths = clean;
+    log('已发送 ${clean.length} 张照片至人像暗房');
+    requestTabJump(9);
+  }
+
   /// Transient floating toast banner for mobile feedback.
   String? toastMessage;
   bool toastIsError = false;

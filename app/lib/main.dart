@@ -16,6 +16,7 @@ import 'features/cull_page.dart';
 import 'features/film_develop_page.dart';
 import 'features/firmware_page.dart';
 import 'features/more_page.dart';
+import 'features/portrait_darkroom_page.dart';
 import 'features/pose_studio_page.dart';
 import 'features/shutter_studio_page.dart';
 import 'features/transfer_page.dart';
@@ -178,6 +179,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
     _NavSpec(icon: Icons.photo_library_outlined, activeIcon: Icons.photo_library_rounded, label: '传图归档', group: '工作台', pageIndex: 1),
     _NavSpec(icon: Icons.grid_view_outlined, activeIcon: Icons.grid_view_rounded, label: '暗房筛图', group: '工作台', pageIndex: 2),
     _NavSpec(icon: Icons.filter_vintage_outlined, activeIcon: Icons.filter_vintage_rounded, label: '胶片冲印', group: '工作台', pageIndex: 8),
+    _NavSpec(icon: Icons.face_retouching_natural_outlined, activeIcon: Icons.face_retouching_natural_rounded, label: '人像暗房', group: '工作台', pageIndex: 9),
     _NavSpec(icon: Icons.system_update_alt_rounded, activeIcon: Icons.system_update_alt_rounded, label: '固件更新', group: '工坊', pageIndex: 3),
     _NavSpec(icon: Icons.camera_outlined, activeIcon: Icons.camera_rounded, label: '模拟相机', group: '工坊', pageIndex: 4),
     _NavSpec(icon: Icons.accessibility_new_rounded, activeIcon: Icons.accessibility_new_rounded, label: '姿势框', group: '工坊', pageIndex: 5),
@@ -189,9 +191,16 @@ class _StudioShellPageState extends State<_StudioShellPage>
   static const double _itemGap = 3.0;
   static const double _groupHeaderH = 26.0;
 
+  static int get _workshopStartIndex {
+    final idx = _navItems.indexWhere((e) => e.group == '工坊');
+    return idx < 0 ? _navItems.length : idx;
+  }
+
   double _slotTop(int index) {
     const step = _itemH + _itemGap;
-    return index < 4 ? index * step : _groupHeaderH + index * step + 10.0;
+    return index < _workshopStartIndex
+        ? index * step
+        : _groupHeaderH + index * step + 10.0;
   }
 
   int _navPosForPage(int pageIndex) {
@@ -529,6 +538,12 @@ class _StudioShellPageState extends State<_StudioShellPage>
             onOpenControlsWorkshop: () => _openControlsWorkshop(context, s),
           ),
           FilmDevelopPage(state: s),
+          if (Platform.isWindows)
+            PortraitDarkroomPage(state: s)
+          else
+            const Scaffold(
+              body: Center(child: Text('人像暗房仅在 Windows 桌面端可用')),
+            ),
         ];
 
         if (isMobileIosLayout(context)) {
@@ -666,7 +681,7 @@ class _StudioShellPageState extends State<_StudioShellPage>
                                       ),
                                     ),
                                   Positioned(
-                                    top: _slotTop(3) + _itemH + 14,
+                                    top: _slotTop(_workshopStartIndex - 1) + _itemH + 14,
                                     left: 10,
                                     child: Text(
                                       '工坊',

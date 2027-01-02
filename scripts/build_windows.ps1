@@ -8,12 +8,17 @@ if (Test-Path 'D:\devtools\cargo\bin') {
   $env:CARGO_HOME = 'D:\devtools\cargo'
   $env:Path = 'D:\devtools\cargo\bin;' + $env:Path
 }
+# Hard rule: never emit Cargo build artifacts into the C: worktree.
+$env:CARGO_TARGET_DIR = 'D:\devtools\target_portrait'
+New-Item -ItemType Directory -Force -Path $env:CARGO_TARGET_DIR | Out-Null
+if (-not $env:PUB_CACHE -and (Test-Path 'D:\devtools')) { $env:PUB_CACHE = 'D:\devtools\pub_cache' }
 
 Write-Host '=== [1/5] Rust core tests & release DLL ==='
 cargo test --manifest-path "$Root\rust\Cargo.toml" --all-targets
 if ($LASTEXITCODE -ne 0) { throw "cargo test failed with exit code $LASTEXITCODE" }
 cargo build --manifest-path "$Root\rust\Cargo.toml" -p z30_core_api --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+$RustTargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$Root\rust\target" }
 
 Write-Host '=== [2/5] MIT ONNX eye-state bridge DLL ==='
 $OrtLibDir = 'D:\devtools\ort\onnxruntime-win-x64-1.32.0\lib'
@@ -40,12 +45,41 @@ flutter build windows --release
 Pop-Location
 if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed with exit code $LASTEXITCODE" }
 
+Write-Host '=== [4.5/5] Portrait Darkroom Engine (standalone Rust workspace) ==='
+$PortraitManifest = "$Root\engines\portrait\Cargo.toml"
+$PortraitExe = 'D:\devtools\target_portrait\release\halolab-portrait-engine.exe'
+if (Test-Path $PortraitManifest) {
+  $env:CARGO_TARGET_DIR = 'D:\devtools\target_portrait'
+  cargo build --offline --manifest-path $PortraitManifest --release
+  $portraitExit = $LASTEXITCODE
+  if ($portraitExit -ne 0) { throw "portrait engine cargo build failed with exit code $portraitExit" }
+  if (-not (Test-Path $PortraitExe)) { throw "portrait engine executable missing: $PortraitExe" }
+}
+
 Write-Host '=== [5/5] Assemble portable dist bundle ==='
 $OutDir = "$Root\dist\HaloLabZ30Studio"
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
-New-Item -ItemType Directory -Force -Path "$OutDir\fixtures","$OutDir\manifests","$OutDir\models" | Out-Null
+New-Item -ItemType Directory -Force -Path "$OutDir\fixtures","$OutDir\manifests","$OutDir\models","$OutDir\engines\portrait","$OutDir\engines\portrait\runtime" | Out-Null
 Copy-Item "$BuildRoot\app\build\windows\x64\runner\Release\*" $OutDir -Recurse -Force
-Copy-Item "$Root\rust\target\release\z30_core_api.dll" $OutDir -Force
+Copy-Item "$RustTargetDir\release\z30_core_api.dll" $OutDir -Force
+if ($PortraitExe -and (Test-Path $PortraitExe)) {
+  Copy-Item $PortraitExe "$OutDir\engines\portrait\halolab-portrait-engine.exe" -Force
+}
+# Portrait ORT 1.24.4 + DirectML 1.15.4 runtime (isolated from host ORT 1.32.0).
+$PortraitRuntimeDir = "$OutDir\engines\portrait\runtime"
+$PortraitDmlDll = 'E:\HaloLabModels\runtime\directml\1.15.4\bin\x64-win\DirectML.dll'
+$PortraitOrtNative = 'E:\HaloLabModels\runtime\ort_dml\1.24.4\runtimes\win-x64\native'
+foreach ($dllPair in @(
+  @($PortraitDmlDll, 'DirectML.dll'),
+  @("$PortraitOrtNative\onnxruntime.dll", 'onnxruntime.dll'),
+  @("$PortraitOrtNative\onnxruntime_providers_shared.dll", 'onnxruntime_providers_shared.dll')
+)) {
+  if (Test-Path $dllPair[0]) {
+    Copy-Item $dllPair[0] (Join-Path $PortraitRuntimeDir $dllPair[1]) -Force
+  } else {
+    Write-Warning "Portrait runtime DLL missing (skipped): $($dllPair[0])"
+  }
+}
 if (Test-Path "$Root\native\build\z30_onnx_eye.dll") {
   Copy-Item "$Root\native\build\z30_onnx_eye.dll" $OutDir -Force
 }

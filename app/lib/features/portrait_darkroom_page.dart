@@ -1,0 +1,2790 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../core/portrait_engine_client.dart';
+import '../core/studio_state.dart';
+import '../core/theme.dart';
+import '../widgets/liquid_glass.dart';
+import 'portrait/portrait_history.dart';
+import 'portrait/portrait_models.dart';
+import 'portrait/portrait_sidecar_store.dart';
+import 'portrait/portrait_workflow.dart';
+
+/// 桌面端人像暗房工作台（对接协议 V1.0，默认 real 进程级 backend）。
+class PortraitDarkroomPage extends StatefulWidget {
+  const PortraitDarkroomPage({
+    super.key,
+    required this.state,
+    this.client,
+    this.sidecarStore,
+    this.exportPathPicker,
+  });
+
+  final StudioState state;
+  final PortraitEngineClient? client;
+  final PortraitSidecarStore? sidecarStore;
+  final Future<String?> Function(String defaultPath, String extension)?
+      exportPathPicker;
+
+  @override
+  State<PortraitDarkroomPage> createState() => _PortraitDarkroomPageState();
+}
+
+class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
+  late final PortraitEngineClient _client =
+      widget.client ?? PortraitEngineClient();
+  late final PortraitSidecarStore _store =
+      widget.sidecarStore ?? PortraitSidecarStore();
+  PortraitHistory _history = PortraitHistory();
+  final PortraitPresetStore _presetStore = PortraitPresetStore();
+  final FocusNode _focusNode = FocusNode();
+
+  final List<String> _photos = [];
+  int _selectedIdx = 0;
+
+  PortraitEditState _edit = const PortraitEditState();
+  PortraitCapabilities? _caps;
+  PortraitInitResult? _init;
+  List<PortraitFaceBox> _faces = const [];
+  ui.Image? _previewImage;
+  ui.Image? _originalImage;
+  ui.Image? _beforeCropImage;
+  Map<String, dynamic> _beforeCropRegion = const {};
+  int _previewW = 0;
+  int _previewH = 0;
+
+  String _viewMode = 'effect'; // original | mask | effect
+  bool _holdBefore = false;
+  bool _zoom100 = false;
+  final Map<String, dynamic> _region = const {
+    'x': 0.25,
+    'y': 0.25,
+    'w': 0.5,
+    'h': 0.5
+  };
+  bool _engineReady = false;
+  bool _initializing = false;
+  bool _rendering = false;
+  bool _exporting = false;
+  bool _crashed = false;
+  bool _diagnosticsExpanded = false;
+
+  String _modelsStatus = '未核验';
+  String _statusText = '引擎待机（打开照片时懒启动）';
+  String? _degradedBanner;
+  String? _exportError;
+  double? _jobProgress;
+  String? _activeExportJobId;
+  int _revisionSeq = 1;
+  String? _activeSessionId;
+  String? _sourceSha256;
+  int _sessionEpoch = 0;
+  int _previewGeneration = 0;
+  Timer? _previewDebounce;
+  String? _lastExportPath;
+  final Map<String, PortraitHistory> _histories = <String, PortraitHistory>{};
+  final Map<String, PortraitEditState> _editCache = <String, PortraitEditState>{};
+  final Set<String> _checkedPhotos = <String>{};
+  List<PortraitPreset> _customPresets = const [];
+  Map<String, dynamic>? _clipboardParams;
+  bool _copyIncludeFace = true;
+  bool _relightDragMode = false;
+  String _repairTool = 'remove'; // remove | patch
+  bool _repairBrushMode = false;
+  double _repairBrushRadius = 0.025;
+  double _patchDx = 60;
+  double _patchDy = 0;
+  bool _repairRunning = false;
+  List<PortraitMaskStroke> _repairDraft = const [];
+  final List<PortraitStrokePoint> _activeStrokePts = [];
+  String _repairStatus = '';
+  bool _batchRunning = false;
+  double _batchProgress = 0.0;
+  String _batchStatus = '';
+  PortraitBatchQueue? _batchQueue;
+
+  bool get _isMock => _init?.isMock ?? _caps?.isMock ?? false;
+
+  String get _deviceLabel {
+    final dev =
+        (_init?.activeDevice ?? _caps?.activeDevice ?? _client.activeDevice)
+            .toLowerCase();
+    return dev.contains('directml') || dev == 'gpu' || dev == 'cuda'
+        ? 'DirectML'
+        : 'CPU';
+  }
+
+  String? get _currentPhoto => _photos.isEmpty
+      ? null
+      : _photos[_selectedIdx.clamp(0, _photos.length - 1)];
+
+  bool get _effectiveBefore => _viewMode == 'original' || _holdBefore;
+
+  Map<String, dynamic> get _activeRegion =>
+      _zoom100 ? _region : const {'x': 0.0, 'y': 0.0, 'w': 1.0, 'h': 1.0};
+
+  @override
+  void initState() {
+    super.initState();
+    _client.onLog = widget.state.log;
+    _client.onEvent = _handleEngineEvent;
+    _client.onDegraded = (msg, code) {
+      if (!mounted) return;
+      setState(() {
+        _degradedBanner = '$msg ($code)';
+        _statusText = '已降级至 CPU 模式';
+      });
+    };
+    _client.onCrash = (code, tail) {
+      if (!mounted) return;
+      setState(() {
+        _crashed = true;
+        _engineReady = false;
+        _rendering = false;
+        _exporting = false;
+        _jobProgress = null;
+        _statusText = '引擎异常退出 (code $code)，点击「重启引擎」自动恢复当前修图状态';
+      });
+    };
+    unawaited(_loadCustomPresets());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _consumeIncomingPhotos();
+    });
+  }
+
+  @override
+  void dispose() {
+    _sessionEpoch++;
+    _previewDebounce?.cancel();
+    _focusNode.dispose();
+    _previewImage?.dispose();
+    _originalImage?.dispose();
+    _beforeCropImage?.dispose();
+    if (widget.client == null && Platform.isWindows) {
+      unawaited(_client.shutdown());
+    }
+    super.dispose();
+  }
+
+  void _consumeIncomingPhotos() {
+    if (!Platform.isWindows) return;
+    final incoming = widget.state.consumePendingPortraitDarkroomPaths();
+    if (incoming.isEmpty) return;
+    unawaited(_addPhotos(incoming));
+  }
+
+  void _handleEngineEvent(PortraitEngineEvent ev) {
+    if (!mounted) return;
+    final exportJob = _activeExportJobId;
+    if (exportJob != null && ev.jobId != exportJob) {
+      // 导出期间只接收当前导出 jobId 的事件，避免预览进度污染导出进度条。
+      if (ev.event == 'progress' || ev.event == 'jobFinished') return;
+    }
+    if (ev.event == 'progress') {
+      final frac = (ev.data['fraction'] as num?)?.toDouble();
+      final msg = ev.data['message'] as String?;
+      setState(() {
+        if (exportJob == null || ev.jobId == exportJob) _jobProgress = frac;
+        if (msg != null &&
+            msg.isNotEmpty &&
+            (exportJob == null || ev.jobId == exportJob)) {
+          _statusText = msg;
+        }
+      });
+    } else if (ev.event == 'jobFinished') {
+      if (exportJob == null || ev.jobId == exportJob) {
+        setState(() => _jobProgress = null);
+      }
+    }
+  }
+
+  Future<bool> _ensureEngineInitialized({String? mockFault}) async {
+    if (!Platform.isWindows) {
+      if (mounted) {
+        setState(() => _statusText = '人像暗房引擎仅在 Windows 桌面端受支持');
+      }
+      return false;
+    }
+    if (_engineReady && !_crashed && mockFault == null) return true;
+    if (_initializing) return false;
+    setState(() {
+      _initializing = true;
+      _statusText = '正在启动人像暗房引擎…';
+    });
+    try {
+      final init = await _client.initialize(
+        modelsDir: kDefaultPortraitModelsDir,
+        cacheDir: _store.cacheDir.path,
+        preferredDevice: 'auto',
+        engineMode: 'real',
+        mockFault: mockFault,
+      );
+      final caps = await _client.getCapabilities();
+      String modelStatus;
+      try {
+        final verify =
+            await _client.verifyModels(modelsDir: kDefaultPortraitModelsDir);
+        final models = (verify['models'] as List? ?? const []).length;
+        final verified = (verify['verifiedCount'] as num?)?.toInt() ?? models;
+        final total = models > 0 ? models : verified;
+        modelStatus = '$verified/$total 通过';
+      } on PortraitEngineException catch (e) {
+        modelStatus = '失败 ${e.code}';
+      } catch (e) {
+        modelStatus = '失败 INTERNAL_ERROR';
+      }
+      if (!mounted) return false;
+      setState(() {
+        _engineReady = true;
+        _crashed = false;
+        _init = init;
+        _caps = caps;
+        _modelsStatus = modelStatus;
+        if (init.degraded) {
+          _degradedBanner =
+              '引擎已自动降级为 ${init.activeDevice} (${init.fallbackCode ?? 'GPU_OOM_FALLBACK'})';
+        }
+        _statusText =
+            '引擎就绪 · ${init.isMock ? 'MOCK' : 'REAL'} · ${init.activeDevice}';
+      });
+      return true;
+    } on PortraitEngineException catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _engineReady = false;
+        _statusText = '启动失败：${e.code} ${e.message}';
+      });
+      return false;
+    } catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _engineReady = false;
+        _statusText = '启动失败：INTERNAL_ERROR $e';
+      });
+      return false;
+    } finally {
+      if (mounted) setState(() => _initializing = false);
+    }
+  }
+
+  Future<void> _restartAndRecover() async {
+    if (!Platform.isWindows) return;
+    final epoch = ++_sessionEpoch;
+    setState(() {
+      _crashed = false;
+      _degradedBanner = null;
+      _engineReady = false;
+      _activeSessionId = null;
+    });
+    await _client.shutdown();
+    if (!mounted || epoch != _sessionEpoch) return;
+    final ok = await _ensureEngineInitialized();
+    if (ok && mounted && epoch == _sessionEpoch && _currentPhoto != null) {
+      await _openPhotoSession(_currentPhoto!);
+    }
+  }
+
+  Future<void> _pickPhotos() async {
+    if (!Platform.isWindows) return;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const [
+        'jpg',
+        'jpeg',
+        'png',
+        'bmp',
+        'tif',
+        'tiff',
+        'nef'
+      ],
+      allowMultiple: true,
+    );
+    if (result == null) return;
+    final paths = result.paths.whereType<String>().toList();
+    if (paths.isNotEmpty) await _addPhotos(paths);
+  }
+
+  Future<void> _addPhotos(List<String> paths) async {
+    if (!Platform.isWindows) return;
+    final added = <String>[];
+    for (final p in paths) {
+      if (p.trim().isEmpty) continue;
+      if (!_photos.contains(p)) {
+        _photos.add(p);
+        added.add(p);
+      }
+    }
+    if (added.isEmpty && _photos.isNotEmpty) {
+      final idx = _photos.indexOf(paths.first);
+      await _selectPhoto(idx < 0 ? 0 : idx);
+      return;
+    }
+    setState(() {});
+    if (_photos.isNotEmpty) {
+      final targetIdx = _photos.indexOf(added.first);
+      await _selectPhoto(targetIdx < 0 ? 0 : targetIdx);
+    }
+  }
+
+  Future<void> _selectPhoto(int index) async {
+    if (index < 0 || index >= _photos.length) return;
+    final prevPath = _currentPhoto;
+    if (prevPath != null && prevPath != _photos[index]) {
+      _histories[prevPath] = _history;
+      _editCache[prevPath] = _edit;
+    }
+    setState(() => _selectedIdx = index);
+    await _openPhotoSession(_photos[index]);
+  }
+
+  Future<void> _openPhotoSession(String path) async {
+    if (!Platform.isWindows) return;
+    final epoch = ++_sessionEpoch;
+    final prevSessionId = _activeSessionId;
+    _previewDebounce?.cancel();
+    final cached = _editCache[path];
+    final restored = cached ?? await _store.load(path);
+    if (!mounted || epoch != _sessionEpoch) return;
+    final initial = restored ?? const PortraitEditState();
+    if (initial.revision >= _revisionSeq) _revisionSeq = initial.revision;
+    _history = _histories.putIfAbsent(path, () => PortraitHistory(initial: initial));
+    setState(() {
+      _edit = initial;
+      _viewMode = 'effect';
+      _holdBefore = false;
+      _zoom100 = false;
+      _faces = const [];
+      _sourceSha256 = null;
+      _beforeCropImage?.dispose();
+      _beforeCropImage = null;
+      _beforeCropRegion = const {};
+    });
+
+    final ok = await _ensureEngineInitialized();
+    if (!ok || !mounted || epoch != _sessionEpoch) return;
+
+    final sessionId =
+        'sess-${path.hashCode.toUnsigned(32).toRadixString(16)}-${epoch % 100000}';
+    try {
+      final info = await _client.importImage(path);
+      if (!mounted || epoch != _sessionEpoch) return;
+      _sourceSha256 = info.sha256;
+      await _client.createEditSession(
+        sessionId: sessionId,
+        sourcePath: path,
+        initialState:
+            initial.toJson(sourcePath: path, sourceSha256: info.sha256),
+      );
+      // 恢复会话后将 sidecar 中的画笔蒙版以 op:'replace' 重放到引擎。
+      for (final entry in initial.masks.entries) {
+        await _client.updateMask(
+          sessionId: sessionId,
+          target: entry.key,
+          op: 'replace',
+          strokes: [for (final s in entry.value) s.toJson()],
+        );
+      }
+      if (!mounted || epoch != _sessionEpoch) return;
+      _activeSessionId = sessionId;
+      if (prevSessionId != null && prevSessionId != sessionId) {
+        try {
+          await _client.closeSession(sessionId: prevSessionId);
+        } catch (_) {}
+      }
+      await _renderOriginalFrame(sessionId, epoch);
+      if (!mounted || epoch != _sessionEpoch) return;
+      try {
+        final faces = await _client.detectFaces(sessionId: sessionId);
+        if (mounted && epoch == _sessionEpoch) {
+          setState(() {
+            _faces = faces;
+            if (_edit.selectedFaceId != null &&
+                !faces.any((f) => f.faceId == _edit.selectedFaceId)) {
+              _edit = _edit.copyWith(selectedFaceId: null);
+            }
+          });
+        }
+      } catch (_) {
+        if (mounted && epoch == _sessionEpoch)
+          setState(() => _faces = const []);
+      }
+      _requestPreview(immediate: true);
+      if (mounted && epoch == _sessionEpoch) {
+        setState(() {
+          _statusText =
+              '${_fileName(path)} · ${info.width}×${info.height} · ${restored != null ? '已恢复 sidecar 参数' : '新会话'} · 人脸 ${_faces.length}';
+        });
+      }
+    } on PortraitEngineException catch (e) {
+      if (!mounted || epoch != _sessionEpoch) return;
+      setState(() => _statusText = '打开失败：${e.code} ${e.message}');
+    } catch (e) {
+      if (!mounted || epoch != _sessionEpoch) return;
+      setState(() => _statusText = '打开失败：INTERNAL_ERROR $e');
+    }
+  }
+
+  Future<void> _renderOriginalFrame(String sessionId, int epoch) async {
+    final neutral = await _client.applyAdjustment(
+      sessionId: sessionId,
+      revision: _revisionSeq,
+      params: const PortraitEditState().toParamsJson(),
+    );
+    if (!mounted || epoch != _sessionEpoch) return;
+    if (neutral['revision'] is num) {
+      _revisionSeq = (neutral['revision'] as num).toInt();
+    }
+    final raw = await _client.generatePreview(
+      sessionId: sessionId,
+      revision: _revisionSeq,
+      maxEdge: 1280,
+      includeRepairs: false,
+    );
+    final img = await _decodeRgba(raw.rgba, raw.width, raw.height);
+    if (!mounted || epoch != _sessionEpoch) {
+      img.dispose();
+      return;
+    }
+    final old = _originalImage;
+    setState(() => _originalImage = img);
+    old?.dispose();
+    await _updateBeforeCrop();
+  }
+
+  Future<ui.Image> _decodeRgba(Uint8List bytes, int w, int h) {
+    final c = Completer<ui.Image>();
+    ui.decodeImageFromPixels(bytes, w, h, ui.PixelFormat.rgba8888, c.complete);
+    return c.future;
+  }
+
+  Future<void> _updateBeforeCrop() async {
+    final src = _originalImage;
+    if (src == null) return;
+    final r = _activeRegion;
+    final key = '${r['x']},${r['y']},${r['w']},${r['h']}';
+    final oldKey =
+        '${_beforeCropRegion['x']},${_beforeCropRegion['y']},${_beforeCropRegion['w']},${_beforeCropRegion['h']}';
+    if (_beforeCropImage != null && key == oldKey) return;
+
+    final rx = ((r['x'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+    final ry = ((r['y'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+    final rw = ((r['w'] as num?)?.toDouble() ?? 1.0).clamp(0.01, 1.0 - rx);
+    final rh = ((r['h'] as num?)?.toDouble() ?? 1.0).clamp(0.01, 1.0 - ry);
+    final srcRect = Rect.fromLTWH(
+      rx * src.width,
+      ry * src.height,
+      rw * src.width,
+      rh * src.height,
+    );
+    final outW = (rw * src.width).round().clamp(1, 4096);
+    final outH = (rh * src.height).round().clamp(1, 4096);
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawImageRect(
+      src,
+      srcRect,
+      Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+      Paint(),
+    );
+    final img = await recorder.endRecording().toImage(outW, outH);
+    if (!mounted) {
+      img.dispose();
+      return;
+    }
+    final old = _beforeCropImage;
+    setState(() {
+      _beforeCropImage = img;
+      _beforeCropRegion = Map<String, dynamic>.from(r);
+    });
+    old?.dispose();
+  }
+
+  void _commitEdit(
+    PortraitEditState next, {
+    String? coalesceKey,
+    bool immediate = false,
+  }) {
+    final stamped = next.copyWith(revision: ++_revisionSeq);
+    _history.push(stamped, coalesceKey: coalesceKey);
+    setState(() => _edit = stamped);
+    final path = _currentPhoto;
+    if (path != null) {
+      _editCache[path] = stamped;
+      unawaited(_store.save(path, stamped, sourceSha256: _sourceSha256));
+    }
+    _requestPreview(immediate: immediate);
+  }
+
+  void _requestPreview({bool immediate = false, String? mockFault}) {
+    _previewDebounce?.cancel();
+    if (immediate || mockFault != null) {
+      unawaited(_runPreview(mockFault: mockFault));
+      return;
+    }
+    _previewDebounce = Timer(const Duration(milliseconds: 80), () {
+      unawaited(_runPreview());
+    });
+  }
+
+  Future<void> _runPreview({String? mockFault}) async {
+    final sid = _activeSessionId;
+    if (sid == null || !_engineReady || _crashed) return;
+    final epoch = _sessionEpoch;
+    final gen = ++_previewGeneration;
+    final rev = _revisionSeq;
+    final region = _zoom100 ? Map<String, dynamic>.from(_region) : null;
+    final wantMask = _viewMode == 'mask';
+    setState(() => _rendering = true);
+    try {
+      await _client.applyAdjustment(
+        sessionId: sid,
+        revision: rev,
+        params: _edit.toParamsJson(),
+      );
+      int w;
+      int h;
+      Uint8List rgba;
+      bool degraded = false;
+      String? fallbackCode;
+      String device = _client.activeDevice;
+
+      if (_zoom100) {
+        final tile = await _client.renderFullResolution(
+          sessionId: sid,
+          region: region,
+          outputFormat: 'rgbaTile',
+        );
+        w = tile.width;
+        h = tile.height;
+        rgba = tile.rgba ?? Uint8List(0);
+      } else {
+        final frame = await _client.generatePreview(
+          sessionId: sid,
+          revision: rev,
+          maxEdge: 1280,
+          region: region,
+          includeMaskOverlay: wantMask,
+          mockFault: mockFault,
+        );
+        w = frame.width;
+        h = frame.height;
+        rgba = frame.rgba;
+        degraded = frame.degraded;
+        fallbackCode = frame.fallbackCode;
+        device = frame.activeDevice;
+      }
+      if (w <= 0 || h <= 0 || rgba.length < w * h * 4) {
+        throw const PortraitEngineException('预览帧 RGBA8 数据长度不合法');
+      }
+      final img = await _decodeRgba(rgba, w, h);
+      if (!mounted || epoch != _sessionEpoch || gen != _previewGeneration) {
+        img.dispose();
+        return;
+      }
+      final old = _previewImage;
+      setState(() {
+        _previewImage = img;
+        _previewW = w;
+        _previewH = h;
+        _rendering = false;
+        if (degraded) {
+          _degradedBanner =
+              '已触发 ${fallbackCode ?? 'GPU_OOM_FALLBACK'}，切换至 $device 并限制预览分辨率';
+        }
+        _statusText = _zoom100
+            ? '1:1 ROI · $w×$h RGBA8'
+            : '${wantMask ? '掩码叠加' : '预览'} rev $rev · $w×$h · $device';
+      });
+      old?.dispose();
+      await _updateBeforeCrop();
+    } on PortraitEngineException catch (e) {
+      if (e.isSuperseded || e.isCancelled) {
+        if (mounted && epoch == _sessionEpoch && gen == _previewGeneration) {
+          setState(() => _rendering = false);
+        }
+        return;
+      }
+      if (!mounted || epoch != _sessionEpoch || gen != _previewGeneration)
+        return;
+      setState(() {
+        _rendering = false;
+        _statusText = '预览错误：${e.code} ${e.message}';
+      });
+    } catch (e) {
+      if (!mounted || epoch != _sessionEpoch || gen != _previewGeneration)
+        return;
+      setState(() {
+        _rendering = false;
+        _statusText = '预览错误：INTERNAL_ERROR $e';
+      });
+    }
+  }
+
+  void _undo() {
+    final prev = _history.undo();
+    if (prev == null) return;
+    final stamped = prev.copyWith(revision: ++_revisionSeq);
+    setState(() => _edit = stamped);
+    if (_currentPhoto != null) {
+      _editCache[_currentPhoto!] = stamped;
+      unawaited(
+          _store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
+    }
+    _requestPreview(immediate: true);
+  }
+
+  void _redo() {
+    final next = _history.redo();
+    if (next == null) return;
+    final stamped = next.copyWith(revision: ++_revisionSeq);
+    setState(() => _edit = stamped);
+    if (_currentPhoto != null) {
+      _editCache[_currentPhoto!] = stamped;
+      unawaited(
+          _store.save(_currentPhoto!, stamped, sourceSha256: _sourceSha256));
+    }
+    _requestPreview(immediate: true);
+  }
+
+  Future<void> _exportCurrent() async {
+    final src = _currentPhoto;
+    final sid = _activeSessionId;
+    if (src == null || sid == null || _exporting) return;
+
+    var format = 'jpeg';
+    var quality = 95.0;
+    var subsampling = '444';
+    var tiffCompression = 'deflate';
+    var colorSpace = 'srgb';
+    var preserveExif = true;
+    var preserveIcc = true;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('导出参数'),
+          content: SizedBox(
+            width: 380,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('JPEG'),
+                        selected: format == 'jpeg',
+                        onSelected: (_) =>
+                            setDialogState(() => format = 'jpeg'),
+                      ),
+                      ChoiceChip(
+                        label: const Text('16-bit TIFF'),
+                        selected: format == 'tiff16',
+                        onSelected: (_) =>
+                            setDialogState(() => format = 'tiff16'),
+                      ),
+                    ],
+                  ),
+                  if (format == 'jpeg') ...[
+                    Text('质量 ${quality.round()} (1–100)'),
+                    Slider(
+                      value: quality,
+                      min: 1,
+                      max: 100,
+                      divisions: 99,
+                      onChanged: (v) => setDialogState(() => quality = v),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('4:4:4'),
+                          selected: subsampling == '444',
+                          onSelected: (_) =>
+                              setDialogState(() => subsampling = '444'),
+                        ),
+                        ChoiceChip(
+                          label: const Text('4:2:0'),
+                          selected: subsampling == '420',
+                          onSelected: (_) =>
+                              setDialogState(() => subsampling = '420'),
+                        ),
+                      ],
+                    ),
+                  ] else
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('TIFF 无压缩'),
+                          selected: tiffCompression == 'none',
+                          onSelected: (_) =>
+                              setDialogState(() => tiffCompression = 'none'),
+                        ),
+                        ChoiceChip(
+                          label: const Text('TIFF Deflate'),
+                          selected: tiffCompression == 'deflate',
+                          onSelected: (_) =>
+                              setDialogState(() => tiffCompression = 'deflate'),
+                        ),
+                      ],
+                    ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    initialValue: colorSpace,
+                    decoration: const InputDecoration(labelText: '色彩空间'),
+                    items: const [
+                      DropdownMenuItem(value: 'srgb', child: Text('sRGB')),
+                      DropdownMenuItem(value: 'keep', child: Text('保留源色彩空间')),
+                    ],
+                    onChanged: (v) =>
+                        setDialogState(() => colorSpace = v ?? 'srgb'),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('保留 EXIF'),
+                    value: preserveExif,
+                    onChanged: (v) =>
+                        setDialogState(() => preserveExif = v ?? true),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('保留 ICC'),
+                    value: preserveIcc,
+                    onChanged: (v) =>
+                        setDialogState(() => preserveIcc = v ?? true),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('开始导出'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final ext = format == 'tiff16' ? 'tiff' : 'jpg';
+    final defaultOut = _defaultExportPath(src, ext);
+    final String? selected;
+    if (widget.exportPathPicker != null) {
+      selected = await widget.exportPathPicker!(defaultOut, ext);
+    } else {
+      selected = await FilePicker.platform.saveFile(
+        dialogTitle: '导出人像成片（禁止覆盖原图）',
+        fileName: _fileName(defaultOut),
+        allowedExtensions:
+            format == 'tiff16' ? const ['tif', 'tiff'] : const ['jpg', 'jpeg'],
+        type: FileType.custom,
+      );
+    }
+    if (selected == null || selected.trim().isEmpty || !mounted) return;
+
+    var outPath = selected.trim();
+    if (!outPath.toLowerCase().endsWith('.$ext') &&
+        !(format == 'tiff16' && outPath.toLowerCase().endsWith('.tif'))) {
+      outPath = '$outPath.$ext';
+    }
+
+    final jobId = _client.nextJobId('export');
+    setState(() {
+      _exporting = true;
+      _activeExportJobId = jobId;
+      _jobProgress = 0.0;
+      _exportError = null;
+      _statusText = '正在导出…';
+    });
+    try {
+      final res = await _client.exportImage(
+        sessionId: sid,
+        outputPath: outPath,
+        format: format,
+        quality: quality.round().clamp(1, 100),
+        subsampling: subsampling,
+        tiffCompression: tiffCompression,
+        colorSpace: colorSpace,
+        preserveExif: preserveExif,
+        preserveIcc: preserveIcc,
+        jobId: jobId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _lastExportPath = res.outputPath;
+        _statusText =
+            '导出成功：${_fileName(res.outputPath)} (${res.width}×${res.height}, ${res.bitDepth}-bit)';
+      });
+    } on PortraitEngineException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (e.isCancelled) {
+          _statusText = '已取消导出';
+        } else {
+          _exportError = '${e.code}: ${e.message}';
+          _statusText = '导出失败 ${e.code}';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _exportError = 'INTERNAL_ERROR: $e';
+        _statusText = '导出失败 INTERNAL_ERROR';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _exporting = false;
+          _activeExportJobId = null;
+          _jobProgress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _cancelActiveExport() async {
+    final jid = _activeExportJobId;
+    if (jid == null) return;
+    try {
+      await _client.cancelJob(jobId: jid);
+    } catch (_) {}
+  }
+
+  Future<void> _injectCrashForTest() async {
+    try {
+      await _client.getCapabilities(mockFault: 'crash');
+    } catch (_) {}
+  }
+
+  String _fileName(String path) => path.split(RegExp(r'[\\/]')).last;
+
+  String _defaultExportPath(String src, String ext) {
+    final sep = Platform.pathSeparator;
+    final idx = src.lastIndexOf(sep);
+    final dir = idx >= 0 ? src.substring(0, idx) : '.';
+    final name = idx >= 0 ? src.substring(idx + 1) : src;
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    return '$dir${sep}${stem}_portrait.$ext';
+  }
+
+  // ── 参数读写：全局或选中人脸 faceParams[faceId] ───────────────────────
+
+  Map<String, dynamic>? _faceOverride(String faceId, String module) {
+    final entry = _edit.faceParams[faceId]?[module];
+    return entry is Map ? Map<String, dynamic>.from(entry) : null;
+  }
+
+  double _toneValue(String key, double fallback) {
+    final fid = _edit.selectedFaceId;
+    if (fid != null) {
+      final v = _faceOverride(fid, 'tone')?[key];
+      if (v is num) return v.toDouble();
+    }
+    final json = _edit.tone.toJson();
+    return (json[key] as num?)?.toDouble() ?? fallback;
+  }
+
+  Map<String, dynamic> _globalModuleJson(String module) {
+    switch (module) {
+      case 'tone':
+        return _edit.tone.toJson();
+      case 'skin':
+        return _edit.skin.toJson();
+      case 'eyes':
+        return _edit.eyes.toJson();
+      case 'mouth':
+        return _edit.mouth.toJson();
+      case 'backdrop':
+        return _edit.backdrop.toJson();
+      case 'dodgeBurn':
+        return _edit.dodgeBurn.toJson();
+      case 'shape':
+        return _edit.shape.toJson();
+      case 'hair':
+        return _edit.hair.toJson();
+      case 'relight':
+        return _edit.relight.toJson();
+      case 'clothes':
+        return _edit.clothes.toJson();
+      default:
+        return const <String, dynamic>{};
+    }
+  }
+
+  double _moduleValue(String module, String key, double fallback) {
+    final fid = _edit.selectedFaceId;
+    if (fid != null) {
+      final v = _faceOverride(fid, module)?[key];
+      if (v is num) return v.toDouble();
+    }
+    return (_globalModuleJson(module)[key] as num?)?.toDouble() ?? fallback;
+  }
+
+  PortraitEditState _withModuleValue(
+    String module,
+    String key,
+    double value, {
+    String? globalModule,
+  }) {
+    final fid = _edit.selectedFaceId;
+    if (fid != null && fid.isNotEmpty) {
+      final nextFaces = <String, Map<String, dynamic>>{
+        for (final e in _edit.faceParams.entries)
+          e.key: Map<String, dynamic>.from(e.value),
+      };
+      final section = <String, dynamic>{
+        ..._globalModuleJson(module),
+        ...?(_faceOverride(fid, module)),
+      };
+      section[key] = value;
+      nextFaces[fid] = <String, dynamic>{
+        ...?nextFaces[fid],
+        module: section,
+      };
+      return _edit.copyWith(faceParams: nextFaces);
+    }
+
+    final merged = <String, dynamic>{..._globalModuleJson(module), key: value};
+    switch (globalModule ?? module) {
+      case 'tone':
+        return _edit.copyWith(tone: PortraitToneParams.fromJson(merged));
+      case 'skin':
+        return _edit.copyWith(skin: PortraitSkinParams.fromJson(merged));
+      case 'eyes':
+        return _edit.copyWith(eyes: PortraitEyesParams.fromJson(merged));
+      case 'mouth':
+        return _edit.copyWith(mouth: PortraitMouthParams.fromJson(merged));
+      case 'backdrop':
+        return _edit.copyWith(backdrop: PortraitBackdropParams.fromJson(merged));
+      case 'dodgeBurn':
+        return _edit.copyWith(dodgeBurn: PortraitDodgeBurnParams.fromJson(merged));
+      case 'shape':
+        return _edit.copyWith(shape: PortraitShapeParams.fromJson(merged));
+      case 'hair':
+        return _edit.copyWith(hair: PortraitHairParams.fromJson(merged));
+      case 'relight':
+        return _edit.copyWith(relight: PortraitRelightParams.fromJson(merged));
+      case 'clothes':
+        return _edit.copyWith(clothes: PortraitClothesParams.fromJson(merged));
+      default:
+        return _edit;
+    }
+  }
+
+  void _resetModule(String moduleId) {
+    final fid = _edit.selectedFaceId;
+    if (fid != null && fid.isNotEmpty) {
+      final nextFaces = <String, Map<String, dynamic>>{
+        for (final e in _edit.faceParams.entries)
+          e.key: Map<String, dynamic>.from(e.value),
+      };
+      final entry = Map<String, dynamic>.from(nextFaces[fid] ?? {});
+      entry.remove(moduleId);
+      nextFaces[fid] = entry;
+      _commitEdit(_edit.copyWith(faceParams: nextFaces), immediate: true);
+      return;
+    }
+    switch (moduleId) {
+      case 'tone':
+        _commitEdit(_edit.copyWith(tone: const PortraitToneParams()), immediate: true);
+      case 'skin':
+        _commitEdit(_edit.copyWith(skin: const PortraitSkinParams()), immediate: true);
+      case 'eyes':
+        _commitEdit(_edit.copyWith(eyes: const PortraitEyesParams()), immediate: true);
+      case 'mouth':
+        _commitEdit(_edit.copyWith(mouth: const PortraitMouthParams()), immediate: true);
+      case 'backdrop':
+        _commitEdit(_edit.copyWith(backdrop: const PortraitBackdropParams()), immediate: true);
+      case 'dodgeBurn':
+        _commitEdit(_edit.copyWith(dodgeBurn: const PortraitDodgeBurnParams()), immediate: true);
+      case 'shape':
+        _commitEdit(_edit.copyWith(shape: const PortraitShapeParams()), immediate: true);
+      case 'hair':
+        _commitEdit(_edit.copyWith(hair: const PortraitHairParams()), immediate: true);
+      case 'relight':
+        _commitEdit(_edit.copyWith(relight: const PortraitRelightParams()), immediate: true);
+      case 'clothes':
+        _commitEdit(_edit.copyWith(clothes: const PortraitClothesParams()), immediate: true);
+    }
+  }
+
+  Future<void> _loadCustomPresets() async {
+    final list = await _presetStore.loadCustom();
+    if (mounted) setState(() => _customPresets = list);
+  }
+
+  Future<void> _applyPreset(PortraitPreset preset) async {
+    _commitEdit(
+      pastePortraitParams(_edit, preset.params, includeFaceParams: true),
+      immediate: true,
+    );
+    if (mounted) setState(() => _statusText = '已应用预设「${preset.name}」');
+  }
+
+  Future<void> _saveCurrentAsPreset() async {
+    final ctrl = TextEditingController(text: '我的预设 ${_customPresets.length + 1}');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('保存自定义预设'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '预设名称'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    final preset = PortraitPreset(
+      id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
+      name: name,
+      params: copyPortraitParams(_edit, includeFaceParams: false),
+    );
+    final saved = await _presetStore.upsertCustom(preset);
+    if (mounted) {
+      setState(() {
+        _customPresets = saved;
+        _statusText = '已保存预设「$name」';
+      });
+    }
+  }
+
+  Future<void> _deleteCustomPreset(String id) async {
+    final next = await _presetStore.deleteCustom(id);
+    if (mounted) setState(() => _customPresets = next);
+  }
+
+  void _copyCurrentParams() {
+    final clip = copyPortraitParams(_edit, includeFaceParams: _copyIncludeFace);
+    setState(() {
+      _clipboardParams = clip;
+      _statusText = '已复制修图参数（${_copyIncludeFace ? '含' : '不含'}单脸参数）';
+    });
+  }
+
+  Future<PortraitEditState> _stateForPhoto(String path) async {
+    final cached = _editCache[path];
+    if (cached != null) return cached;
+    if (path == _currentPhoto) return _edit;
+    return (await _store.load(path)) ?? const PortraitEditState();
+  }
+
+  Future<void> _pasteParamsTo({bool checkedTargets = false}) async {
+    final clip = _clipboardParams;
+    if (clip == null) {
+      setState(() => _statusText = '剪贴板为空：请先点击「复制参数」');
+      return;
+    }
+    if (!checkedTargets) {
+      _commitEdit(
+        pastePortraitParams(_edit, clip, includeFaceParams: _copyIncludeFace),
+        immediate: true,
+      );
+      return;
+    }
+    final targets = _checkedPhotos.isEmpty
+        ? List<String>.from(_photos)
+        : _photos.where(_checkedPhotos.contains).toList();
+    var count = 0;
+    for (final path in targets) {
+      final base = await _stateForPhoto(path);
+      final next = pastePortraitParams(base, clip,
+              includeFaceParams: _copyIncludeFace)
+          .copyWith(revision: base.revision + 1);
+      _editCache[path] = next;
+      await _store.save(path, next);
+      if (path == _currentPhoto) {
+        final stamped = next.copyWith(revision: ++_revisionSeq);
+        _history.push(stamped);
+        setState(() => _edit = stamped);
+        _requestPreview(immediate: true);
+      }
+      count++;
+    }
+    if (mounted) {
+      setState(() => _statusText = '已批量粘贴参数到 $count 张照片（Relight 自动贴合新脸中心）');
+    }
+  }
+
+  Future<void> _openBatchExportDialog() async {
+    if (_photos.isEmpty || _batchRunning) return;
+    var format = 'jpeg';
+    var quality = 95.0;
+    final firstDir = Directory(_photos.first).parent.path;
+    final dirCtrl = TextEditingController(
+        text: '${firstDir}${Platform.pathSeparator}portrait_batch_out');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('批量导出队列'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('将串行处理 ${_checkedPhotos.isEmpty ? _photos.length : _checkedPhotos.length} 张照片（每张完成即释放会话缓冲）'),
+                const SizedBox(height: 8),
+                Wrap(spacing: 8, children: [
+                  ChoiceChip(label: const Text('JPEG'), selected: format == 'jpeg', onSelected: (_) => setD(() => format = 'jpeg')),
+                  ChoiceChip(label: const Text('16-bit TIFF'), selected: format == 'tiff16', onSelected: (_) => setD(() => format = 'tiff16')),
+                ]),
+                if (format == 'jpeg') ...[
+                  Text('JPEG 质量 ${quality.round()}'),
+                  Slider(value: quality, min: 1, max: 100, onChanged: (v) => setD(() => quality = v)),
+                ],
+                TextField(controller: dirCtrl, decoration: const InputDecoration(labelText: '输出目录（禁止覆盖源文件）')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('开始批量')),
+          ],
+        ),
+      ),
+    );
+    final outDir = dirCtrl.text.trim();
+    dirCtrl.dispose();
+    if (confirmed != true || outDir.isEmpty || !mounted) return;
+    if (!await _ensureEngineInitialized()) return;
+
+    final sources = _checkedPhotos.isEmpty
+        ? List<String>.from(_photos)
+        : _photos.where(_checkedPhotos.contains).toList();
+    final items = [for (final s in sources) PortraitBatchItem(sourcePath: s)];
+    final queue = PortraitBatchQueue();
+    _batchQueue = queue;
+    setState(() {
+      _batchRunning = true;
+      _batchProgress = 0.0;
+      _batchStatus = '批处理队列启动（0/${items.length}）';
+    });
+    await queue.run(
+      items: items,
+      format: format,
+      quality: quality.round(),
+      outputDir: outDir,
+      prepareSession: (src, _) async {
+        final state = await _stateForPhoto(src);
+        final sid = 'batch-${src.hashCode.toUnsigned(32)}-${DateTime.now().microsecondsSinceEpoch}';
+        await _client.createEditSession(
+          sessionId: sid,
+          sourcePath: src,
+          initialState: state.toJson(sourcePath: src),
+        );
+        return sid;
+      },
+      paramsFor: (_) => null,
+      exportOne: (sid, out, fmt, q, jobId) async {
+        await _client.exportImage(
+          sessionId: sid,
+          outputPath: out,
+          format: fmt,
+          quality: q,
+          preserveExif: true,
+          preserveIcc: true,
+          jobId: jobId,
+        );
+      },
+      closeSession: (sid) async {
+        await _client.closeSession(sessionId: sid);
+      },
+      cancelJob: (jobId) async {
+        await _client.cancelJob(jobId: jobId);
+      },
+      onUpdate: (item) {
+        if (!mounted) return;
+        final done = items.where((e) => e.status == PortraitBatchStatus.success || e.status == PortraitBatchStatus.failed || e.status == PortraitBatchStatus.cancelled).length;
+        setState(() {
+          _batchProgress = done / items.length;
+          final okCount = items.where((e) => e.status == PortraitBatchStatus.success).length;
+          final failCount = items.where((e) => e.status == PortraitBatchStatus.failed).length;
+          _batchStatus = '批量 $done/${items.length} · 成功 $okCount · 失败 $failCount · ${_fileName(item.sourcePath)}';
+        });
+      },
+    );
+    if (mounted) {
+      setState(() {
+        _batchRunning = false;
+        _batchProgress = 1.0;
+        final okCount = items.where((e) => e.status == PortraitBatchStatus.success).length;
+        final failCount = items.where((e) => e.status == PortraitBatchStatus.failed).length;
+        _batchStatus = queue.isCancelled ? '批量已取消（成功 $okCount 张）' : '批量完成：成功 $okCount 张，失败 $failCount 张';
+        _statusText = _batchStatus;
+      });
+    }
+  }
+
+  void _dragRelightCenter(DragUpdateDetails d, Size canvasSize, double imageAspect) {
+    final faces = _faces;
+    if (faces.isEmpty) return;
+    final sel = _edit.selectedFaceId;
+    final face = faces.firstWhere((f) => f.faceId == sel, orElse: () => faces.first);
+    double fw;
+    double fh;
+    if (canvasSize.width / canvasSize.height > imageAspect) {
+      fh = canvasSize.height;
+      fw = fh * imageAspect;
+    } else {
+      fw = canvasSize.width;
+      fh = fw / imageAspect;
+    }
+    final r = _activeRegion;
+    final rx = (r['w'] as num?)?.toDouble() ?? 1.0;
+    final ry = (r['h'] as num?)?.toDouble() ?? 1.0;
+    final faceScreenW = (face.w / rx) * fw;
+    final faceScreenH = (face.h / ry) * fh;
+    if (faceScreenW <= 1 || faceScreenH <= 1) return;
+    final nx = _moduleValue('relight', 'offsetX', 0.0) + d.delta.dx / faceScreenW;
+    final ny = _moduleValue('relight', 'offsetY', 0.0) + d.delta.dy / faceScreenH;
+    var next = _withModuleValue('relight', 'offsetX', nx.clamp(-1.5, 1.5));
+    next = _withModuleValueOn(next, 'relight', 'offsetY', ny.clamp(-1.5, 1.5));
+    _commitEdit(next, coalesceKey: 'relight.drag');
+  }
+
+  PortraitEditState _withModuleValueOn(PortraitEditState base, String module, String key, double value) {
+    final fid = base.selectedFaceId;
+    if (fid != null && fid.isNotEmpty) {
+      final nextFaces = <String, Map<String, dynamic>>{
+        for (final e in base.faceParams.entries) e.key: Map<String, dynamic>.from(e.value),
+      };
+      final section = <String, dynamic>{..._globalModuleJson(module), ...?(_faceOverride(fid, module)), key: value};
+      nextFaces[fid] = <String, dynamic>{...?nextFaces[fid], module: section};
+      return base.copyWith(faceParams: nextFaces);
+    }
+    return _withModuleValue(module, key, value);
+  }
+
+  Widget _groupSlider(String module, String label, String key, double fallback,
+      {double min = 0.0, double max = 1.0, int? decimals}) {
+    final v = _moduleValue(module, key, fallback);
+    final d = decimals ?? (min < 0 || max <= 2 && max != 1 ? 2 : 0);
+    final display = d == 0
+        ? '${(v * (max <= 1 && min >= 0 ? 100 : 1)).round()}'
+        : v.toStringAsFixed(d);
+    final scope = _edit.selectedFaceId ?? 'global';
+    return _buildSliderRow(
+      label: label,
+      value: v,
+      min: min,
+      max: max,
+      display: display,
+      onChanged: (nv) => _commitEdit(_withModuleValue(module, key, nv),
+          coalesceKey: '$module.$key.$scope'),
+    );
+  }
+
+  void _selectFace(String? faceId) {
+    if (_edit.selectedFaceId == faceId) return;
+    _commitEdit(_edit.copyWith(selectedFaceId: faceId), immediate: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Platform.isWindows) {
+      return const Center(child: Text('人像暗房仅在 Windows 桌面端可用'));
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _consumeIncomingPhotos();
+    });
+
+    return Focus(
+      focusNode: _focusNode,
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        final ctrl = HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isMetaPressed;
+        if (ctrl && event.logicalKey == LogicalKeyboardKey.keyZ) {
+          if (HardwareKeyboard.instance.isShiftPressed) {
+            _redo();
+          } else {
+            _undo();
+          }
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+        child: Column(
+          children: [
+            HaloPageHeader(
+              eyebrow: 'PORTRAIT DARKROOM · V1.0',
+              title: '人像暗房',
+              subtitle: '独立进程 RPC · REAL/MOCK 明示 · 原子 sidecar · 防覆盖导出',
+              trailing: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  GlassButton(
+                    label: '导入照片',
+                    icon: Icons.add_photo_alternate_outlined,
+                    compact: true,
+                    onPressed: _pickPhotos,
+                  ),
+                  GlassButton(
+                    label: '复制参数',
+                    icon: Icons.copy_rounded,
+                    compact: true,
+                    onPressed: _currentPhoto == null ? null : _copyCurrentParams,
+                  ),
+                  GlassButton(
+                    label: '粘贴参数',
+                    icon: Icons.paste_rounded,
+                    compact: true,
+                    onPressed: _clipboardParams == null ? null : () => _pasteParamsTo(),
+                  ),
+                  GlassButton(
+                    label: _batchRunning ? '批量中…' : '批量导出',
+                    icon: Icons.burst_mode_rounded,
+                    compact: true,
+                    onPressed: (_photos.isEmpty || _batchRunning) ? null : _openBatchExportDialog,
+                  ),
+                  if (_batchRunning)
+                    GlassButton(
+                      label: '取消批量',
+                      compact: true,
+                      danger: true,
+                      onPressed: () => _batchQueue?.cancel(),
+                    ),
+                  GlassButton(
+                    label: '重启引擎',
+                    icon: Icons.restart_alt_rounded,
+                    compact: true,
+                    onPressed: _restartAndRecover,
+                  ),
+                  if (_exporting)
+                    GlassButton(
+                      label: '取消导出',
+                      icon: Icons.stop_rounded,
+                      danger: true,
+                      compact: true,
+                      onPressed: _cancelActiveExport,
+                    )
+                  else
+                    GlassButton(
+                      label: '导出成片',
+                      icon: Icons.file_download_outlined,
+                      primary: true,
+                      compact: true,
+                      onPressed: _currentPhoto == null ? null : _exportCurrent,
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            _buildStatusBar(),
+            if (_degradedBanner != null) ...[
+              const SizedBox(height: 8),
+              _buildBanner(
+                icon: Icons.warning_amber_rounded,
+                color: HaloColors.warn,
+                text: _degradedBanner!,
+                onClose: () => setState(() => _degradedBanner = null),
+              ),
+            ],
+            if (_exportError != null) ...[
+              const SizedBox(height: 8),
+              _buildBanner(
+                icon: Icons.error_outline_rounded,
+                color: HaloColors.danger,
+                text: '导出失败 · $_exportError',
+                onClose: () => setState(() => _exportError = null),
+              ),
+            ],
+            if (_crashed) ...[
+              const SizedBox(height: 8),
+              _buildBanner(
+                icon: Icons.error_outline_rounded,
+                color: HaloColors.danger,
+                text: '引擎意外退出。本地 `.portrait.json` 已保留，点击「重启引擎」恢复。',
+                actionLabel: '立即重启',
+                onAction: _restartAndRecover,
+              ),
+            ],
+            const SizedBox(height: 10),
+            Expanded(
+              child: Row(
+                children: [
+                  SizedBox(width: 196, child: _buildFilmstrip()),
+                  const SizedBox(width: 12),
+                  Expanded(child: _buildCanvasPanel()),
+                  const SizedBox(width: 12),
+                  SizedBox(width: 320, child: _buildControlsPanel()),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatusBar() {
+    final badgeColor = _crashed
+        ? HaloColors.danger
+        : _isMock
+            ? HaloColors.warn
+            : HaloColors.ok;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: HaloColors.surfaceSunken,
+        border: Border.all(color: HaloColors.hairline),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          GlassBadge(
+            label: _engineReady ? (_isMock ? 'MOCK' : 'REAL') : '待机',
+            color: _engineReady ? badgeColor : HaloColors.inkMuted,
+            dot: true,
+          ),
+          GlassBadge(
+            label: _deviceLabel,
+            color: _deviceLabel == 'DirectML'
+                ? HaloColors.tealBright
+                : HaloColors.inkSecondary,
+          ),
+          GlassBadge(
+            label: '模型 $_modelsStatus',
+            color: _modelsStatus.contains('通过')
+                ? HaloColors.ok
+                : HaloColors.inkMuted,
+          ),
+          Text(
+            'modelsDir: $kDefaultPortraitModelsDir',
+            style: TextStyle(
+              fontSize: 11,
+              fontFamily: 'JetBrainsMono',
+              color: HaloColors.inkSecondary,
+            ),
+          ),
+          if (_crashed)
+            Text('引擎已崩溃',
+                style: TextStyle(fontSize: 11, color: HaloColors.danger)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBanner({
+    required IconData icon,
+    required Color color,
+    required String text,
+    String? actionLabel,
+    VoidCallback? onAction,
+    VoidCallback? onClose,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: color.withValues(alpha: 0.12),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(text,
+                style: TextStyle(fontSize: 12, color: HaloColors.ink)),
+          ),
+          if (actionLabel != null && onAction != null)
+            GlassButton(label: actionLabel, compact: true, onPressed: onAction),
+          if (onClose != null)
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.close_rounded,
+                  size: 15, color: HaloColors.inkMuted),
+              onPressed: onClose,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilmstrip() {
+    return LiquidGlassPanel(
+      padding: const EdgeInsets.all(10),
+      interactive: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('胶片条',
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: HaloColors.ink)),
+              const Spacer(),
+              Text('${_photos.length}',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'JetBrainsMono',
+                      color: HaloColors.inkMuted)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: _photos.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.photo_library_outlined,
+                            size: 26, color: HaloColors.inkMuted),
+                        const SizedBox(height: 8),
+                        Text('暂无照片',
+                            style: TextStyle(
+                                fontSize: 12, color: HaloColors.inkMuted)),
+                        const SizedBox(height: 8),
+                        GlassButton(
+                            label: '选择照片',
+                            compact: true,
+                            onPressed: _pickPhotos),
+                      ],
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: _photos.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 6),
+                    itemBuilder: (_, idx) {
+                      final p = _photos[idx];
+                      final selected = idx == _selectedIdx;
+                      return SpringPress(
+                        pressedScale: 0.98,
+                        onTap: () => _selectPhoto(idx),
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            color: selected
+                                ? HaloColors.tealSoftBg
+                                : HaloColors.surfaceSunken,
+                            border: Border.all(
+                                color: selected
+                                    ? HaloColors.teal.withValues(alpha: 0.55)
+                                    : HaloColors.hairline),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(5),
+                                    color: HaloColors.wellDark),
+                                clipBehavior: Clip.antiAlias,
+                                child: File(p).existsSync() &&
+                                        !p.toLowerCase().endsWith('.nef')
+                                    ? Image.file(File(p),
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 120,
+                                        errorBuilder: (_, __, ___) => Icon(
+                                            Icons.image_outlined,
+                                            size: 16,
+                                            color: HaloColors.inkMuted))
+                                    : Icon(Icons.raw_on_rounded,
+                                        size: 16, color: HaloColors.inkMuted),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(_fileName(p),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        color: selected
+                                            ? HaloColors.ink
+                                            : HaloColors.inkSecondary)),
+                              ),
+                               SizedBox(
+                                 width: 26,
+                                 height: 26,
+                                 child: Checkbox(
+                                   key: ValueKey('batch_check_$idx'),
+                                   value: _checkedPhotos.contains(p),
+                                   onChanged: (v) => setState(() {
+                                     if (v == true) {
+                                       _checkedPhotos.add(p);
+                                     } else {
+                                       _checkedPhotos.remove(p);
+                                     }
+                                   }),
+                                 ),
+                               ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCanvasPanel() {
+    final showingBefore = _effectiveBefore;
+    final activeImg = showingBefore
+        ? (_beforeCropImage ?? _originalImage ?? _previewImage)
+        : _previewImage;
+    return LiquidGlassPanel(
+      padding: const EdgeInsets.all(12),
+      interactive: false,
+      child: Column(
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              GlassCapsule(
+                label: '原图',
+                selected: _viewMode == 'original',
+                onTap: () {
+                  setState(() => _viewMode = 'original');
+                  unawaited(_updateBeforeCrop());
+                },
+              ),
+              GlassCapsule(
+                label: '掩码叠加',
+                selected: _viewMode == 'mask',
+                onTap: () {
+                  setState(() => _viewMode = 'mask');
+                  _requestPreview(immediate: true);
+                },
+              ),
+              GlassCapsule(
+                label: '精修效果',
+                selected: _viewMode == 'effect',
+                onTap: () {
+                  setState(() => _viewMode = 'effect');
+                  _requestPreview(immediate: true);
+                },
+              ),
+              const SizedBox(width: 6),
+              GestureDetector(
+                onTapDown: (_) => setState(() => _holdBefore = true),
+                onTapUp: (_) => setState(() => _holdBefore = false),
+                onTapCancel: () => setState(() => _holdBefore = false),
+                child: GlassCapsule(
+                  label: '按住 Before',
+                  selected: _holdBefore,
+                  onTap: () {},
+                ),
+              ),
+              const SizedBox(width: 6),
+              GlassCapsule(
+                label: '适应窗口',
+                selected: !_zoom100,
+                onTap: () {
+                  if (!_zoom100) return;
+                  setState(() => _zoom100 = false);
+                  _requestPreview(immediate: true);
+                },
+              ),
+              GlassCapsule(
+                label: '100% / 1:1',
+                selected: _zoom100,
+                onTap: () {
+                  if (_zoom100) return;
+                  setState(() => _zoom100 = true);
+                  _requestPreview(immediate: true);
+                },
+              ),
+              GlassButton(
+                  label: '撤销',
+                  icon: Icons.undo_rounded,
+                  compact: true,
+                  onPressed: _history.canUndo ? _undo : null),
+              GlassButton(
+                  label: '重做',
+                  icon: Icons.redo_rounded,
+                  compact: true,
+                  onPressed: _history.canRedo ? _redo : null),
+              if (_rendering)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 1.8, color: HaloColors.tealBright),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                color: HaloColors.wellDark,
+                border: Border.all(color: HaloColors.hairline),
+              ),
+              alignment: Alignment.center,
+              child: activeImg == null
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.face_retouching_natural_outlined,
+                            size: 40, color: HaloColors.inkMuted),
+                        const SizedBox(height: 10),
+                        Text(
+                          _currentPhoto == null
+                              ? '导入或从暗房筛图发送人像照片开始精修'
+                              : '等待引擎返回 RGBA8 预览帧…',
+                          style: TextStyle(
+                              fontSize: 12.5, color: HaloColors.inkMuted),
+                        ),
+                      ],
+                    )
+                  : LayoutBuilder(
+                      builder: (context, constraints) {
+                        final painter = _FaceBoxesPainter(
+                          faces: _faces,
+                          imageAspect: activeImg.width / activeImg.height,
+                          region: _activeRegion,
+                          selectedFaceId: _edit.selectedFaceId,
+                          onFaceTap: _selectFace,
+                        );
+                        return GestureDetector(
+                          onPanStart: _repairBrushMode
+                              ? (d) => _beginRepairStroke(
+                                  d.localPosition,
+                                  Size(constraints.maxWidth, constraints.maxHeight),
+                                  activeImg.width / activeImg.height,
+                                )
+                              : null,
+                          onPanUpdate: _repairBrushMode
+                              ? (d) => _extendRepairStroke(
+                                  d.localPosition,
+                                  Size(constraints.maxWidth, constraints.maxHeight),
+                                  activeImg.width / activeImg.height,
+                                )
+                              : (_relightDragMode
+                                  ? (d) => _dragRelightCenter(
+                                      d, Size(constraints.maxWidth, constraints.maxHeight),
+                                      activeImg.width / activeImg.height,
+                                    )
+                                  : null),
+                          onPanEnd: _repairBrushMode ? (_) => _endRepairStroke() : null,
+                          onPanCancel: _repairBrushMode ? _endRepairStroke : null,
+                          onTapUp: (d) {
+                            final hit = painter.faceAt(
+                                d.localPosition,
+                                Size(constraints.maxWidth,
+                                    constraints.maxHeight));
+                            if (hit != null) _selectFace(hit);
+                          },
+                          onHorizontalDragUpdate: (d) {
+                            if (d.localPosition.dx <
+                                constraints.maxWidth * 0.35) {
+                              if (!_holdBefore)
+                                setState(() => _holdBefore = true);
+                            } else if (_holdBefore) {
+                              setState(() => _holdBefore = false);
+                            }
+                          },
+                          onHorizontalDragEnd: (_) =>
+                              setState(() => _holdBefore = false),
+                          onHorizontalDragCancel: () =>
+                              setState(() => _holdBefore = false),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              RawImage(
+                                image: activeImg,
+                                fit: BoxFit.contain,
+                                filterQuality: FilterQuality.medium,
+                              ),
+                              Positioned.fill(
+                                child: CustomPaint(painter: painter),
+                              ),
+                              if (_repairDraft.isNotEmpty || _activeStrokePts.isNotEmpty)
+                                Positioned.fill(
+                                  child: CustomPaint(
+                                    painter: _RepairDraftPainter(
+                                      strokes: [
+                                        ..._repairDraft,
+                                        if (_activeStrokePts.isNotEmpty)
+                                          PortraitMaskStroke(points: List<PortraitStrokePoint>.from(_activeStrokePts), radius: _repairBrushRadius),
+                                      ],
+                                      region: _activeRegion,
+                                      imageAspect: activeImg.width / activeImg.height,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ),
+          if (_jobProgress != null) ...[
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: _jobProgress!.clamp(0.0, 1.0)),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontFamily: 'JetBrainsMono',
+                      color: HaloColors.inkSecondary),
+                ),
+              ),
+              if (_previewW > 0 && _previewH > 0)
+                Text('$_previewW×$_previewH RGBA8',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'JetBrainsMono',
+                        color: HaloColors.inkMuted)),
+              if (_lastExportPath != null) ...[
+                const SizedBox(width: 10),
+                Text('已存 ${_fileName(_lastExportPath!)}',
+                    style: TextStyle(fontSize: 11, color: HaloColors.ok)),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildControlsPanel() {
+    final selectedFace = _edit.selectedFaceId;
+    return LiquidGlassPanel(
+      padding: const EdgeInsets.all(12),
+      interactive: false,
+      child: ListView(
+        children: [
+          Row(
+            children: [
+              Text('精修模块',
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: HaloColors.ink)),
+              const Spacer(),
+              Text('rev ${_edit.revision}',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'JetBrainsMono',
+                      color: HaloColors.inkMuted)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              GlassCapsule(
+                  label: '全局',
+                  selected: selectedFace == null,
+                  onTap: () => _selectFace(null)),
+              for (var i = 0; i < _faces.length; i++)
+                GlassCapsule(
+                  label: '脸 ${_faces[i].faceId}',
+                  selected: selectedFace == _faces[i].faceId,
+                  onTap: () => _selectFace(_faces[i].faceId),
+                ),
+            ],
+          ),
+          if (selectedFace != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text('当前调参写入 faceParams[$selectedFace]',
+                  style: TextStyle(fontSize: 11, color: HaloColors.tealBright)),
+            ),
+          const SizedBox(height: 6),
+          _buildSliderRow(
+            label: '全局不透明度',
+            value: _edit.opacity,
+            min: 0.0,
+            max: 1.0,
+            display: '${(_edit.opacity * 100).round()}%',
+            onChanged: (v) =>
+                _commitEdit(_edit.copyWith(opacity: v), coalesceKey: 'opacity'),
+          ),
+          Row(
+            children: [
+              Expanded(
+                  child: Text('水平翻转预览',
+                      style: TextStyle(
+                          fontSize: 12, color: HaloColors.inkSecondary))),
+              Switch.adaptive(
+                value: _edit.flipHorizontal,
+                onChanged: (v) => _commitEdit(_edit.copyWith(flipHorizontal: v),
+                    immediate: true),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('主体抠图模式',
+              style: TextStyle(fontSize: 12, color: HaloColors.inkSecondary)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ChoiceChip(
+                key: const ValueKey('matting_birefnet'),
+                label: const Text('高质量 BiRefNet'),
+                selected: _edit.subjectMatting == 'birefnet',
+                onSelected: (_) => _commitEdit(
+                    _edit.copyWith(subjectMatting: 'birefnet'),
+                    immediate: true),
+              ),
+              ChoiceChip(
+                key: const ValueKey('matting_selfie_only'),
+                label: const Text('轻量快速 Selfie'),
+                selected: _edit.subjectMatting == 'selfie_only',
+                onSelected: (_) => _commitEdit(
+                    _edit.copyWith(subjectMatting: 'selfie_only'),
+                    immediate: true),
+              ),
+            ],
+          ),
+          const Divider(height: 16),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.tone,
+            title: '色调 (Tone)',
+            children: [
+              _buildSliderRow(
+                label: '曝光 EV',
+                value: _toneValue('exposureEv', 0.0),
+                min: -2.0,
+                max: 2.0,
+                display:
+                    '${_toneValue('exposureEv', 0.0) >= 0 ? '+' : ''}${_toneValue('exposureEv', 0.0).toStringAsFixed(2)}',
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'exposureEv', v),
+                    coalesceKey: 'tone.exposureEv.${selectedFace ?? 'global'}'),
+              ),
+              _buildSliderRow(
+                label: '色温偏移',
+                value: _toneValue('warmth', 0.0),
+                min: -1.0,
+                max: 1.0,
+                display: _toneValue('warmth', 0.0).toStringAsFixed(2),
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'warmth', v),
+                    coalesceKey: 'tone.warmth.${selectedFace ?? 'global'}'),
+              ),
+              _buildSliderRow(
+                label: '饱和度',
+                value: _toneValue('saturation', 1.0),
+                min: 0.0,
+                max: 2.0,
+                display: _toneValue('saturation', 1.0).toStringAsFixed(2),
+                onChanged: (v) => _commitEdit(
+                    _withModuleValue('tone', 'saturation', v),
+                    coalesceKey: 'tone.saturation.${selectedFace ?? 'global'}'),
+              ),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.skin,
+            title: '皮肤 (Skin)',
+            onReset: () => _resetModule('skin'),
+            children: [
+              _groupSlider('skin', '质感磨皮', 'smooth', 0.0),
+              _groupSlider('skin', '毛孔纹理保留', 'texturePreserve', 0.65),
+              _groupSlider('skin', '祛痘/斑点', 'blemish', 0.0),
+              _groupSlider('skin', '油光抑制', 'oilControl', 0.0),
+              _groupSlider('skin', '肤色均匀', 'evenTone', 0.0),
+              const Divider(height: 10),
+              Text('Face / Neck / Body 分区磨皮',
+                  style: TextStyle(fontSize: 11, color: HaloColors.inkMuted)),
+              _groupSlider('skin', '面部磨皮 (Face)', 'faceSmooth', 0.0),
+              _groupSlider('skin', '颈部磨皮 (Neck)', 'neckSmooth', 0.0),
+              _groupSlider('skin', '身体磨皮 (Body)', 'bodySmooth', 0.0),
+              Row(
+                children: [
+                  Expanded(
+                      child: Text('保护痣',
+                          style: TextStyle(
+                              fontSize: 11.5, color: HaloColors.inkSecondary))),
+                  Switch(
+                    value: _edit.skin.protectMoles,
+                    onChanged: (v) => _commitEdit(_edit.copyWith(
+                        skin: _edit.skin.copyWith(protectMoles: v))),
+                  ),
+                ],
+              ),
+              _groupSlider('skin', '痣保护阈值', 'moleThreshold', 12.0,
+                  min: 2.0, max: 40.0, decimals: 1),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.eyes,
+            title: '眼部 (Eyes)',
+            onReset: () => _resetModule('eyes'),
+            children: [
+              _groupSlider('eyes', '明眸增强', 'amount', 0.0),
+              _groupSlider('eyes', '黑眼圈', 'darkCircle', 0.0),
+              _groupSlider('eyes', '眼袋', 'eyeBag', 0.0),
+              _groupSlider('eyes', '眼白提亮', 'eyeWhite', 0.0),
+              _groupSlider('eyes', '去红血丝', 'redness', 0.0),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.mouth,
+            title: '唇齿 (Mouth)',
+            onReset: () => _resetModule('mouth'),
+            children: [
+              _groupSlider('mouth', '气色润泽', 'amount', 0.0),
+              _groupSlider('mouth', '牙齿美白', 'teethWhiten', 0.0),
+              _groupSlider('mouth', '唇色浓淡', 'lipColor', 0.0,
+                  min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('mouth', '唇色色相偏移', 'lipHue', 0.0,
+                  min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('mouth', '唇色饱和度', 'lipSaturation', 0.0,
+                  min: -1.0, max: 1.0, decimals: 2),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.backdrop,
+            title: '背景平滑与亮度 (Backdrop)',
+            onReset: () => _resetModule('backdrop'),
+            children: [
+              _groupSlider('backdrop', '背景平滑', 'amount', 0.0),
+              _groupSlider('backdrop', '背景亮度均匀', 'brightness', 0.0,
+                  min: -1.0, max: 1.0, decimals: 2),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.dodgeBurn,
+            title: '中性灰光影 (Dodge & Burn)',
+            onReset: () => _resetModule('dodgeBurn'),
+            children: [
+              _groupSlider('dodgeBurn', '立体光影', 'amount', 0.0),
+              _groupSlider('dodgeBurn', '局部提亮 Dodge', 'dodge', 0.0),
+              _groupSlider('dodgeBurn', '局部压暗 Burn', 'burn', 0.0),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.shape,
+            title: '五官变形 (Shape · 液化)',
+            onReset: () => _resetModule('shape'),
+            children: [
+              _groupSlider('shape', '瘦脸 slimFace', 'slimFace', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '大眼 eyeEnlarge', 'eyeEnlarge', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '眼睛开合 eyeHeight', 'eyeHeight', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '眼角上扬 eyeTilt', 'eyeTilt', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '鼻翼收窄 noseSlim', 'noseSlim', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '鼻梁微挺 noseBridge', 'noseBridge', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '鼻尖长度 noseLength', 'noseLength', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '嘴角微笑 mouthSmile', 'mouthSmile', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '嘴唇宽度 mouthWidth', 'mouthWidth', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '嘴唇厚薄 mouthThickness', 'mouthThickness', 0.0, min: -100, max: 100, decimals: 0),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.hair,
+            title: '头发精修 (Hair)',
+            onReset: () => _resetModule('hair'),
+            children: [
+              _groupSlider('hair', '头发明暗', 'exposure', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('hair', '高光提亮/压暗', 'highlight', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('hair', '杂发柔化', 'smooth', 0.0),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.clothes,
+            title: '服装精修 (Clothes)',
+            onReset: () => _resetModule('clothes'),
+            children: [
+              _groupSlider('clothes', '褶皱柔化（保留版型阴影）', 'smooth', 0.0),
+              _groupSlider('clothes', '衣物明暗', 'brightness', 0.0, min: -1.0, max: 1.0, decimals: 2),
+            ],
+          ),
+          _buildModuleSection(
+            moduleId: PortraitModuleIds.relight,
+            title: '径向补光 (Relight)',
+            onReset: () => _resetModule('relight'),
+            children: [
+              _groupSlider('relight', '补光曝光 EV', 'exposureEv', 0.0, min: -2.0, max: 2.0, decimals: 2),
+              _groupSlider('relight', '冷暖色温', 'warmth', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('relight', '中心偏移 X', 'offsetX', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('relight', '中心偏移 Y', 'offsetY', 0.0, min: -1.0, max: 1.0, decimals: 2),
+              _groupSlider('relight', '补光半径', 'radius', 1.0, min: 0.3, max: 2.2, decimals: 2),
+              _groupSlider('relight', '羽化程度', 'feather', 0.7, min: 0.05, max: 1.0, decimals: 2),
+            ],
+          ),
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: HaloColors.surfaceSunken,
+              border: Border.all(color: HaloColors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('预设 / 复制粘贴 / 批处理',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final p in builtInPortraitPresets())
+                      GlassCapsule(key: ValueKey('preset_${p.id}'), label: p.name, onTap: () => _applyPreset(p)),
+                    for (final p in _customPresets)
+                      InputChip(
+                        label: Text(p.name, style: const TextStyle(fontSize: 11)),
+                        onPressed: () => _applyPreset(p),
+                        onDeleted: () => _deleteCustomPreset(p.id),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    GlassButton(label: '存为预设', compact: true, onPressed: _saveCurrentAsPreset),
+                    GlassButton(label: '粘贴到勾选/全部', compact: true, onPressed: _clipboardParams == null ? null : () => _pasteParamsTo(checkedTargets: true)),
+                    GlassButton(label: '批量导出', compact: true, onPressed: (_photos.isEmpty || _batchRunning) ? null : _openBatchExportDialog),
+                  ],
+                ),
+                Row(
+                  children: [
+                    Expanded(child: Text('包含单脸 faceParams', style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary))),
+                    Switch(
+                      value: _copyIncludeFace,
+                      onChanged: (v) => setState(() => _copyIncludeFace = v),
+                    ),
+                  ],
+                ),
+                if (_batchStatus.isNotEmpty) ...[
+                  LinearProgressIndicator(value: _batchProgress.clamp(0.0, 1.0)),
+                  const SizedBox(height: 4),
+                  Text(_batchStatus, style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary)),
+                ],
+              ],
+            ),
+          ),
+          _buildRepairPanel(),
+          const Divider(height: 18),
+          InkWell(
+            onTap: () =>
+                setState(() => _diagnosticsExpanded = !_diagnosticsExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Text('引擎诊断与故障注入',
+                      style: TextStyle(
+                          fontSize: 11.5, color: HaloColors.inkMuted)),
+                  const Spacer(),
+                  Icon(
+                      _diagnosticsExpanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 16,
+                      color: HaloColors.inkMuted),
+                ],
+              ),
+            ),
+          ),
+          if (_diagnosticsExpanded) ...[
+            const SizedBox(height: 6),
+            Text(
+                '引擎: ${_init?.engineVersion ?? '未连接'} · 模型数: ${_caps?.models.length ?? 0}',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'JetBrainsMono',
+                    color: HaloColors.inkSecondary)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                GlassButton(
+                  label: '模拟 OOM 降级',
+                  compact: true,
+                  onPressed: _isMock && _activeSessionId != null
+                      ? () => _requestPreview(immediate: true, mockFault: 'oom')
+                      : null,
+                ),
+                GlassButton(
+                  label: '模拟崩溃',
+                  compact: true,
+                  danger: true,
+                  onPressed:
+                      _isMock && _engineReady ? _injectCrashForTest : null,
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRepairPanel() {
+    final models = _caps?.models ?? const <Map<String, dynamic>>[];
+    final lamaInfo = lamaModelReadiness(models);
+    final lamaReady = lamaInfo['ready'] == true || _isMock;
+    final removeCount =
+        _edit.repairLayers.where((l) => l.tool == 'remove').length;
+    final patchCount =
+        _edit.repairLayers.where((l) => l.tool == 'patch').length;
+    final currentCount = _repairTool == 'remove' ? removeCount : patchCount;
+    return Container(
+      key: const ValueKey('repair_panel'),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: HaloColors.surfaceSunken,
+        border: Border.all(color: HaloColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('局部修复 Remove / Patch',
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: HaloColors.ink)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            GlassCapsule(
+              key: const ValueKey('repair_tool_remove'),
+              label: '消除画笔 Remove',
+              selected: _repairTool == 'remove',
+              onTap: () => setState(() => _repairTool = 'remove'),
+            ),
+            GlassCapsule(
+              key: const ValueKey('repair_tool_patch'),
+              label: '修补 Patch',
+              selected: _repairTool == 'patch',
+              onTap: () => setState(() => _repairTool = 'patch'),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          Text(
+            _repairTool == 'remove'
+                ? (lamaReady
+                    ? 'LaMa (Apache-2.0) 已就绪 · 512 ROI 懒加载 · ${lamaInfo['path']}'
+                    : 'LaMa 模型缺失：请将 lama_fp32.onnx 放入 ${lamaInfo['path']} 上级目录并通过 manifest.json 校验（Patch 无需模型）')
+                : '经典 Patch：零模型零显存 · 源偏移纹理克隆 + 低频泊松融合 + 宽羽化',
+            key: const ValueKey('repair_model_status'),
+            style: TextStyle(
+                fontSize: 11,
+                color: (_repairTool == 'patch' || lamaReady)
+                    ? HaloColors.inkSecondary
+                    : HaloColors.warn),
+          ),
+          _buildSliderRow(
+            label: '笔刷大小',
+            value: _repairBrushRadius,
+            min: 0.005,
+            max: 0.15,
+            display: (_repairBrushRadius * 100).toStringAsFixed(1),
+            onChanged: (v) => setState(() => _repairBrushRadius = v),
+          ),
+          if (_repairTool == 'patch') ...[
+            _buildSliderRow(
+              label: '源偏移 X (px)',
+              value: _patchDx,
+              min: -400,
+              max: 400,
+              display: _patchDx.round().toString(),
+              onChanged: (v) => setState(() => _patchDx = v),
+            ),
+            _buildSliderRow(
+              label: '源偏移 Y (px)',
+              value: _patchDy,
+              min: -400,
+              max: 400,
+              display: _patchDy.round().toString(),
+              onChanged: (v) => setState(() => _patchDy = v),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            GlassButton(
+              key: const ValueKey('repair_brush_toggle'),
+              label: _repairBrushMode ? '画笔开启（画布涂抹）' : '开启画布笔刷',
+              compact: true,
+              onPressed: _activeSessionId == null
+                  ? null
+                  : () => setState(() {
+                        _repairBrushMode = !_repairBrushMode;
+                        if (_repairBrushMode) _relightDragMode = false;
+                      }),
+            ),
+            GlassButton(
+              key: const ValueKey('repair_quick_dot'),
+              label: '中心试涂一点',
+              compact: true,
+              onPressed: _activeSessionId == null
+                  ? null
+                  : () => setState(() {
+                        _repairDraft = [
+                          ..._repairDraft,
+                          PortraitMaskStroke(
+                            points: const [
+                              PortraitStrokePoint(x: 0.5, y: 0.5)
+                            ],
+                            radius: _repairBrushRadius,
+                            hardness: 0.85,
+                          )
+                        ];
+                      }),
+            ),
+            GlassButton(
+              key: const ValueKey('repair_apply'),
+              label: _repairRunning ? '修复中…' : '执行修复',
+              compact: true,
+              onPressed: (_repairRunning ||
+                      _activeSessionId == null ||
+                      _repairDraft.isEmpty)
+                  ? null
+                  : () => _runRepair('apply'),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            GlassButton(
+              key: const ValueKey('repair_undo'),
+              label: '撤销修复',
+              compact: true,
+              onPressed: (_repairRunning || currentCount == 0)
+                  ? null
+                  : () => _runRepair('undo'),
+            ),
+            GlassButton(
+              key: const ValueKey('repair_clear'),
+              label: '清除本工具修复',
+              compact: true,
+              onPressed: (_repairRunning || currentCount == 0)
+                  ? null
+                  : () => _runRepair('clear'),
+            ),
+            GlassButton(
+              key: const ValueKey('repair_clear_draft'),
+              label: '清除草稿',
+              compact: true,
+              onPressed: _repairDraft.isEmpty
+                  ? null
+                  : () => setState(() => _repairDraft = const []),
+            ),
+          ]),
+          const SizedBox(height: 4),
+          Text(
+            _repairStatus.isEmpty
+                ? '草稿 ${_repairDraft.length} 笔 · 已应用 Remove $removeCount / Patch $patchCount 层 · 按住「按住 Before」对比原图'
+                : _repairStatus,
+            key: const ValueKey('repair_feedback'),
+            style: TextStyle(fontSize: 11, color: HaloColors.inkSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Offset? _canvasToNorm(Offset local, Size size, double aspect) {
+    final canvasAspect = size.width / size.height;
+    double w, h;
+    if (canvasAspect > aspect) {
+      h = size.height;
+      w = h * aspect;
+    } else {
+      w = size.width;
+      h = w / aspect;
+    }
+    final left = (size.width - w) / 2;
+    final top = (size.height - h) / 2;
+    final fx = (local.dx - left) / w;
+    final fy = (local.dy - top) / h;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+    final rx = (_activeRegion['x'] as num?)?.toDouble() ?? 0.0;
+    final ry = (_activeRegion['y'] as num?)?.toDouble() ?? 0.0;
+    final rw = (_activeRegion['w'] as num?)?.toDouble() ?? 1.0;
+    final rh = (_activeRegion['h'] as num?)?.toDouble() ?? 1.0;
+    return Offset(rx + fx * rw, ry + fy * rh);
+  }
+
+  void _beginRepairStroke(Offset local, Size size, double aspect) {
+    final p = _canvasToNorm(local, size, aspect);
+    if (p == null) return;
+    setState(() => _activeStrokePts
+        .add(PortraitStrokePoint(x: p.dx, y: p.dy)));
+  }
+
+  void _extendRepairStroke(Offset local, Size size, double aspect) {
+    final p = _canvasToNorm(local, size, aspect);
+    if (p == null || _activeStrokePts.isEmpty) return;
+    setState(() => _activeStrokePts
+        .add(PortraitStrokePoint(x: p.dx, y: p.dy)));
+  }
+
+  void _endRepairStroke() {
+    if (_activeStrokePts.isEmpty) return;
+    final stroke = PortraitMaskStroke(
+      points: List<PortraitStrokePoint>.from(_activeStrokePts),
+      radius: _repairBrushRadius,
+      hardness: 0.85,
+    );
+    setState(() {
+      _repairDraft = [..._repairDraft, stroke];
+      _activeStrokePts.clear();
+    });
+  }
+
+  Future<void> _refreshBeforeOnly(String sessionId, int epoch) async {
+    try {
+      final raw = await _client.generatePreview(
+        sessionId: sessionId,
+        revision: _revisionSeq,
+        maxEdge: 1280,
+        includeRepairs: false,
+      );
+      final img = await _decodeRgba(raw.rgba, raw.width, raw.height);
+      if (!mounted || epoch != _sessionEpoch) {
+        img.dispose();
+        return;
+      }
+      final old = _originalImage;
+      setState(() {
+        _originalImage = img;
+        _beforeCropImage = null;
+      });
+      old?.dispose();
+      await _updateBeforeCrop();
+    } catch (_) {}
+  }
+
+  Future<void> _runRepair(String op) async {
+    final sid = _activeSessionId;
+    if (sid == null || _repairRunning) return;
+    final epoch = _sessionEpoch;
+    final tool = _repairTool;
+    final draft = List<PortraitMaskStroke>.from(_repairDraft);
+    setState(() {
+      _repairRunning = true;
+      _repairStatus = op == 'apply'
+          ? (tool == 'patch' ? '正在执行经典 Patch 修补…' : '正在执行 LaMa 512 ROI 消除…')
+          : '正在更新非破坏修复图层…';
+    });
+    try {
+      final res = await _client.applyRepair(
+        sessionId: sid,
+        tool: tool,
+        op: op,
+        strokes: op == 'apply' ? [for (final s in draft) s.toJson()] : null,
+        dx: _patchDx.round(),
+        dy: _patchDy.round(),
+      );
+      if (!mounted || epoch != _sessionEpoch) return;
+      final layersRaw = res['repairLayers'] as List? ?? const [];
+      final layers = [
+        for (final e in layersRaw)
+          if (e is Map) PortraitRepairLayer.fromJson(Map<String, dynamic>.from(e))
+      ];
+      final rev = (res['revision'] as num?)?.toInt() ?? (_revisionSeq + 1);
+      _revisionSeq = rev > _revisionSeq ? rev : _revisionSeq + 1;
+      final targetKey = tool == 'patch' ? 'patch' : 'heal';
+      final next = _edit.copyWith(
+        repairLayers: layers,
+        revision: _revisionSeq,
+        masks: {..._edit.masks, targetKey: const <PortraitMaskStroke>[]},
+      );
+      final fb = res['gpuOomFallback'] == true ? ' · GPU_OOM_FALLBACK→CPU' : '';
+      setState(() {
+        _edit = next;
+        _history.push(next);
+        if (op == 'apply') _repairDraft = const [];
+        _repairRunning = false;
+        _repairStatus =
+            '完成 · ${res['usedDevice'] ?? 'cpu'} · 层 ${layers.length} · 掩码外 diff=${res['outsideMaskMaxAbsDiff']}$fb';
+        _statusText = _repairStatus;
+      });
+      final path = _currentPhoto;
+      if (path != null) {
+        _editCache[path] = next;
+        unawaited(_store.save(path, next, sourceSha256: _sourceSha256));
+      }
+      await _refreshBeforeOnly(sid, epoch);
+      if (mounted && epoch == _sessionEpoch) _requestPreview(immediate: true);
+    } on PortraitEngineException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _repairRunning = false;
+        _repairStatus = e.code == 'MODEL_MISSING'
+            ? 'LaMa 模型缺失：请放入 lama_fp32.onnx 并通过 manifest 校验 (${e.code})'
+            : '修复失败：${e.code} ${e.message}';
+        _statusText = _repairStatus;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _repairRunning = false;
+        _repairStatus = '修复失败：$e';
+      });
+    }
+  }
+
+  Widget _buildModuleSection({
+    required String moduleId,
+    required String title,
+    required List<Widget> children,
+    bool m3Disabled = false,
+    VoidCallback? onReset,
+  }) {
+    final enabled = !m3Disabled && _edit.isModuleEnabled(moduleId);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: HaloColors.surfaceSunken,
+        border: Border.all(color: HaloColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                  child: Text(title,
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color:
+                              enabled ? HaloColors.ink : HaloColors.inkMuted))),
+              if (onReset != null && !m3Disabled)
+                IconButton(
+                  key: ValueKey('reset_$moduleId'),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '重置本组参数',
+                  icon: Icon(Icons.restart_alt_rounded,
+                      size: 16, color: HaloColors.inkMuted),
+                  onPressed: enabled ? onReset : null,
+                ),
+              SizedBox(
+                height: 24,
+                child: Switch(
+                  value: enabled,
+                  onChanged: m3Disabled
+                      ? null
+                      : (_) => _commitEdit(_edit.toggleModule(moduleId),
+                          immediate: true),
+                ),
+              ),
+            ],
+          ),
+          if (enabled || m3Disabled) ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSliderRow({
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required String display,
+    required ValueChanged<double>? onChanged,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      color: onChanged == null
+                          ? HaloColors.inkMuted
+                          : HaloColors.inkSecondary)),
+              const Spacer(),
+              Text(display,
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'JetBrainsMono',
+                      color: HaloColors.inkMuted)),
+            ],
+          ),
+          Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+}
+
+class _RepairDraftPainter extends CustomPainter {
+  _RepairDraftPainter({required this.strokes, required this.region, required this.imageAspect});
+  final List<PortraitMaskStroke> strokes;
+  final Map<String, dynamic> region;
+  final double imageAspect;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final canvasAspect = size.width / size.height;
+    double w, h;
+    if (canvasAspect > imageAspect) { h = size.height; w = h * imageAspect; }
+    else { w = size.width; h = w / imageAspect; }
+    final left = (size.width - w) / 2;
+    final top = (size.height - h) / 2;
+    final rx = (region['x'] as num?)?.toDouble() ?? 0.0;
+    final ry = (region['y'] as num?)?.toDouble() ?? 0.0;
+    final rw = (region['w'] as num?)?.toDouble() ?? 1.0;
+    final rh = (region['h'] as num?)?.toDouble() ?? 1.0;
+    final paint = Paint()
+      ..color = const Color(0xCC2DD4BF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0;
+    final fill = Paint()..color = const Color(0x442DD4BF);
+    for (final s in strokes) {
+      for (final p in s.points) {
+        final lx = ((p.x - rx) / rw) * w + left;
+        final ly = ((p.y - ry) / rh) * h + top;
+        final r = s.radius * w;
+        canvas.drawCircle(Offset(lx, ly), r, fill);
+        canvas.drawCircle(Offset(lx, ly), r, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RepairDraftPainter oldDelegate) => true;
+}
+
+class _FaceBoxesPainter extends CustomPainter {
+  _FaceBoxesPainter({
+    required this.faces,
+    required this.imageAspect,
+    required this.region,
+    required this.selectedFaceId,
+    required this.onFaceTap,
+  });
+
+  final List<PortraitFaceBox> faces;
+  final double imageAspect;
+  final Map<String, dynamic> region;
+  final String? selectedFaceId;
+  final void Function(String? faceId) onFaceTap;
+
+  Rect _fittedRect(Size size) {
+    final canvasAspect = size.width / size.height;
+    double w;
+    double h;
+    if (canvasAspect > imageAspect) {
+      h = size.height;
+      w = h * imageAspect;
+    } else {
+      w = size.width;
+      h = w / imageAspect;
+    }
+    return Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
+  }
+
+  Rect _boxRect(PortraitFaceBox f, Rect fitted) {
+    final rx = (region['x'] as num?)?.toDouble() ?? 0.0;
+    final ry = (region['y'] as num?)?.toDouble() ?? 0.0;
+    final rw = ((region['w'] as num?)?.toDouble() ?? 1.0).clamp(0.0001, 1.0);
+    final rh = ((region['h'] as num?)?.toDouble() ?? 1.0).clamp(0.0001, 1.0);
+    final localX = ((f.x - rx) / rw).clamp(0.0, 1.0);
+    final localY = ((f.y - ry) / rh).clamp(0.0, 1.0);
+    final localW = (f.w / rw).clamp(0.0, 1.0 - localX);
+    final localH = (f.h / rh).clamp(0.0, 1.0 - localY);
+    return Rect.fromLTWH(
+      fitted.left + localX * fitted.width,
+      fitted.top + localY * fitted.height,
+      localW * fitted.width,
+      localH * fitted.height,
+    );
+  }
+
+  String? faceAt(Offset local, Size size) {
+    final fitted = _fittedRect(size);
+    for (final f in faces.reversed) {
+      final r = _boxRect(f, fitted).inflate(4);
+      if (r.contains(local)) return f.faceId;
+    }
+    return null;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fitted = _fittedRect(size);
+    for (final f in faces) {
+      final r = _boxRect(f, fitted);
+      if (r.width <= 0 || r.height <= 0) continue;
+      final selected = f.faceId == selectedFaceId;
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = selected ? 2.6 : 1.6
+        ..color = selected ? const Color(0xFF2DD4BF) : const Color(0xCCFFFFFF);
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(r, const Radius.circular(4)), paint);
+      final hitPaint = Paint()..color = Colors.transparent;
+      canvas.drawRect(r.inflate(4), hitPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FaceBoxesPainter oldDelegate) =>
+      oldDelegate.faces != faces ||
+      oldDelegate.selectedFaceId != selectedFaceId ||
+      oldDelegate.imageAspect != imageAspect ||
+      oldDelegate.region != region;
+}
