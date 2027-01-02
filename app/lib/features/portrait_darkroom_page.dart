@@ -128,6 +128,12 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
   Map<String, dynamic>? _clipboardParams;
   bool _copyIncludeFace = true;
   bool _relightDragMode = false;
+  bool _liquifyBrushMode = false;
+  double _liquifyRadius = 0.065;
+  double _liquifyStrength = 0.55;
+  Offset? _liquifyDragStart;
+  Offset? _liquifyDragCur;
+  Offset? _liquifyNormStart;
   String _repairTool = 'remove'; // remove | patch
   bool _repairBrushMode = false;
   double _repairBrushRadius = 0.025;
@@ -436,6 +442,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     final epoch = ++_sessionEpoch;
     final prevSessionId = _activeSessionId;
     _previewDebounce?.cancel();
+    if (prevSessionId != null && _engineReady && !_crashed) {
+      unawaited(_client.closeSession(sessionId: prevSessionId).catchError((_) => const <String, dynamic>{}));
+    }
     final cached = _editCache[path];
     final restored = cached ?? await _store.load(path);
     if (!mounted || epoch != _sessionEpoch) return;
@@ -693,7 +702,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
       unawaited(_runPreview(mockFault: mockFault));
       return;
     }
-    _previewDebounce = Timer(const Duration(milliseconds: 80), () {
+    _previewDebounce = Timer(const Duration(milliseconds: 100), () {
       unawaited(_runPreview());
     });
   }
@@ -2082,7 +2091,8 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                       builder: (context, constraints) {
                         final beforeImg = _beforeCropImage ?? _originalImage ?? activeImg;
                         final afterImg = _previewImage ?? activeImg;
-                        if (!_holdBefore && !_repairBrushMode && !_relightDragMode && _viewMode == 'side_by_side') {
+                        final activeBrush = _repairBrushMode || _relightDragMode || _liquifyBrushMode;
+                        if (!_holdBefore && !activeBrush && _viewMode == 'side_by_side') {
                           return Row(
                             children: [
                               Expanded(
@@ -2123,7 +2133,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                             ],
                           );
                         }
-                        if (!_holdBefore && !_repairBrushMode && !_relightDragMode && _viewMode == 'split') {
+                        if (!_holdBefore && !activeBrush && _viewMode == 'split') {
                           final splitX = constraints.maxWidth * _splitPos;
                           return MouseRegion(
                             cursor: SystemMouseCursors.resizeLeftRight,
@@ -2205,21 +2215,38 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                                   Size(constraints.maxWidth, constraints.maxHeight),
                                   activeImg.width / activeImg.height,
                                 )
-                              : null,
+                              : (_liquifyBrushMode
+                                  ? (d) => _beginLiquifyDrag(
+                                      d.localPosition,
+                                      Size(constraints.maxWidth, constraints.maxHeight),
+                                      activeImg.width / activeImg.height,
+                                    )
+                                  : null),
                           onPanUpdate: _repairBrushMode
                               ? (d) => _extendRepairStroke(
                                   d.localPosition,
                                   Size(constraints.maxWidth, constraints.maxHeight),
                                   activeImg.width / activeImg.height,
                                 )
-                              : (_relightDragMode
-                                  ? (d) => _dragRelightCenter(
-                                      d, Size(constraints.maxWidth, constraints.maxHeight),
+                              : (_liquifyBrushMode
+                                  ? (d) => setState(() => _liquifyDragCur = d.localPosition)
+                                  : (_relightDragMode
+                                      ? (d) => _dragRelightCenter(
+                                          d, Size(constraints.maxWidth, constraints.maxHeight),
+                                          activeImg.width / activeImg.height,
+                                        )
+                                      : null)),
+                          onPanEnd: _repairBrushMode
+                              ? (_) => _endRepairStroke()
+                              : (_liquifyBrushMode
+                                  ? (_) => _endLiquifyDrag(
+                                      Size(constraints.maxWidth, constraints.maxHeight),
                                       activeImg.width / activeImg.height,
                                     )
                                   : null),
-                          onPanEnd: _repairBrushMode ? (_) => _endRepairStroke() : null,
-                          onPanCancel: _repairBrushMode ? _endRepairStroke : null,
+                          onPanCancel: _repairBrushMode
+                              ? _endRepairStroke
+                              : (_liquifyBrushMode ? _cancelLiquifyDrag : null),
                           onTapUp: (d) {
                             final hit = painter.faceAt(
                                 d.localPosition,
@@ -2227,7 +2254,7 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                                     constraints.maxHeight));
                             if (hit != null) _selectFace(hit);
                           },
-                          onHorizontalDragUpdate: (_repairBrushMode || _relightDragMode)
+                          onHorizontalDragUpdate: activeBrush
                               ? null
                               : (d) {
                                   if (d.localPosition.dx <
@@ -2238,10 +2265,10 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                                     setState(() => _holdBefore = false);
                                   }
                                 },
-                          onHorizontalDragEnd: (_repairBrushMode || _relightDragMode)
+                          onHorizontalDragEnd: activeBrush
                               ? null
                               : (_) => setState(() => _holdBefore = false),
-                          onHorizontalDragCancel: (_repairBrushMode || _relightDragMode)
+                          onHorizontalDragCancel: activeBrush
                               ? null
                               : () => setState(() => _holdBefore = false),
                           child: Stack(
@@ -2255,6 +2282,16 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
                               Positioned.fill(
                                 child: CustomPaint(painter: painter),
                               ),
+                              if (_liquifyBrushMode && _liquifyDragStart != null && _liquifyDragCur != null)
+                                Positioned.fill(
+                                  child: CustomPaint(
+                                    painter: _LiquifyDragOverlayPainter(
+                                      start: _liquifyDragStart!,
+                                      end: _liquifyDragCur!,
+                                      radiusPx: _liquifyRadius * math.min(constraints.maxWidth, constraints.maxHeight),
+                                    ),
+                                  ),
+                                ),
                               if (_repairDraft.isNotEmpty || _activeStrokePts.isNotEmpty)
                                 Positioned.fill(
                                   child: CustomPaint(
@@ -2347,6 +2384,9 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             _edit.mouth.lipColor != 0;
       case 'shape':
         return _edit.shape.slimFace != 0 ||
+            _edit.shape.jawline != 0 ||
+            _edit.shape.headSize != 0 ||
+            _edit.shape.faceSymmetry > 0 ||
             _edit.shape.eyeEnlarge != 0 ||
             _edit.shape.eyeHeight != 0 ||
             _edit.shape.eyeTilt != 0 ||
@@ -2355,7 +2395,11 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
             _edit.shape.noseLength != 0 ||
             _edit.shape.mouthSmile != 0 ||
             _edit.shape.mouthWidth != 0 ||
-            _edit.shape.mouthThickness != 0;
+            _edit.shape.mouthThickness != 0 ||
+            _edit.shape.waistSlim != 0 ||
+            _edit.shape.shoulderSlim != 0 ||
+            _edit.shape.legLength > 0 ||
+            _edit.liquifyStrokes.isNotEmpty;
       case 'style':
         return _edit.hair.exposure != 0 ||
             _edit.hair.highlight != 0 ||
@@ -2787,21 +2831,129 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
         ];
       case 'shape':
         return [
+          // 1. 手动画布推拉液化画笔（想推哪就推哪，预览与导出全分辨率一致）
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              color: _liquifyBrushMode ? HaloColors.tealSoftBg : HaloColors.surfaceSunken,
+              border: Border.all(
+                color: _liquifyBrushMode
+                    ? HaloColors.teal.withValues(alpha: 0.55)
+                    : HaloColors.hairline,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.touch_app_rounded, size: 14, color: HaloColors.tealBright),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text('手动推拉液化画笔',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+                    ),
+                    Text('${_edit.liquifyStrokes.length} 笔',
+                        style: TextStyle(fontSize: 10.5, fontFamily: 'JetBrainsMono', color: HaloColors.inkMuted)),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _liquifyBrushMode
+                      ? '已开启：直接在左侧画布按住拖推任意局部（脸颊/腰身/肩颈/手臂），松手即生效。'
+                      : '像美图秀秀一样自由推拉塑形，支持 Ctrl+Z 逐步撤销。',
+                  style: TextStyle(fontSize: 10.5, color: HaloColors.inkSecondary),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    GlassButton(
+                      key: const ValueKey('liquify_brush_toggle'),
+                      label: _liquifyBrushMode ? '结束推拉' : '开启画布推拉',
+                      icon: _liquifyBrushMode ? Icons.check_rounded : Icons.brush_rounded,
+                      primary: _liquifyBrushMode,
+                      compact: true,
+                      onPressed: () => setState(() {
+                        _liquifyBrushMode = !_liquifyBrushMode;
+                        if (_liquifyBrushMode) {
+                          _repairBrushMode = false;
+                          _relightDragMode = false;
+                          if (_viewMode != 'effect') _viewMode = 'effect';
+                        } else {
+                          _cancelLiquifyDrag();
+                        }
+                      }),
+                    ),
+                    GlassButton(
+                      label: '撤销一笔',
+                      compact: true,
+                      onPressed: _edit.liquifyStrokes.isEmpty
+                          ? null
+                          : () {
+                              final next = List<PortraitLiquifyStroke>.from(_edit.liquifyStrokes)..removeLast();
+                              _commitEdit(_edit.copyWith(liquifyStrokes: next), immediate: true);
+                            },
+                    ),
+                    GlassButton(
+                      label: '清空推拉',
+                      compact: true,
+                      onPressed: _edit.liquifyStrokes.isEmpty
+                          ? null
+                          : () => _commitEdit(_edit.copyWith(liquifyStrokes: const []), immediate: true),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                _buildSliderRow(
+                  label: '推拉笔刷半径',
+                  value: _liquifyRadius,
+                  min: 0.02,
+                  max: 0.22,
+                  display: '${(_liquifyRadius * 100).round()}%',
+                  onChanged: (v) => setState(() => _liquifyRadius = v),
+                ),
+                _buildSliderRow(
+                  label: '推拉力度',
+                  value: _liquifyStrength,
+                  min: 0.15,
+                  max: 0.90,
+                  display: '${(_liquifyStrength * 100).round()}%',
+                  onChanged: (v) => setState(() => _liquifyStrength = v),
+                ),
+              ],
+            ),
+          ),
+          // 2. 面部精修（头部旋转对齐 + 防折叠自然算法 + 左右对称矫正 + 小头 + 下颌线）
           _buildModuleSection(
             moduleId: PortraitModuleIds.shape,
             title: '五官变形 (Shape · 液化)',
             onReset: () => _resetModule('shape'),
             children: [
+              _groupSlider('shape', '面部左右对称矫正', 'faceSymmetry', 0.0, min: 0, max: 100, decimals: 0),
               _groupSlider('shape', '瘦脸 slimFace', 'slimFace', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '下颌角紧致 jawline', 'jawline', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '小头 headSize', 'headSize', 0.0, min: -100, max: 100, decimals: 0),
+              const Divider(height: 10),
               _groupSlider('shape', '大眼 eyeEnlarge', 'eyeEnlarge', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '眼睛开合 eyeHeight', 'eyeHeight', 0.0, min: -100, max: 100, decimals: 0),
-              _groupSlider('shape', '眼角上扬 eyeTilt', 'eyeTilt', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '外眼角微提 eyeTilt', 'eyeTilt', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '鼻翼收窄 noseSlim', 'noseSlim', 0.0, min: -100, max: 100, decimals: 0),
-              _groupSlider('shape', '鼻梁微挺 noseBridge', 'noseBridge', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '鼻梁收挺 noseBridge', 'noseBridge', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '鼻尖长度 noseLength', 'noseLength', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '嘴角微笑 mouthSmile', 'mouthSmile', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '嘴唇宽度 mouthWidth', 'mouthWidth', 0.0, min: -100, max: 100, decimals: 0),
               _groupSlider('shape', '嘴唇厚薄 mouthThickness', 'mouthThickness', 0.0, min: -100, max: 100, decimals: 0),
+              const Divider(height: 12),
+              Text('智能美体瘦身（主体保护防背景变形）',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: HaloColors.tealBright)),
+              const SizedBox(height: 4),
+              _groupSlider('shape', '瘦腰收腹 waistSlim', 'waistSlim', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '瘦肩/直角肩 shoulderSlim', 'shoulderSlim', 0.0, min: -100, max: 100, decimals: 0),
+              _groupSlider('shape', '长腿增高 legLength', 'legLength', 0.0, min: 0, max: 100, decimals: 0),
             ],
           ),
         ];
@@ -3184,6 +3336,49 @@ class _PortraitDarkroomPageState extends State<PortraitDarkroomPage> {
     final rw = (_activeRegion['w'] as num?)?.toDouble() ?? 1.0;
     final rh = (_activeRegion['h'] as num?)?.toDouble() ?? 1.0;
     return Offset(rx + fx * rw, ry + fy * rh);
+  }
+
+  void _beginLiquifyDrag(Offset local, Size size, double aspect) {
+    final norm = _canvasToNorm(local, size, aspect);
+    if (norm == null) return;
+    setState(() {
+      _liquifyDragStart = local;
+      _liquifyDragCur = local;
+      _liquifyNormStart = norm;
+    });
+  }
+
+  void _endLiquifyDrag(Size size, double aspect) {
+    final startNorm = _liquifyNormStart;
+    final endLocal = _liquifyDragCur;
+    _cancelLiquifyDrag();
+    if (startNorm == null || endLocal == null) return;
+    final endNorm = _canvasToNorm(endLocal, size, aspect);
+    if (endNorm == null) return;
+    final dist = (endNorm - startNorm).distance;
+    if (dist < 0.002) return;
+    final stroke = PortraitLiquifyStroke(
+      fromX: startNorm.dx,
+      fromY: startNorm.dy,
+      toX: endNorm.dx,
+      toY: endNorm.dy,
+      radius: _liquifyRadius,
+      strength: _liquifyStrength,
+    );
+    _commitEdit(
+      _edit.copyWith(liquifyStrokes: [..._edit.liquifyStrokes, stroke]),
+      immediate: true,
+    );
+  }
+
+  void _cancelLiquifyDrag() {
+    if (_liquifyDragStart != null || _liquifyDragCur != null) {
+      setState(() {
+        _liquifyDragStart = null;
+        _liquifyDragCur = null;
+        _liquifyNormStart = null;
+      });
+    }
   }
 
   void _beginRepairStroke(Offset local, Size size, double aspect) {
@@ -3681,4 +3876,38 @@ class _PortraitSplitClipper extends CustomClipper<Rect> {
   @override
   bool shouldReclip(covariant _PortraitSplitClipper oldClipper) =>
       oldClipper.fraction != fraction;
+}
+
+class _LiquifyDragOverlayPainter extends CustomPainter {
+  const _LiquifyDragOverlayPainter({
+    required this.start,
+    required this.end,
+    required this.radiusPx,
+  });
+
+  final Offset start;
+  final Offset end;
+  final double radiusPx;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final circlePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..color = const Color(0xCC28D6C8);
+    canvas.drawCircle(start, radiusPx.clamp(10.0, 220.0), circlePaint);
+    final arrowPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.4
+      ..strokeCap = StrokeCap.round
+      ..color = const Color(0xFF4CF0E3);
+    canvas.drawLine(start, end, arrowPaint);
+    canvas.drawCircle(end, 4.0, Paint()..color = const Color(0xFF4CF0E3));
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquifyDragOverlayPainter oldDelegate) =>
+      oldDelegate.start != start ||
+      oldDelegate.end != end ||
+      oldDelegate.radiusPx != radiusPx;
 }

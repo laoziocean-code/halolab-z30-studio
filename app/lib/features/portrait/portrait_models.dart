@@ -411,25 +411,117 @@ class PortraitBackdropParams {
 
 class PortraitShapeParams {
   const PortraitShapeParams({
-    this.slimFace = 0.0, this.eyeEnlarge = 0.0, this.eyeHeight = 0.0, this.eyeTilt = 0.0,
-    this.noseSlim = 0.0, this.noseBridge = 0.0, this.noseLength = 0.0,
-    this.mouthSmile = 0.0, this.mouthWidth = 0.0, this.mouthThickness = 0.0,
+    this.slimFace = 0.0,
+    this.jawline = 0.0,
+    this.headSize = 0.0,
+    this.faceSymmetry = 0.0,
+    this.eyeEnlarge = 0.0,
+    this.eyeHeight = 0.0,
+    this.eyeTilt = 0.0,
+    this.noseSlim = 0.0,
+    this.noseBridge = 0.0,
+    this.noseLength = 0.0,
+    this.mouthSmile = 0.0,
+    this.mouthWidth = 0.0,
+    this.mouthThickness = 0.0,
+    this.waistSlim = 0.0,
+    this.shoulderSlim = 0.0,
+    this.legLength = 0.0,
   });
-  final double slimFace, eyeEnlarge, eyeHeight, eyeTilt, noseSlim, noseBridge, noseLength, mouthSmile, mouthWidth, mouthThickness;
+  final double slimFace,
+      jawline,
+      headSize,
+      faceSymmetry,
+      eyeEnlarge,
+      eyeHeight,
+      eyeTilt,
+      noseSlim,
+      noseBridge,
+      noseLength,
+      mouthSmile,
+      mouthWidth,
+      mouthThickness,
+      waistSlim,
+      shoulderSlim,
+      legLength;
   Map<String, dynamic> toJson() => {
-        'slimFace': slimFace, 'eyeEnlarge': eyeEnlarge, 'eyeHeight': eyeHeight, 'eyeTilt': eyeTilt,
-        'noseSlim': noseSlim, 'noseBridge': noseBridge, 'noseLength': noseLength,
-        'mouthSmile': mouthSmile, 'mouthWidth': mouthWidth, 'mouthThickness': mouthThickness,
+        'slimFace': slimFace,
+        'jawline': jawline,
+        'headSize': headSize,
+        'faceSymmetry': faceSymmetry,
+        'eyeEnlarge': eyeEnlarge,
+        'eyeHeight': eyeHeight,
+        'eyeTilt': eyeTilt,
+        'noseSlim': noseSlim,
+        'noseBridge': noseBridge,
+        'noseLength': noseLength,
+        'mouthSmile': mouthSmile,
+        'mouthWidth': mouthWidth,
+        'mouthThickness': mouthThickness,
+        'waistSlim': waistSlim,
+        'shoulderSlim': shoulderSlim,
+        'legLength': legLength,
       };
   factory PortraitShapeParams.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const PortraitShapeParams();
     double v(String k) => (json[k] as num?)?.toDouble() ?? 0.0;
     return PortraitShapeParams(
-      slimFace: v('slimFace'), eyeEnlarge: v('eyeEnlarge'), eyeHeight: v('eyeHeight'), eyeTilt: v('eyeTilt'),
-      noseSlim: v('noseSlim'), noseBridge: v('noseBridge'), noseLength: v('noseLength'),
-      mouthSmile: v('mouthSmile'), mouthWidth: v('mouthWidth'), mouthThickness: v('mouthThickness'),
+      slimFace: v('slimFace'),
+      jawline: v('jawline'),
+      headSize: v('headSize'),
+      faceSymmetry: v('faceSymmetry'),
+      eyeEnlarge: v('eyeEnlarge'),
+      eyeHeight: v('eyeHeight'),
+      eyeTilt: v('eyeTilt'),
+      noseSlim: v('noseSlim'),
+      noseBridge: v('noseBridge'),
+      noseLength: v('noseLength'),
+      mouthSmile: v('mouthSmile'),
+      mouthWidth: v('mouthWidth'),
+      mouthThickness: v('mouthThickness'),
+      waistSlim: v('waistSlim'),
+      shoulderSlim: v('shoulderSlim'),
+      legLength: v('legLength'),
     );
   }
+}
+
+/// 画布手动推拉液化笔触（归一化 `[0, 1]` 坐标，预览与全分辨率导出像素一致）。
+class PortraitLiquifyStroke {
+  const PortraitLiquifyStroke({
+    required this.fromX,
+    required this.fromY,
+    required this.toX,
+    required this.toY,
+    this.radius = 0.06,
+    this.strength = 0.55,
+  });
+
+  final double fromX;
+  final double fromY;
+  final double toX;
+  final double toY;
+  final double radius;
+  final double strength;
+
+  Map<String, dynamic> toJson() => {
+        'fromX': fromX,
+        'fromY': fromY,
+        'toX': toX,
+        'toY': toY,
+        'radius': radius,
+        'strength': strength,
+      };
+
+  factory PortraitLiquifyStroke.fromJson(Map<String, dynamic> json) =>
+      PortraitLiquifyStroke(
+        fromX: ((json['fromX'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+        fromY: ((json['fromY'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+        toX: ((json['toX'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+        toY: ((json['toY'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+        radius: ((json['radius'] as num?)?.toDouble() ?? 0.06).clamp(0.01, 0.35),
+        strength: ((json['strength'] as num?)?.toDouble() ?? 0.55).clamp(0.05, 1.0),
+      );
 }
 
 class PortraitHairParams {
@@ -544,6 +636,7 @@ class PortraitEditState {
     this.opacity = 1.0,
     this.flipHorizontal = false,
     this.rotationQuarter = 0,
+    this.liquifyStrokes = const <PortraitLiquifyStroke>[],
     this.masks = const <String, List<PortraitMaskStroke>>{},
     this.repairLayers = const <PortraitRepairLayer>[],
     this.faceParams = const <String, Map<String, dynamic>>{},
@@ -570,6 +663,8 @@ class PortraitEditState {
   final bool flipHorizontal;
   /// 顺时针 90° 旋转次数（0=0°, 1=90°, 2=180°, 3=270°），预览/人脸检测/导出同步生效。
   final int rotationQuarter;
+  /// 手动画布推拉液化笔触（分辨率无关，纳入撤销栈与 sidecar 持久化）。
+  final List<PortraitLiquifyStroke> liquifyStrokes;
   final Map<String, List<PortraitMaskStroke>> masks;
   final List<PortraitRepairLayer> repairLayers;
   final Map<String, Map<String, dynamic>> faceParams;
@@ -605,6 +700,7 @@ class PortraitEditState {
     double? opacity,
     bool? flipHorizontal,
     int? rotationQuarter,
+    List<PortraitLiquifyStroke>? liquifyStrokes,
     Map<String, List<PortraitMaskStroke>>? masks,
     List<PortraitRepairLayer>? repairLayers,
     Map<String, Map<String, dynamic>>? faceParams,
@@ -628,6 +724,7 @@ class PortraitEditState {
         opacity: (opacity ?? this.opacity).clamp(0.0, 1.0),
         flipHorizontal: flipHorizontal ?? this.flipHorizontal,
         rotationQuarter: ((rotationQuarter ?? this.rotationQuarter) % 4 + 4) % 4,
+        liquifyStrokes: liquifyStrokes ?? this.liquifyStrokes,
         masks: masks ?? this.masks,
         repairLayers: repairLayers ?? this.repairLayers,
         faceParams: faceParams ?? this.faceParams,
@@ -655,6 +752,8 @@ class PortraitEditState {
         'opacity': opacity,
         'flipHorizontal': flipHorizontal,
         if (rotationQuarter % 4 != 0) 'rotationQuarter': rotationQuarter % 4,
+        if (liquifyStrokes.isNotEmpty)
+          'liquifyStrokes': [for (final s in liquifyStrokes) s.toJson()],
         'subjectMatting':
             subjectMatting == 'selfie_only' ? 'selfie_only' : 'birefnet',
         if (faceParams.isNotEmpty) 'faceParams': faceParams,
@@ -728,6 +827,11 @@ class PortraitEditState {
       opacity: ((params['opacity'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
       flipHorizontal: params['flipHorizontal'] == true,
       rotationQuarter: (((params['rotationQuarter'] as num?)?.toInt() ?? 0) % 4 + 4) % 4,
+      liquifyStrokes: [
+        for (final item in (params['liquifyStrokes'] as List? ?? const []))
+          if (item is Map)
+            PortraitLiquifyStroke.fromJson(Map<String, dynamic>.from(item)),
+      ],
       masks: masksMap,
       repairLayers: [
         for (final item in (json['repairLayers'] as List? ?? const []))

@@ -630,6 +630,14 @@ impl RealPortraitEngine {
             let init_rot = rotation_quarter_of(&initial_params);
             let cache_dir = st.cache_dir.clone();
             fs::create_dir_all(&cache_dir).ok();
+            // Cap resident 16-bit sessions to <= 2 so switching photos never balloons RAM.
+            while st.sessions.len() >= 2 {
+                if let Some(evict_key) = st.sessions.keys().find(|k| k.as_str() != session_id).cloned() {
+                    st.sessions.remove(&evict_key);
+                } else {
+                    break;
+                }
+            }
             st.sessions.insert(session_id.to_string(), RealSession {
                 source_path: source_path.to_string(),
                 sha256: sha,
@@ -642,7 +650,7 @@ impl RealPortraitEngine {
                 repair_layers,
                 repaired_rgb16: None,
                 repair_footprint: None,
-                preview_base: if init_rot == 0 { preview_base } else { None },
+                preview_base: None,
                 preview_base16: None,
                 det: None,
                 det_matting: String::new(),
@@ -1134,18 +1142,24 @@ impl RealPortraitEngine {
         let (w, h) = rgb16_out.dimensions();
         if let Some(code) = check_cancel() { return Err(EngineError::new(code, "Full-resolution render cancelled")); }
         if output_format == "rgbaTile" {
-            let byte_len = (w as u64).saturating_mul(h as u64).saturating_mul(4);
-            if byte_len > MAX_RGBA_TILE_BYTES {
-                return Err(EngineError::new(ErrorCode::InvalidParams, format!("ROI RGBA payload ({byte_len} bytes) exceeds 120 MB limit; narrow region or use tempTiff")));
-            }
             let mut rgb8 = imageio::rgb16_to_rgb8(&rgb16_out);
+            let mut out_w = w;
+            let mut out_h = h;
+            let byte_len = (out_w as u64).saturating_mul(out_h as u64).saturating_mul(4);
+            if byte_len > MAX_RGBA_TILE_BYTES {
+                // Gracefully fit within 100 MB budget instead of throwing a jarring OOM dialog.
+                let scale = ((100.0 * 1024.0 * 1024.0) / (byte_len as f64)).sqrt();
+                out_w = ((out_w as f64 * scale).floor() as u32).max(16);
+                out_h = ((out_h as f64 * scale).floor() as u32).max(16);
+                rgb8 = image::imageops::resize(&rgb8, out_w, out_h, image::imageops::FilterType::Triangle);
+            }
             if flip_h { rgb8 = image::imageops::flip_horizontal(&rgb8); }
             let payload = rgb_to_rgba(&rgb8);
             let mut res = Value::object();
             res.insert("sessionId", session_id.into());
             res.insert("revision", snap.revision.into());
-            res.insert("width", w.into());
-            res.insert("height", h.into());
+            res.insert("width", out_w.into());
+            res.insert("height", out_h.into());
             res.insert("sourceWidth", full_w.into());
             res.insert("sourceHeight", full_h.into());
             res.insert("outputFormat", "rgbaTile".into());

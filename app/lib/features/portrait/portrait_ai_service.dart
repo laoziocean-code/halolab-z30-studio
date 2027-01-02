@@ -137,16 +137,22 @@ class PortraitAiPlan {
     final sh = sec('shape');
     final shape = includeShape
         ? PortraitShapeParams(
-            slimFace: numIn(sh, 'slimFace', 0.0, -25.0, 40.0),
-            eyeEnlarge: numIn(sh, 'eyeEnlarge', 0.0, -15.0, 30.0),
+            slimFace: numIn(sh, 'slimFace', 0.0, -25.0, 35.0),
+            jawline: numIn(sh, 'jawline', 0.0, -20.0, 35.0),
+            headSize: numIn(sh, 'headSize', 0.0, -15.0, 25.0),
+            faceSymmetry: numIn(sh, 'faceSymmetry', 0.0, 0.0, 55.0),
+            eyeEnlarge: numIn(sh, 'eyeEnlarge', 0.0, -15.0, 25.0),
             eyeHeight: numIn(sh, 'eyeHeight', 0.0, -15.0, 20.0),
             eyeTilt: numIn(sh, 'eyeTilt', 0.0, -15.0, 15.0),
             noseSlim: numIn(sh, 'noseSlim', 0.0, -20.0, 25.0),
             noseBridge: numIn(sh, 'noseBridge', 0.0, -15.0, 25.0),
             noseLength: numIn(sh, 'noseLength', 0.0, -15.0, 15.0),
-            mouthSmile: numIn(sh, 'mouthSmile', 0.0, -15.0, 25.0),
+            mouthSmile: numIn(sh, 'mouthSmile', 0.0, -15.0, 20.0),
             mouthWidth: numIn(sh, 'mouthWidth', 0.0, -15.0, 15.0),
             mouthThickness: numIn(sh, 'mouthThickness', 0.0, -15.0, 15.0),
+            waistSlim: numIn(sh, 'waistSlim', 0.0, -15.0, 30.0),
+            shoulderSlim: numIn(sh, 'shoulderSlim', 0.0, -15.0, 25.0),
+            legLength: numIn(sh, 'legLength', 0.0, 0.0, 25.0),
           )
         : const PortraitShapeParams();
 
@@ -228,9 +234,9 @@ class PortraitAiService {
   "plans": [
     {
       "id": "best",
-      "name": "方案名称（<=8字）",
-      "tagline": "一句话风格定位（<=16字）",
-      "reason": "为什么这套方案最适合当前照片（<=45字）",
+      "name": "最佳方案名",
+      "tagline": "一句话风格定位",
+      "reason": "为什么最适合当前照片",
       "isBest": true,
       "params": {
         "tone": {"exposureEv": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0, "warmth": 0.0, "saturation": 1.0},
@@ -242,11 +248,15 @@ class PortraitAiService {
         "hair": {"exposure": 0.0, "highlight": 0.10, "smooth": 0.15},
         "clothes": {"smooth": 0.15, "brightness": 0.0},
         "relight": {"exposureEv": 0.18, "warmth": 0.08, "offsetX": 0.0, "offsetY": -0.05, "radius": 1.1, "feather": 0.75},
-        "shape": {"slimFace": 8, "eyeEnlarge": 5, "mouthSmile": 4}
+        "shape": {"slimFace": 8, "jawline": 6, "faceSymmetry": 18, "eyeEnlarge": 5, "mouthSmile": 4}
       }
-    }
+    },
+    {"id": "variant_1", "name": "清透空气", "tagline": "微冷白通透光感", "reason": "轻盈通透", "isBest": false, "params": {"tone": {}, "skin": {}, "eyes": {}, "mouth": {}, "relight": {}, "shape": {}}},
+    {"id": "variant_2", "name": "杂志精修", "tagline": "高级立体光影", "reason": "商业质感", "isBest": false, "params": {"tone": {}, "skin": {}, "eyes": {}, "mouth": {}, "dodgeBurn": {}, "relight": {}, "shape": {}}},
+    {"id": "variant_3", "name": "暖调电影", "tagline": "柔暖氛围质感", "reason": "温润胶片感", "isBest": false, "params": {"tone": {}, "skin": {}, "eyes": {}, "mouth": {}, "backdrop": {}, "relight": {}, "shape": {}}}
   ]
 }
+⚠️ 务必在 plans 数组中严格输出 4 个完整的方案对象（每套都有真实完整的 params 数值），禁止只输出 1 套！
 ''';
 
   static Future<PortraitAiAdvice> analyzePortrait({
@@ -284,9 +294,9 @@ class PortraitAiService {
       userText: buf.toString(),
       imageBytesList: [bytes],
       maxImageEdge: 512,
-      maxTokens: 3200,
+      maxTokens: 4096,
       temperature: 0.30,
-      readTimeout: const Duration(seconds: 90),
+      readTimeout: const Duration(seconds: 95),
     );
 
     final root = res.json;
@@ -314,16 +324,17 @@ class PortraitAiService {
     if (plans.isEmpty) {
       throw StateError('AI 未返回有效修图方案，请重试或更换视觉模型');
     }
-    // 确保恰好第一套标记为最佳推荐
+    // 强制保障永远输出严格 4 套差异化方案（防止部分视觉模型只输出 1~2 套）
+    final completedPlans = ensureFourDistinctPlans(plans, hasPortrait: hasPortrait);
     final normalizedPlans = [
-      for (var i = 0; i < plans.length; i++)
+      for (var i = 0; i < completedPlans.length; i++)
         PortraitAiPlan(
-          id: plans[i].id,
-          name: plans[i].name,
-          tagline: plans[i].tagline,
-          reason: plans[i].reason,
+          id: completedPlans[i].id,
+          name: completedPlans[i].name,
+          tagline: completedPlans[i].tagline,
+          reason: completedPlans[i].reason,
           isBest: i == 0,
-          params: plans[i].params,
+          params: completedPlans[i].params,
         ),
     ];
 
@@ -338,5 +349,141 @@ class PortraitAiService {
       plans: normalizedPlans,
       providerTag: res.providerTag,
     );
+  }
+
+  /// 当视觉模型偷懒只返回 1~3 套方案时，基于第 1 套最佳诊断参数进行专业光学衍生，
+  /// 严格保障界面始终呈现 4 套有清晰区分度且真实可用的精修方案。
+  static List<PortraitAiPlan> ensureFourDistinctPlans(
+    List<PortraitAiPlan> raw, {
+    required bool hasPortrait,
+  }) {
+    final out = List<PortraitAiPlan>.from(raw);
+    if (out.length >= 4) return out.sublist(0, 4);
+    final base = out.first.params;
+
+    Map<String, dynamic> cloneSec(String key) {
+      final v = base[key];
+      return v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
+    }
+
+    double addVal(Map<String, dynamic> m, String key, double def, double delta, double lo, double hi) {
+      final cur = (m[key] is num) ? (m[key] as num).toDouble() : def;
+      return (cur + delta).clamp(lo, hi);
+    }
+
+    Map<String, dynamic> derive({
+      double evDelta = 0,
+      double contrastDelta = 0,
+      double warmthDelta = 0,
+      double satDelta = 0,
+      double shadowDelta = 0,
+      double highlightDelta = 0,
+      double smoothDelta = 0,
+      double dbDelta = 0,
+      double relightEvDelta = 0,
+      double backdropDelta = 0,
+      double symDelta = 0,
+    }) {
+      final tone = cloneSec('tone');
+      tone['exposureEv'] = addVal(tone, 'exposureEv', 0.0, evDelta, -0.9, 0.9);
+      tone['contrast'] = addVal(tone, 'contrast', 0.0, contrastDelta, -0.35, 0.40);
+      tone['warmth'] = addVal(tone, 'warmth', 0.0, warmthDelta, -0.38, 0.38);
+      tone['saturation'] = addVal(tone, 'saturation', 1.0, satDelta, 0.72, 1.32);
+      tone['shadows'] = addVal(tone, 'shadows', 0.0, shadowDelta, -0.40, 0.45);
+      tone['highlights'] = addVal(tone, 'highlights', 0.0, highlightDelta, -0.45, 0.40);
+      if (!hasPortrait) return {'tone': tone};
+
+      final skin = cloneSec('skin');
+      skin['smooth'] = addVal(skin, 'smooth', 0.22, smoothDelta, 0.0, 0.65);
+      skin['texturePreserve'] = addVal(skin, 'texturePreserve', 0.78, -smoothDelta * 0.25, 0.55, 0.95);
+      final eyes = cloneSec('eyes');
+      final mouth = cloneSec('mouth');
+      final db = cloneSec('dodgeBurn');
+      db['amount'] = addVal(db, 'amount', 0.10, dbDelta, -0.25, 0.42);
+      final relight = cloneSec('relight');
+      relight['exposureEv'] = addVal(relight, 'exposureEv', 0.12, relightEvDelta, -0.4, 0.75);
+      final backdrop = cloneSec('backdrop');
+      backdrop['amount'] = addVal(backdrop, 'amount', 0.12, backdropDelta, 0.0, 0.60);
+      final shape = cloneSec('shape');
+      if (symDelta > 0) {
+        shape['faceSymmetry'] = addVal(shape, 'faceSymmetry', 0.0, symDelta, 0.0, 40.0);
+      }
+      return {
+        'tone': tone,
+        'skin': skin,
+        'eyes': eyes,
+        'mouth': mouth,
+        'dodgeBurn': db,
+        'relight': relight,
+        'backdrop': backdrop,
+        'hair': cloneSec('hair'),
+        'clothes': cloneSec('clothes'),
+        'shape': shape,
+      };
+    }
+
+    final fallbacks = hasPortrait
+        ? <PortraitAiPlan>[
+            PortraitAiPlan(
+              id: 'derived_airy',
+              name: '清透空气感',
+              tagline: '微提亮·淡冷调·保留通透肤质',
+              reason: '柔和提亮暗部与面部补光，微降温去黄气，适合日常清爽人像。',
+              isBest: false,
+              params: derive(evDelta: 0.22, contrastDelta: -0.10, warmthDelta: -0.12, satDelta: -0.06, shadowDelta: 0.20, relightEvDelta: 0.18),
+            ),
+            PortraitAiPlan(
+              id: 'derived_editorial',
+              name: '杂志高级精修',
+              tagline: '立体光影·净肤去杂·轮廓微整',
+              reason: '强化中性灰立体塑形与背景净化，兼顾皮肤细腻与商业通透感。',
+              isBest: false,
+              params: derive(evDelta: 0.08, contrastDelta: 0.14, satDelta: -0.04, smoothDelta: 0.14, dbDelta: 0.16, backdropDelta: 0.22, symDelta: 15),
+            ),
+            PortraitAiPlan(
+              id: 'derived_warm_film',
+              name: '温润电影感',
+              tagline: '暖调氛围·柔和高光·克制耐看',
+              reason: '轻压高光并注入微暖胶片色调，突出居家/环境人文故事氛围。',
+              isBest: false,
+              params: derive(evDelta: -0.05, contrastDelta: 0.08, warmthDelta: 0.16, satDelta: 0.06, highlightDelta: -0.22, shadowDelta: 0.10),
+            ),
+          ]
+        : <PortraitAiPlan>[
+            PortraitAiPlan(
+              id: 'derived_bright',
+              name: '通透明亮',
+              tagline: '提亮暗部·清爽层次',
+              reason: '拉开暗部细节并增强整体通透感。',
+              isBest: false,
+              params: derive(evDelta: 0.25, shadowDelta: 0.22, highlightDelta: -0.12),
+            ),
+            PortraitAiPlan(
+              id: 'derived_contrast',
+              name: '高级电影反差',
+              tagline: '深沉影调·克制饱和',
+              reason: '强化明暗反差与冷峻色调。',
+              isBest: false,
+              params: derive(contrastDelta: 0.20, warmthDelta: -0.10, satDelta: -0.08),
+            ),
+            PortraitAiPlan(
+              id: 'derived_warm',
+              name: '暖阳胶片',
+              tagline: '温暖柔和·怀旧氛围',
+              reason: '增添温润暖调与柔和过渡。',
+              isBest: false,
+              params: derive(warmthDelta: 0.18, satDelta: 0.08, highlightDelta: -0.18),
+            ),
+          ];
+
+    final existingNames = out.map((e) => e.name).toSet();
+    for (final fb in fallbacks) {
+      if (out.length >= 4) break;
+      if (!existingNames.contains(fb.name)) {
+        out.add(fb);
+        existingNames.add(fb.name);
+      }
+    }
+    return out;
   }
 }

@@ -17,6 +17,7 @@ import '../core/theme.dart';
 import '../widgets/ai_color_sheet.dart';
 import '../widgets/ai_hub_dialog.dart';
 import '../widgets/liquid_glass.dart';
+import 'color_grading_presets.dart';
 
 /// Built-in film LUT catalog item loaded from `assets/presets_library/library_manifest.json`.
 class _FilmLutItem {
@@ -47,6 +48,10 @@ class _ColorGradeState {
     this.temperature = 0.0,
     this.tint = 0.0,
     this.saturation = 0.0,
+    this.clarity = 0.0,
+    this.dehaze = 0.0,
+    this.sharpen = 0.0,
+    this.vignette = 0.0,
     this.hslHue = const [0, 0, 0, 0, 0, 0, 0, 0],
     this.hslSat = const [0, 0, 0, 0, 0, 0, 0, 0],
     this.hslLum = const [0, 0, 0, 0, 0, 0, 0, 0],
@@ -61,6 +66,15 @@ class _ColorGradeState {
     this.grainLevel = 0.0,
     this.burnMode = 0,
     this.rotationQuarter = 0,
+    this.straightenDeg = 0.0,
+    this.flipH = false,
+    this.flipV = false,
+    this.cropLeft = 0.0,
+    this.cropTop = 0.0,
+    this.cropRight = 1.0,
+    this.cropBottom = 1.0,
+    this.cropAspect = 'free',
+    this.activeLrPresetId,
     this.customRecipeOverride,
   });
 
@@ -73,6 +87,10 @@ class _ColorGradeState {
   final double temperature; // -1..1
   final double tint; // -1..1
   final double saturation; // -1..1
+  final double clarity; // -1..1
+  final double dehaze; // -1..1
+  final double sharpen; // 0..1
+  final double vignette; // -1..1
   final List<double> hslHue; // 8 bands -1..1
   final List<double> hslSat; // 8 bands -1..1
   final List<double> hslLum; // 8 bands -1..1
@@ -87,6 +105,15 @@ class _ColorGradeState {
   final double grainLevel; // 0..1
   final int burnMode; // 0..4
   final int rotationQuarter; // 0..3
+  final double straightenDeg; // -15..15
+  final bool flipH;
+  final bool flipV;
+  final double cropLeft;
+  final double cropTop;
+  final double cropRight;
+  final double cropBottom;
+  final String cropAspect; // free | orig | 1:1 | 4:3 | 3:2 | 4:5 | 16:9 | 9:16
+  final String? activeLrPresetId;
   final AiColorRecipe? customRecipeOverride;
 
   bool get isBasicModified =>
@@ -98,7 +125,21 @@ class _ColorGradeState {
       blacks.abs() > 1e-3 ||
       temperature.abs() > 1e-3 ||
       tint.abs() > 1e-3 ||
-      saturation.abs() > 1e-3;
+      saturation.abs() > 1e-3 ||
+      clarity.abs() > 1e-3 ||
+      dehaze.abs() > 1e-3 ||
+      sharpen > 1e-3 ||
+      vignette.abs() > 1e-3;
+
+  bool get isCropModified =>
+      rotationQuarter % 4 != 0 ||
+      straightenDeg.abs() > 0.05 ||
+      flipH ||
+      flipV ||
+      cropLeft > 1e-3 ||
+      cropTop > 1e-3 ||
+      cropRight < 0.999 ||
+      cropBottom < 0.999;
 
   bool get isHslModified =>
       hslHue.any((v) => v.abs() > 1e-3) ||
@@ -116,7 +157,12 @@ class _ColorGradeState {
       burnMode > 0;
 
   bool get isIdentity =>
-      !isBasicModified && !isHslModified && !isGradingModified && !isFilmModified && customRecipeOverride == null;
+      !isBasicModified &&
+      !isCropModified &&
+      !isHslModified &&
+      !isGradingModified &&
+      !isFilmModified &&
+      customRecipeOverride == null;
 
   _ColorGradeState copyWith({
     double? exposure,
@@ -128,6 +174,10 @@ class _ColorGradeState {
     double? temperature,
     double? tint,
     double? saturation,
+    double? clarity,
+    double? dehaze,
+    double? sharpen,
+    double? vignette,
     List<double>? hslHue,
     List<double>? hslSat,
     List<double>? hslLum,
@@ -142,6 +192,15 @@ class _ColorGradeState {
     double? grainLevel,
     int? burnMode,
     int? rotationQuarter,
+    double? straightenDeg,
+    bool? flipH,
+    bool? flipV,
+    double? cropLeft,
+    double? cropTop,
+    double? cropRight,
+    double? cropBottom,
+    String? cropAspect,
+    Object? activeLrPresetId = _unset,
     Object? customRecipeOverride = _unset,
   }) =>
       _ColorGradeState(
@@ -154,6 +213,10 @@ class _ColorGradeState {
         temperature: temperature ?? this.temperature,
         tint: tint ?? this.tint,
         saturation: saturation ?? this.saturation,
+        clarity: clarity ?? this.clarity,
+        dehaze: dehaze ?? this.dehaze,
+        sharpen: sharpen ?? this.sharpen,
+        vignette: vignette ?? this.vignette,
         hslHue: hslHue ?? this.hslHue,
         hslSat: hslSat ?? this.hslSat,
         hslLum: hslLum ?? this.hslLum,
@@ -168,9 +231,46 @@ class _ColorGradeState {
         grainLevel: grainLevel ?? this.grainLevel,
         burnMode: burnMode ?? this.burnMode,
         rotationQuarter: ((rotationQuarter ?? this.rotationQuarter) % 4 + 4) % 4,
+        straightenDeg: (straightenDeg ?? this.straightenDeg).clamp(-15.0, 15.0),
+        flipH: flipH ?? this.flipH,
+        flipV: flipV ?? this.flipV,
+        cropLeft: (cropLeft ?? this.cropLeft).clamp(0.0, 0.92),
+        cropTop: (cropTop ?? this.cropTop).clamp(0.0, 0.92),
+        cropRight: (cropRight ?? this.cropRight).clamp(0.08, 1.0),
+        cropBottom: (cropBottom ?? this.cropBottom).clamp(0.08, 1.0),
+        cropAspect: cropAspect ?? this.cropAspect,
+        activeLrPresetId: identical(activeLrPresetId, _unset)
+            ? this.activeLrPresetId
+            : activeLrPresetId as String?,
         customRecipeOverride: identical(customRecipeOverride, _unset)
             ? this.customRecipeOverride
             : customRecipeOverride as AiColorRecipe?,
+      );
+
+  _ColorGradeState applyLrPreset(LrColorPreset p) => copyWith(
+        exposure: p.exposure,
+        contrast: p.contrast,
+        highlights: p.highlights,
+        shadows: p.shadows,
+        whites: p.whites,
+        blacks: p.blacks,
+        temperature: p.temperature,
+        tint: p.tint,
+        saturation: p.saturation,
+        clarity: p.clarity,
+        dehaze: p.dehaze,
+        sharpen: p.sharpen,
+        vignette: p.vignette,
+        hslHue: List<double>.from(p.hslHue),
+        hslSat: List<double>.from(p.hslSat),
+        hslLum: List<double>.from(p.hslLum),
+        gradingHue: List<double>.from(p.gradingHue),
+        gradingSat: List<double>.from(p.gradingSat),
+        gradingLum: List<double>.from(p.gradingLum),
+        gradingBalance: p.gradingBalance,
+        grainLevel: p.grainLevel,
+        activeLrPresetId: p.id,
+        customRecipeOverride: null,
       );
 
   static const Object _unset = Object();
@@ -297,28 +397,58 @@ Uint8List _rotateRgbaQuarter(Uint8List src, int w, int h, int quarter) {
   return dst;
 }
 
-/// Isolate worker running the full Rust grading + film LUT + grain + burn + histogram pipeline.
-Future<({Uint8List rgba, int width, int height, HistogramData? hist})?> _runGradeInIsolate({
+/// Isolate worker running geometry (rotate/straighten/flip/crop) + Rust grading + film LUT +
+/// Lightroom presence/effects (Clarity/Dehaze/Sharpen/Vignette) + histogram pipeline.
+Future<({Uint8List origRgba, Uint8List rgba, int width, int height, HistogramData? hist})?> _runGradeInIsolate({
   required String? libPath,
   required Uint8List srcRgba,
   required int srcW,
   required int srcH,
   required int rotationQuarter,
+  required double straightenDeg,
+  required bool flipH,
+  required bool flipV,
+  required double cropLeft,
+  required double cropTop,
+  required double cropRight,
+  required double cropBottom,
+  required bool applyCrop,
   required List<double> recipeFloats,
   required bool applyRecipe,
   required String? cubeText,
   required double filmStrength,
   required double grainLevel,
   required int burnMode,
+  required double clarity,
+  required double dehaze,
+  required double sharpen,
+  required double vignette,
   required int seed,
 }) {
   return Isolate.run(() {
     final core = (libPath != null ? Z30NativeCore.openAt(libPath) : null) ?? Z30NativeCore.tryLoad();
     final q = ((rotationQuarter % 4) + 4) % 4;
     final swap = q == 1 || q == 3;
-    final w = swap ? srcH : srcW;
-    final h = swap ? srcW : srcH;
-    var rgba = q == 0 ? Uint8List.fromList(srcRgba) : _rotateRgbaQuarter(srcRgba, srcW, srcH, q);
+    final rw = swap ? srcH : srcW;
+    final rh = swap ? srcW : srcH;
+    final rotated = q == 0 ? Uint8List.fromList(srcRgba) : _rotateRgbaQuarter(srcRgba, srcW, srcH, q);
+    final geom = applyGeometryTransformRgba(
+      src: rotated,
+      w: rw,
+      h: rh,
+      flipH: flipH,
+      flipV: flipV,
+      straightenDeg: straightenDeg,
+      cropLeft: cropLeft,
+      cropTop: cropTop,
+      cropRight: cropRight,
+      cropBottom: cropBottom,
+      applyCrop: applyCrop,
+    );
+    final w = geom.width;
+    final h = geom.height;
+    final origRgba = Uint8List.fromList(geom.rgba);
+    var rgba = geom.rgba;
 
     if (core != null) {
       if (applyRecipe) {
@@ -343,10 +473,18 @@ Future<({Uint8List rgba, int width, int height, HistogramData? hist})?> _runGrad
         );
         if (developed != null) rgba = developed;
       }
-      final hist = core.computeHistogramRgba(rgba, w, h);
-      return (rgba: rgba, width: w, height: h, hist: hist);
     }
-    return (rgba: rgba, width: w, height: h, hist: null);
+    applyLrPresenceAndEffects(
+      rgba: rgba,
+      w: w,
+      h: h,
+      clarity: clarity,
+      dehaze: dehaze,
+      sharpen: sharpen,
+      vignette: vignette,
+    );
+    final hist = core?.computeHistogramRgba(rgba, w, h);
+    return (origRgba: origRgba, rgba: rgba, width: w, height: h, hist: hist);
   });
 }
 
@@ -389,9 +527,11 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
   String _filmCategory = 'all';
   String _filmSearch = '';
 
-  String _activeTab = 'basic'; // basic | hsl | grading | film | ai
+  String _activeTab = 'basic'; // presets | basic | crop | hsl | grading | film | ai
   int _selectedHslBand = 0; // 0..7
   int _selectedGradeZone = 0; // 0=shadows, 1=midtones, 2=highlights
+  String? _cropDragHandle; // tl|tr|bl|br|l|r|t|b|move
+  Offset? _cropDragPrevNorm;
 
   String _viewMode = 'effect'; // original | split | side_by_side | effect
   double _splitPos = 0.5;
@@ -546,13 +686,20 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
     final bd = await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
     final w = frame.image.width;
     final h = frame.image.height;
+    // Always keep only a compact <=512px PNG (~150KB) for AI instead of multi-MB original bytes.
+    Uint8List aiPng;
+    try {
+      aiPng = await AiColorService.encodeUiImageToPng(frame.image, maxEdge: 512);
+    } catch (_) {
+      aiPng = bytes;
+    }
     frame.image.dispose();
     if (bd == null) return null;
     return _LoadedImage(
       rgba: Uint8List.fromList(bd.buffer.asUint8List()),
       width: w,
       height: h,
-      encodedForAi: bytes,
+      encodedForAi: aiPng,
     );
   }
 
@@ -585,7 +732,8 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
       if (loaded == null) {
         loaded = await _decodePhoto(path, maxEdge: 1280);
         if (loaded != null) {
-          if (_decodedCache.length >= 12) {
+          // Cap decoded preview RAM cache to <= 3 photos to keep memory footprint lean.
+          while (_decodedCache.length >= 3) {
             _decodedCache.remove(_decodedCache.keys.first);
           }
           _decodedCache[path] = loaded;
@@ -687,34 +835,40 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
           g.isGradingModified ||
           g.customRecipeOverride != null;
       final q = g.rotationQuarter % 4;
-      final origRgba = q == 0
-          ? loaded.rgba
-          : _rotateRgbaQuarter(loaded.rgba, loaded.width, loaded.height, q);
-      final origW = (q == 1 || q == 3) ? loaded.height : loaded.width;
-      final origH = (q == 1 || q == 3) ? loaded.width : loaded.height;
-      final origImg = await _rgbaToUiImage(origRgba, origW, origH);
-
+      final inCropTab = _activeTab == 'crop';
       final result = await _runGradeInIsolate(
         libPath: Z30NativeCore.libraryPath,
         srcRgba: loaded.rgba,
         srcW: loaded.width,
         srcH: loaded.height,
         rotationQuarter: q,
+        straightenDeg: g.straightenDeg,
+        flipH: g.flipH,
+        flipV: g.flipV,
+        cropLeft: g.cropLeft,
+        cropTop: g.cropTop,
+        cropRight: g.cropRight,
+        cropBottom: g.cropBottom,
+        applyCrop: !inCropTab,
         recipeFloats: recipe.toFloatList(),
         applyRecipe: applyRecipe,
         cubeText: cubeText,
         filmStrength: g.filmStrength,
         grainLevel: g.grainLevel,
         burnMode: g.burnMode,
+        clarity: g.clarity,
+        dehaze: g.dehaze,
+        sharpen: g.sharpen,
+        vignette: g.vignette,
         seed: path.hashCode & 0xFFFF,
       );
 
       if (!mounted || epoch != _renderEpoch) {
-        origImg.dispose();
         return;
       }
 
       if (result != null) {
+        final origImg = await _rgbaToUiImage(result.origRgba, result.width, result.height);
         final gradedImg = await _rgbaToUiImage(result.rgba, result.width, result.height);
         if (!mounted || epoch != _renderEpoch) {
           origImg.dispose();
@@ -734,7 +888,6 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
         oldOrig?.dispose();
         oldGraded?.dispose();
       } else {
-        origImg.dispose();
         if (mounted) setState(() => _rendering = false);
       }
     } catch (e) {
@@ -838,12 +991,24 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
         srcW: full.width,
         srcH: full.height,
         rotationQuarter: g.rotationQuarter,
+        straightenDeg: g.straightenDeg,
+        flipH: g.flipH,
+        flipV: g.flipV,
+        cropLeft: g.cropLeft,
+        cropTop: g.cropTop,
+        cropRight: g.cropRight,
+        cropBottom: g.cropBottom,
+        applyCrop: true,
         recipeFloats: g.toAiColorRecipe().toFloatList(),
         applyRecipe: applyRecipe,
         cubeText: cubeText,
         filmStrength: g.filmStrength,
         grainLevel: g.grainLevel,
         burnMode: g.burnMode,
+        clarity: g.clarity,
+        dehaze: g.dehaze,
+        sharpen: g.sharpen,
+        vignette: g.vignette,
         seed: path.hashCode & 0xFFFF,
       );
       if (res == null) throw StateError('色彩渲染管线返回为空');
@@ -1147,6 +1312,9 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
                           builder: (_, constraints) {
                             final orig = _originalImg ?? _gradedImg!;
                             final eff = _gradedImg ?? _originalImg!;
+                            if (_activeTab == 'crop') {
+                              return _buildInteractiveCropOverlay(eff, constraints);
+                            }
                             if (_viewMode == 'side_by_side' && !_holdBefore) {
                               return Row(
                                 children: [
@@ -1290,14 +1458,18 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
   Widget _buildRightWorkbench() {
     final g = _grade;
     const tabs = [
-      (id: 'basic', label: '基础', icon: Icons.tune_rounded, tip: '曝光 · 对比 · 高光阴影 · 白平衡 · 饱和'),
+      (id: 'presets', label: '预设', icon: Icons.auto_fix_high_rounded, tip: '10 套摄影师高频常用 Lightroom 专业预设'),
+      (id: 'basic', label: '基础', icon: Icons.tune_rounded, tip: '自动白平衡 · 曝光对比 · 清晰度 · 去朦胧 · 锐化 · 暗角'),
+      (id: 'crop', label: '裁剪', icon: Icons.crop_rotate_rounded, tip: '构图比例裁剪 · -15°~+15° 自由拉直 · 旋转翻转'),
       (id: 'hsl', label: 'HSL', icon: Icons.color_lens_outlined, tip: '8 色相精准混色器（点色即调）'),
       (id: 'grading', label: '分级', icon: Icons.tonality_rounded, tip: '阴影 / 中间调 / 高光三区色彩分级'),
       (id: 'film', label: '胶片', icon: Icons.movie_filter_outlined, tip: '内置胶片 LUT 库 · 35mm 颗粒 · 漏光烧片'),
       (id: 'ai', label: 'AI', icon: Icons.auto_awesome_rounded, tip: 'AI 色彩逆向 · 3 档方案 · 我的配方'),
     ];
     bool tabModified(String id) => switch (id) {
+          'presets' => g.activeLrPresetId != null,
           'basic' => g.isBasicModified,
+          'crop' => g.isCropModified,
           'hsl' => g.isHslModified,
           'grading' => g.isGradingModified,
           'film' => g.isFilmModified,
@@ -1364,7 +1536,14 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
                     child: InkWell(
                       key: ValueKey('color_tab_${tab.id}'),
                       borderRadius: BorderRadius.circular(9),
-                      onTap: () => setState(() => _activeTab = tab.id),
+                      onTap: () {
+                        final wasCrop = _activeTab == 'crop';
+                        final isCrop = tab.id == 'crop';
+                        setState(() => _activeTab = tab.id);
+                        if (wasCrop != isCrop) {
+                          _scheduleRender(immediate: true);
+                        }
+                      },
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 140),
                         width: double.infinity,
@@ -1432,8 +1611,12 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
 
   List<Widget> _buildActiveTabContent() {
     switch (_activeTab) {
+      case 'presets':
+        return _buildLrPresetsTab();
       case 'basic':
         return _buildBasicTab();
+      case 'crop':
+        return _buildCropTab();
       case 'hsl':
         return _buildHslTab();
       case 'grading':
@@ -1444,6 +1627,345 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
       default:
         return _buildAiTab();
     }
+  }
+
+  List<Widget> _buildLrPresetsTab() {
+    final g = _grade;
+    return [
+      _sectionHeader('专业 Lightroom 常用预设 (10 套)', onReset: () {
+        _updateGrade(const _ColorGradeState(), immediate: true);
+      }),
+      Text(
+        '点击一键应用真实色彩配方（含曲线/HSL/三区/质感），套用后可去「基础/HSL/胶片」任意微调。',
+        style: TextStyle(fontSize: 10.5, color: HaloColors.inkMuted, height: 1.4),
+      ),
+      const SizedBox(height: 8),
+      for (final p in kBuiltInLrPresets)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: InkWell(
+            key: ValueKey('lr_preset_${p.id}'),
+            borderRadius: BorderRadius.circular(9),
+            onTap: () {
+              _updateGrade(g.applyLrPreset(p), immediate: true);
+              widget.state.showToast('已应用 LR 预设「${p.name}」');
+            },
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(9),
+                color: g.activeLrPresetId == p.id ? HaloColors.tealSoftBg : HaloColors.surfaceSunken,
+                border: Border.all(
+                  color: g.activeLrPresetId == p.id
+                      ? HaloColors.teal.withValues(alpha: 0.6)
+                      : HaloColors.hairline,
+                ),
+              ),
+              child: Row(
+                children: [
+                  // 3-dot palette swatch
+                  Column(
+                    children: [
+                      for (final hex in p.swatches)
+                        Container(
+                          width: 10,
+                          height: 10,
+                          margin: const EdgeInsets.symmetric(vertical: 1.2),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color(hex),
+                            border: Border.all(color: Colors.white24, width: 0.6),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              p.name,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: g.activeLrPresetId == p.id ? HaloColors.tealBright : HaloColors.ink,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(4),
+                                color: HaloColors.surface,
+                                border: Border.all(color: HaloColors.hairline),
+                              ),
+                              child: Text(p.category, style: TextStyle(fontSize: 9.5, color: HaloColors.inkMuted)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(p.tagline, style: TextStyle(fontSize: 10.5, color: HaloColors.inkSecondary)),
+                      ],
+                    ),
+                  ),
+                  if (g.activeLrPresetId == p.id)
+                    Icon(Icons.check_circle_rounded, size: 16, color: HaloColors.tealBright),
+                ],
+              ),
+            ),
+          ),
+        ),
+    ];
+  }
+
+  void _applyCropAspect(String aspectId) {
+    final g = _grade;
+    final img = _gradedImg ?? _originalImg;
+    if (aspectId == 'free' || img == null) {
+      _updateGrade(g.copyWith(cropAspect: aspectId), immediate: false);
+      return;
+    }
+    final imgAspect = img.width / math.max(1, img.height);
+    final targetRatio = switch (aspectId) {
+      'orig' => imgAspect,
+      '1:1' => 1.0,
+      '4:3' => 4.0 / 3.0,
+      '3:2' => 3.0 / 2.0,
+      '4:5' => 4.0 / 5.0,
+      '16:9' => 16.0 / 9.0,
+      '9:16' => 9.0 / 16.0,
+      _ => imgAspect,
+    };
+    // Fit largest centered crop box with targetRatio inside normalized [0,1]x[0,1].
+    double wNorm;
+    double hNorm;
+    if (targetRatio > imgAspect) {
+      wNorm = 1.0;
+      hNorm = (imgAspect / targetRatio).clamp(0.1, 1.0);
+    } else {
+      hNorm = 1.0;
+      wNorm = (targetRatio / imgAspect).clamp(0.1, 1.0);
+    }
+    final l = (1.0 - wNorm) * 0.5;
+    final t = (1.0 - hNorm) * 0.5;
+    _updateGrade(
+      g.copyWith(
+        cropAspect: aspectId,
+        cropLeft: l,
+        cropTop: t,
+        cropRight: l + wNorm,
+        cropBottom: t + hNorm,
+      ),
+      immediate: false,
+    );
+  }
+
+  List<Widget> _buildCropTab() {
+    final g = _grade;
+    const ratios = [
+      ('free', '自由'),
+      ('orig', '原比例'),
+      ('1:1', '1:1'),
+      ('4:3', '4:3'),
+      ('3:2', '3:2'),
+      ('4:5', '4:5'),
+      ('16:9', '16:9'),
+      ('9:16', '9:16'),
+    ];
+    return [
+      _sectionHeader('裁剪与自由拉直', onReset: () {
+        _updateGrade(
+          g.copyWith(
+            rotationQuarter: 0,
+            straightenDeg: 0.0,
+            flipH: false,
+            flipV: false,
+            cropLeft: 0.0,
+            cropTop: 0.0,
+            cropRight: 1.0,
+            cropBottom: 1.0,
+            cropAspect: 'free',
+          ),
+          immediate: true,
+        );
+      }),
+      Text(
+        '直接在左侧画布拖动裁剪框四边/四角或框内平移；切换回其他分类或导出时自动应用裁剪。',
+        style: TextStyle(fontSize: 10.5, color: HaloColors.inkMuted, height: 1.4),
+      ),
+      const SizedBox(height: 8),
+      Text('构图比例', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 5,
+        runSpacing: 5,
+        children: [
+          for (final (id, lbl) in ratios)
+            GlassCapsule(
+              label: lbl,
+              selected: g.cropAspect == id,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              onTap: () => _applyCropAspect(id),
+            ),
+        ],
+      ),
+      Divider(height: 16, color: HaloColors.hairline),
+      _slider(
+        '自由角度拉直（自动防黑边）',
+        g.straightenDeg,
+        -15.0,
+        15.0,
+        display: '${g.straightenDeg >= 0 ? '+' : ''}${g.straightenDeg.toStringAsFixed(1)}°',
+        onChanged: (v) => _updateGrade(g.copyWith(straightenDeg: v), recordUndo: false),
+        onEnd: (v) => _updateGrade(g.copyWith(straightenDeg: v), immediate: true),
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          GlassButton(
+            label: '左旋 90°',
+            icon: Icons.rotate_left_rounded,
+            compact: true,
+            onPressed: () => _updateGrade(g.copyWith(rotationQuarter: g.rotationQuarter - 1), immediate: true),
+          ),
+          GlassButton(
+            label: '右旋 90°',
+            icon: Icons.rotate_right_rounded,
+            compact: true,
+            onPressed: () => _updateGrade(g.copyWith(rotationQuarter: g.rotationQuarter + 1), immediate: true),
+          ),
+          GlassCapsule(
+            label: '水平镜像',
+            icon: Icons.flip_rounded,
+            selected: g.flipH,
+            onTap: () => _updateGrade(g.copyWith(flipH: !g.flipH), immediate: true),
+          ),
+          GlassCapsule(
+            label: '垂直翻转',
+            icon: Icons.flip_rounded,
+            selected: g.flipV,
+            onTap: () => _updateGrade(g.copyWith(flipV: !g.flipV), immediate: true),
+          ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      SizedBox(
+        width: double.infinity,
+        child: GlassButton(
+          label: '完成裁剪并查看成片',
+          icon: Icons.check_rounded,
+          primary: true,
+          compact: true,
+          onPressed: () {
+            setState(() => _activeTab = 'basic');
+            _scheduleRender(immediate: true);
+          },
+        ),
+      ),
+    ];
+  }
+
+  Widget _buildInteractiveCropOverlay(ui.Image img, BoxConstraints constraints) {
+    final g = _grade;
+    final boxW = constraints.maxWidth;
+    final boxH = constraints.maxHeight;
+    final imgAspect = img.width / math.max(1, img.height);
+    final boxAspect = boxW / math.max(1, boxH);
+    late final double fitW;
+    late final double fitH;
+    if (boxAspect > imgAspect) {
+      fitH = boxH;
+      fitW = boxH * imgAspect;
+    } else {
+      fitW = boxW;
+      fitH = boxW / imgAspect;
+    }
+    final offX = (boxW - fitW) * 0.5;
+    final offY = (boxH - fitH) * 0.5;
+    final imgRect = Rect.fromLTWH(offX, offY, fitW, fitH);
+    final cropRect = Rect.fromLTRB(
+      offX + g.cropLeft * fitW,
+      offY + g.cropTop * fitH,
+      offX + g.cropRight * fitW,
+      offY + g.cropBottom * fitH,
+    );
+
+    Offset toNorm(Offset local) => Offset(
+          ((local.dx - offX) / math.max(1.0, fitW)).clamp(0.0, 1.0),
+          ((local.dy - offY) / math.max(1.0, fitH)).clamp(0.0, 1.0),
+        );
+
+    String pickHandle(Offset local) {
+      const tol = 22.0;
+      if ((local - cropRect.topLeft).distance <= tol) return 'tl';
+      if ((local - cropRect.topRight).distance <= tol) return 'tr';
+      if ((local - cropRect.bottomLeft).distance <= tol) return 'bl';
+      if ((local - cropRect.bottomRight).distance <= tol) return 'br';
+      if ((local.dx - cropRect.left).abs() <= tol && local.dy >= cropRect.top && local.dy <= cropRect.bottom) return 'l';
+      if ((local.dx - cropRect.right).abs() <= tol && local.dy >= cropRect.top && local.dy <= cropRect.bottom) return 'r';
+      if ((local.dy - cropRect.top).abs() <= tol && local.dx >= cropRect.left && local.dx <= cropRect.right) return 't';
+      if ((local.dy - cropRect.bottom).abs() <= tol && local.dx >= cropRect.left && local.dx <= cropRect.right) return 'b';
+      if (cropRect.contains(local)) return 'move';
+      return '';
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (d) {
+        _cropDragHandle = pickHandle(d.localPosition);
+        _cropDragPrevNorm = toNorm(d.localPosition);
+      },
+      onPanUpdate: (d) {
+        final handle = _cropDragHandle;
+        final prev = _cropDragPrevNorm;
+        if (handle == null || handle.isEmpty || prev == null) return;
+        final cur = toNorm(d.localPosition);
+        final dx = cur.dx - prev.dx;
+        final dy = cur.dy - prev.dy;
+        _cropDragPrevNorm = cur;
+        var l = g.cropLeft;
+        var t = g.cropTop;
+        var r = g.cropRight;
+        var b = g.cropBottom;
+        const minSpan = 0.08;
+        if (handle == 'move') {
+          final wSpan = r - l;
+          final hSpan = b - t;
+          l = (l + dx).clamp(0.0, 1.0 - wSpan);
+          t = (t + dy).clamp(0.0, 1.0 - hSpan);
+          r = l + wSpan;
+          b = t + hSpan;
+        } else {
+          if (handle.contains('l')) l = (l + dx).clamp(0.0, r - minSpan);
+          if (handle.contains('r')) r = (r + dx).clamp(l + minSpan, 1.0);
+          if (handle.contains('t')) t = (t + dy).clamp(0.0, b - minSpan);
+          if (handle.contains('b')) b = (b + dy).clamp(t + minSpan, 1.0);
+        }
+        _updateGrade(
+          g.copyWith(cropLeft: l, cropTop: t, cropRight: r, cropBottom: b, cropAspect: 'free'),
+          recordUndo: false,
+          immediate: false,
+        );
+      },
+      onPanEnd: (_) {
+        _cropDragHandle = null;
+        _cropDragPrevNorm = null;
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          RawImage(image: img, fit: BoxFit.contain),
+          CustomPaint(
+            painter: _CropBoxOverlayPainter(imgRect: imgRect, cropRect: cropRect),
+          ),
+        ],
+      ),
+    );
   }
 
   List<Widget> _buildBasicTab() {
@@ -1461,10 +1983,38 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
             temperature: 0,
             tint: 0,
             saturation: 0,
+            clarity: 0,
+            dehaze: 0,
+            sharpen: 0,
+            vignette: 0,
           ),
           immediate: true,
         );
       }),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Row(
+          children: [
+            Expanded(
+              child: GlassButton(
+                label: '自动白平衡 (Auto WB)',
+                icon: Icons.wb_auto_outlined,
+                compact: true,
+                onPressed: () {
+                  final loaded = _currentPath != null ? _decodedCache[_currentPath!] : null;
+                  if (loaded == null) return;
+                  final wb = estimateAutoWhiteBalance(loaded.rgba, loaded.width, loaded.height);
+                  _updateGrade(
+                    g.copyWith(temperature: wb.temperature, tint: wb.tint),
+                    immediate: true,
+                  );
+                  widget.state.showToast('已自动校正白平衡（色温 ${(wb.temperature * 100).round()} / 色调 ${(wb.tint * 100).round()}）');
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
       _slider('曝光 EV', g.exposure, -1.0, 1.0,
           display: '${g.exposure >= 0 ? '+' : ''}${(g.exposure * 2.0).toStringAsFixed(2)}',
           onChanged: (v) => _updateGrade(g.copyWith(exposure: v), recordUndo: false),
@@ -1502,6 +2052,26 @@ class _ColorGradingWorkbenchState extends State<ColorGradingWorkbench> {
           display: '${(g.saturation * 100).round()}',
           onChanged: (v) => _updateGrade(g.copyWith(saturation: v), recordUndo: false),
           onEnd: (v) => _updateGrade(g.copyWith(saturation: v), immediate: true)),
+      Divider(height: 16, color: HaloColors.hairline),
+      Text('质感与细节 (Lightroom 偏好)',
+          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: HaloColors.ink)),
+      const SizedBox(height: 4),
+      _slider('清晰度 Clarity', g.clarity, -1.0, 1.0,
+          display: '${(g.clarity * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(clarity: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(clarity: v), immediate: true)),
+      _slider('去朦胧 Dehaze', g.dehaze, -1.0, 1.0,
+          display: '${(g.dehaze * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(dehaze: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(dehaze: v), immediate: true)),
+      _slider('锐化 Sharpen', g.sharpen, 0.0, 1.0,
+          display: '${(g.sharpen * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(sharpen: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(sharpen: v), immediate: true)),
+      _slider('暗角 Vignette', g.vignette, -1.0, 1.0,
+          display: '${(g.vignette * 100).round()}',
+          onChanged: (v) => _updateGrade(g.copyWith(vignette: v), recordUndo: false),
+          onEnd: (v) => _updateGrade(g.copyWith(vignette: v), immediate: true)),
     ];
   }
 
@@ -2002,4 +2572,62 @@ class _ColorHistogramPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ColorHistogramPainter oldDelegate) => oldDelegate.hist != hist;
+}
+
+class _CropBoxOverlayPainter extends CustomPainter {
+  const _CropBoxOverlayPainter({required this.imgRect, required this.cropRect});
+  final Rect imgRect;
+  final Rect cropRect;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Dim outside crop region
+    final dimPaint = Paint()..color = const Color(0x96000000);
+    final outer = Path()..addRect(imgRect);
+    final inner = Path()..addRect(cropRect);
+    final mask = Path.combine(PathOperation.difference, outer, inner);
+    canvas.drawPath(mask, dimPaint);
+
+    // Rule-of-thirds grid
+    final gridPaint = Paint()
+      ..color = const Color(0x70FFFFFF)
+      ..strokeWidth = 0.8;
+    for (var i = 1; i <= 2; i++) {
+      final gx = cropRect.left + cropRect.width * (i / 3.0);
+      final gy = cropRect.top + cropRect.height * (i / 3.0);
+      canvas.drawLine(Offset(gx, cropRect.top), Offset(gx, cropRect.bottom), gridPaint);
+      canvas.drawLine(Offset(cropRect.left, gy), Offset(cropRect.right, gy), gridPaint);
+    }
+
+    // Crisp border + corner L-handles
+    canvas.drawRect(
+      cropRect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..color = Colors.white,
+    );
+    final cornerPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.2
+      ..strokeCap = StrokeCap.square
+      ..color = const Color(0xFF28D6C8);
+    const len = 14.0;
+    // TL
+    canvas.drawLine(cropRect.topLeft, cropRect.topLeft + const Offset(len, 0), cornerPaint);
+    canvas.drawLine(cropRect.topLeft, cropRect.topLeft + const Offset(0, len), cornerPaint);
+    // TR
+    canvas.drawLine(cropRect.topRight, cropRect.topRight + const Offset(-len, 0), cornerPaint);
+    canvas.drawLine(cropRect.topRight, cropRect.topRight + const Offset(0, len), cornerPaint);
+    // BL
+    canvas.drawLine(cropRect.bottomLeft, cropRect.bottomLeft + const Offset(len, 0), cornerPaint);
+    canvas.drawLine(cropRect.bottomLeft, cropRect.bottomLeft + const Offset(0, -len), cornerPaint);
+    // BR
+    canvas.drawLine(cropRect.bottomRight, cropRect.bottomRight + const Offset(-len, 0), cornerPaint);
+    canvas.drawLine(cropRect.bottomRight, cropRect.bottomRight + const Offset(0, -len), cornerPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _CropBoxOverlayPainter oldDelegate) =>
+      oldDelegate.imgRect != imgRect || oldDelegate.cropRect != cropRect;
 }

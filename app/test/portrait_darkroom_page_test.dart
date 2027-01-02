@@ -326,7 +326,27 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('portrait_tab_shape')));
     await tester.pump();
+    expect(find.text('手动推拉液化画笔'), findsOneWidget);
     expect(find.text('五官变形 (Shape · 液化)'), findsOneWidget);
+    expect(find.text('面部左右对称矫正'), findsOneWidget);
+    final shapeList = find
+        .descendant(
+          of: find.byKey(const ValueKey('portrait_controls_list')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(find.text('瘦腰收腹 waistSlim'), 260,
+        scrollable: shapeList);
+    expect(find.text('瘦腰收腹 waistSlim'), findsOneWidget);
+    expect(find.text('长腿增高 legLength'), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('liquify_brush_toggle')), -260,
+        scrollable: shapeList);
+    await tester.tap(find.byKey(const ValueKey('liquify_brush_toggle')));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('liquify_brush_toggle')));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
 
     // Rotate 90 deg CW and verify rotationQuarter flows to engine
     await tester.tap(find.byKey(const ValueKey('portrait_rotate_cw')));
